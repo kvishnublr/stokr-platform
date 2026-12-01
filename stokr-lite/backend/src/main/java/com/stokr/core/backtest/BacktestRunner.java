@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class BacktestRunner {
 
     /** Daily history loaded before the test window so indicators (ATR, 50-day average) are warm. */
-    private static final int WARMUP_CALENDAR_DAYS = 220;
+    private static final int WARMUP_CALENDAR_DAYS = 330;
     private static final LocalTime DAILY_DECISION = LocalTime.of(15, 25);
     private static final int MAX_NOTES = 300;
 
@@ -121,8 +121,17 @@ public final class BacktestRunner {
                     today.put(i, b == null ? List.of() : List.of(b));
                 }
                 Bar vixBar = on(vixDaily, day);
+                // Real end-of-day option prices (bhavcopy) when stored; the model fills any gaps.
+                Map<LocalDateTime, Map<String, Quote>> eod = new HashMap<>();
+                if (cfg.useRecordedQuotes()) {
+                    Map<String, Quote> q = new HashMap<>();
+                    for (String u : strategy.instruments()) {
+                        if (Instruments.isIndex(u)) q.putAll(data.eodOptionQuotes(u, day));
+                    }
+                    if (!q.isEmpty()) eod.put(day.atTime(DAILY_DECISION), q);
+                }
                 view = new HistoricalMarketView(day, today, history, vixBar == null ? List.of() : List.of(vixBar),
-                        vixPrev, Map.of(), cal, model, Map.of(), true, 0.0005);
+                        vixPrev, eod, cal, model, Map.of(), true, 0.0005);
                 view.advanceTo(day.atTime(DAILY_DECISION));
                 engine.step(view, Strategy.Frequency.DAILY);
             }
@@ -148,12 +157,17 @@ public final class BacktestRunner {
 
         String quality;
         if (daysRun == 0) quality = "NO_DATA";
-        else if (!minute) quality = synthetic > 0 ? "ESTIMATED" : "DAILY_BARS";
+        else if (!minute && synthetic == 0 && recorded == 0) quality = "DAILY_BARS";
+        else if (!minute && recorded > 0 && synthetic <= 0.05 * (synthetic + recorded)) quality = "EXACT_EOD";
+        else if (!minute && recorded == 0) quality = "ESTIMATED";
         else if (synthetic == 0 && recorded > 0) quality = "EXACT";
         else if (recorded > 0) quality = "MIXED";
         else quality = "ESTIMATED";
 
         List<String> notes = new ArrayList<>(collector.notes);
+        if (recorded + synthetic > 0) {
+            notes.add(0, "Option prices: " + recorded + " real (recorded/bhavcopy), " + synthetic + " model-estimated");
+        }
         if (daysRun == 0) notes.add(0, "No market data in this range for " + reference
                 + ". Load history first (Data tab).");
         Metrics m = Metrics.compute(collector.closed, equity, capital, cfg.from(), cfg.to());

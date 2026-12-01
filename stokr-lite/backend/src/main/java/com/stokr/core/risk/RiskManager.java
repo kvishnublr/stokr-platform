@@ -30,6 +30,18 @@ public final class RiskManager {
 
     public RiskConfig config() { return config; }
 
+    /**
+     * Portfolio positions (a monthly stock portfolio) are sized by allocation, not by a stop: they
+     * are kept out of the per-trade risk, open-position, entries-per-day and daily/weekly loss
+     * limits (which are for trading risk) and are capped by total exposure instead.
+     */
+    public static boolean isPortfolio(Map<String, Object> meta) {
+        return meta != null && Boolean.TRUE.equals(meta.get("portfolio"));
+    }
+
+    /** Max share of capital held in portfolio positions. */
+    public static final double MAX_PORTFOLIO_EXPOSURE = 1.0;
+
     /** Restores realized P&L for a day after a restart. */
     public void seedRealized(LocalDate day, double pnl) {
         realizedByDay.merge(day, pnl, Double::sum);
@@ -40,13 +52,14 @@ public final class RiskManager {
     }
 
     public void recordClose(ClosedTrade t) {
+        if (isPortfolio(t.meta())) return;
         realizedByDay.merge(t.exitTime().toLocalDate(), t.netPnl(), Double::sum);
     }
 
     /** Realized P&L today plus the open positions' current marks. */
     public double dayPnl(LocalDate day, Collection<OpenTrade> open) {
         double u = 0;
-        for (OpenTrade t : open) u += t.lastPnl;
+        for (OpenTrade t : open) if (!isPortfolio(t.meta)) u += t.lastPnl;
         return realizedByDay.getOrDefault(day, 0.0) + u;
     }
 
@@ -57,7 +70,7 @@ public final class RiskManager {
             if (!e.getKey().isBefore(monday) && !e.getKey().isAfter(day)) r += e.getValue();
         }
         double u = 0;
-        for (OpenTrade t : open) u += t.lastPnl;
+        for (OpenTrade t : open) if (!isPortfolio(t.meta)) u += t.lastPnl;
         return r + u;
     }
 
@@ -84,9 +97,11 @@ public final class RiskManager {
     /** Null when the plan may open, otherwise the reason it may not. */
     public String rejectReason(TradePlan plan, LocalDate day, Collection<OpenTrade> open) {
         if (haltedOn(day)) return "Trading halted: " + haltReason;
+        if (isPortfolio(plan.meta())) return portfolioReject(plan, open);
         if (entriesByDay.getOrDefault(day, 0) >= config.maxEntriesPerDay()) return "Max entries per day reached";
         boolean options = plan.product() == CostModel.Product.OPTIONS;
-        long sameKind = open.stream().filter(t -> (t.product == CostModel.Product.OPTIONS) == options).count();
+        long sameKind = open.stream().filter(t -> !isPortfolio(t.meta))
+                .filter(t -> (t.product == CostModel.Product.OPTIONS) == options).count();
         if (options && sameKind >= config.maxOpenOptions()) return "Max open option positions reached";
         if (!options && sameKind >= config.maxOpenEquity()) return "Max open cash positions reached";
         if (open.stream().anyMatch(t -> t.reference.equals(plan.reference()))) {
@@ -97,6 +112,30 @@ public final class RiskManager {
             return "Risk " + Math.round(plan.riskRupees()) + " exceeds per-trade budget " + Math.round(config.riskPerTrade());
         }
         return null;
+    }
+
+    private String portfolioReject(TradePlan plan, Collection<OpenTrade> open) {
+        if (plan.product() == CostModel.Product.OPTIONS) return "Portfolio positions must be cash";
+        if (open.stream().anyMatch(t -> t.reference.equals(plan.reference()))) {
+            return "Already have a position on " + plan.reference();
+        }
+        double held = 0;
+        for (OpenTrade t : open) {
+            if (isPortfolio(t.meta)) held += notional(t.entryPrices, t.legs);
+        }
+        Object n = plan.meta().get("notional");
+        double add = n instanceof Number x ? x.doubleValue() : 0;
+        if (add <= 0) return "Portfolio plan has no notional";
+        if (held + add > config.capital() * MAX_PORTFOLIO_EXPOSURE * 1.02) {
+            return "Portfolio exposure " + Math.round(held + add) + " would exceed capital " + Math.round(config.capital());
+        }
+        return null;
+    }
+
+    private static double notional(double[] prices, java.util.List<com.stokr.core.model.Leg> legs) {
+        double s = 0;
+        for (int i = 0; i < legs.size(); i++) s += prices[i] * legs.get(i).quantity();
+        return s;
     }
 
     /** Units that fit the per-trade risk budget, capped at {@code max}; 0 when even one unit is too risky. */

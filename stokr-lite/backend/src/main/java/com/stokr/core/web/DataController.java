@@ -4,7 +4,7 @@ import com.stokr.core.data.BhavcopyLoader;
 import com.stokr.core.data.HistoryLoader;
 import com.stokr.core.data.MarketDataStore;
 import com.stokr.core.data.ModelCalibration;
-import com.stokr.core.strategy.CashMomentumSwingStrategy;
+import com.stokr.core.market.Universe;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -47,7 +47,7 @@ public class DataController {
         validate(r.from(), r.to(), Boolean.FALSE.equals(r.indicesMinute()) ? 6 : 3);
         boolean started = history.start(r.from(), r.to(), !Boolean.FALSE.equals(r.indicesMinute()),
                 !Boolean.FALSE.equals(r.indicesDaily()),
-                Boolean.FALSE.equals(r.stocksDaily()) ? List.of() : CashMomentumSwingStrategy.NIFTY_50);
+                Boolean.FALSE.equals(r.stocksDaily()) ? List.of() : Universe.NIFTY_50);
         return Map.of("started", started, "status", history.status());
     }
 
@@ -55,7 +55,7 @@ public class DataController {
 
     @PostMapping("/api/admin/core/data/bhavcopy")
     public Map<String, Object> loadBhavcopy(@RequestBody RangeRequest r) {
-        validate(r.from(), r.to());
+        validate(r.from(), r.to(), 6); // one file per day; days already stored are skipped
         return Map.of("started", bhavcopy.start(r.from(), r.to()), "status", bhavcopy.status());
     }
 

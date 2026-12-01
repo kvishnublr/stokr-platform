@@ -1,7 +1,7 @@
 package com.stokr.core.data;
 
 import com.stokr.core.model.Bar;
-import com.stokr.core.strategy.CashMomentumSwingStrategy;
+import com.stokr.core.market.Universe;
 import com.stokr.marketdata.MarketCalendar;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
@@ -127,12 +127,12 @@ public class HistoryLoader {
             if (earliestDaily != null && !earliestDaily.isAfter(today.minusDays(DAILY_TARGET_DAYS - 10))) return;
             lastAutoAttempt = java.time.Instant.now();
             log.info("history auto-backfill: daily history starts {}, loading {} days of daily bars", earliestDaily, DAILY_TARGET_DAYS);
-            start(today.minusDays(DAILY_TARGET_DAYS), today, false, true, CashMomentumSwingStrategy.NIFTY_50);
+            start(today.minusDays(DAILY_TARGET_DAYS), today, false, true, Universe.NIFTY_50);
             return;
         }
         lastAutoAttempt = java.time.Instant.now();
         log.info("history auto-backfill: stored minute history starts {}, loading the last {} days", earliest, TARGET_DAYS);
-        start(today.minusDays(TARGET_DAYS), today, true, true, CashMomentumSwingStrategy.NIFTY_50);
+        start(today.minusDays(TARGET_DAYS), today, true, true, Universe.NIFTY_50);
     }
 
     /** After each close: top up the last week so data never goes stale. */
@@ -144,7 +144,7 @@ public class HistoryLoader {
             log.warn("history top-up skipped: Zerodha not connected");
             return;
         }
-        start(today.minusDays(7), today, true, true, CashMomentumSwingStrategy.NIFTY_50);
+        start(today.minusDays(7), today, true, true, Universe.NIFTY_50);
     }
 
     @PreDestroy

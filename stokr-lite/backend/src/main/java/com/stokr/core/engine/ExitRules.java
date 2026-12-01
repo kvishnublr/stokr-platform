@@ -27,10 +27,14 @@ public final class ExitRules {
     /** Close after this many trading days held (positional cash). */
     public Integer maxHoldDays;
     /**
-     * Positional trades: check the price stops only on the daily close (once a day), as the
-     * daily backtest does, instead of on every 1-minute bar.
+     * When true, the price stops, max loss, target and trailing stop are only checked at the daily
+     * decision step (as a daily backtest does), not on every 1-minute bar. Expiry/time exits and
+     * {@link #hardMaxLoss} are still checked on every step.
      */
-    public boolean priceStopsOnDailyClose;
+    public boolean exitsOnDailyClose;
+
+    /** Loss (rupees) that closes the trade at any step, even with {@link #exitsOnDailyClose}. */
+    public Double hardMaxLoss;
 
     public ExitRules copy() {
         ExitRules r = new ExitRules();
@@ -43,7 +47,8 @@ public final class ExitRules {
         r.timeExit = timeExit;
         r.timeExitDate = timeExitDate;
         r.maxHoldDays = maxHoldDays;
-        r.priceStopsOnDailyClose = priceStopsOnDailyClose;
+        r.exitsOnDailyClose = exitsOnDailyClose;
+        r.hardMaxLoss = hardMaxLoss;
         return r;
     }
 }

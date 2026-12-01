@@ -11,11 +11,9 @@ import com.stokr.core.engine.ClosedTrade;
 import com.stokr.core.market.SyntheticOptionModel;
 import com.stokr.core.model.Bar;
 import com.stokr.core.risk.RiskConfig;
-import com.stokr.core.strategy.CashMomentumSwingStrategy;
 import com.stokr.core.strategy.DayType;
 import com.stokr.core.strategy.DayTypeClassifier;
 import com.stokr.core.strategy.RangeExpiryCondorStrategy;
-import com.stokr.core.strategy.TrendDebitSpreadStrategy;
 import org.junit.jupiter.api.Test;
 
 import java.time.DayOfWeek;
@@ -71,35 +69,6 @@ class StrategyBacktestTest {
         assertEquals(DayType.NO_TRADE, r.type());
     }
 
-    // ---------------------------------------------------------------- trend debit spread
-
-    @Test
-    void trendSpreadTradesOnlyTrendDaysAndProfitsOnStrongTrends() {
-        FakeMarket fm = new FakeMarket()
-                .index("NIFTY_50", 25000, DAYS, d -> d.getDayOfWeek() == DayOfWeek.WEDNESDAY ? FakeMarket.Shape.TREND_UP : FakeMarket.Shape.RANGE, 11)
-                .flatVix(DAYS, 14);
-        BacktestResult r = runner(fm).run(cfg(TrendDebitSpreadStrategy.ID, Map.of("underlyings", "NIFTY")));
-        assertTrue(r.metrics().trades() >= 15, "expected a trade on almost every trend day, got " + r.metrics().trades());
-        for (ClosedTrade t : r.trades()) {
-            assertEquals(DayOfWeek.WEDNESDAY, t.entryTime().getDayOfWeek(), "only trend days");
-            assertTrue(t.entryTime().toLocalTime().isAfter(java.time.LocalTime.of(9, 45)));
-            assertEquals(t.entryTime().toLocalDate(), t.exitTime().toLocalDate(), "never overnight");
-            assertTrue(t.charges() > 0);
-        }
-        assertTrue(r.metrics().netPnl() > 0, "a strong, clean uptrend should pay a bull spread: " + r.metrics());
-        assertEquals("ESTIMATED", r.dataQuality());
-    }
-
-    @Test
-    void trendSpreadStopsOutWhenTheBreakoutFails() {
-        // Breaks out up after the range, then reverses: the price stop at the range midpoint must cut it.
-        FakeMarket fm = new FakeMarket()
-                .index("NIFTY_50", 25000, DAYS, d -> FakeMarket.Shape.RANGE, 3)
-                .flatVix(DAYS, 14);
-        BacktestResult r = runner(fm).run(cfg(TrendDebitSpreadStrategy.ID, Map.of("underlyings", "NIFTY")));
-        assertEquals(0, r.metrics().trades(), "no trend days, no trades");
-    }
-
     // ---------------------------------------------------------------- range condor
 
     @Test
@@ -127,41 +96,16 @@ class StrategyBacktestTest {
         assertEquals(0, runner(fm).run(cfg(RangeExpiryCondorStrategy.ID, Map.of())).metrics().trades());
     }
 
-    // ---------------------------------------------------------------- cash swing
-
-    @Test
-    void cashSwingBuysTheBreakoutAndManagesTheStop() {
-        LocalDate breakout = LocalDate.of(2026, 4, 15);
-        FakeMarket fm = new FakeMarket()
-                .index("NIFTY_50", 25000, DAYS, d -> FakeMarket.Shape.TREND_UP, 2)
-                .stock("RELIANCE", 1400, DAYS, breakout, 0.004, 9)
-                .stock("TCS", 3500, DAYS, LocalDate.of(2027, 1, 1), 0, 10);
-        BacktestResult r = runner(fm).run(cfg(CashMomentumSwingStrategy.ID, Map.of("universe", "RELIANCE,TCS")));
-        assertEquals(1, r.metrics().trades(), r.notes().toString());
-        ClosedTrade t = r.trades().get(0);
-        assertEquals("RELIANCE", t.reference());
-        assertEquals(breakout, t.entryTime().toLocalDate());
-        assertEquals("MAX_HOLD", t.exitReason());
-        assertTrue(t.netPnl() > 0);
-        assertEquals("DAILY_BARS", r.dataQuality());
-    }
-
-    @Test
-    void cashSwingStaysOutWhenNiftyIsBelowItsAverage() {
-        LocalDate breakout = LocalDate.of(2026, 4, 15);
-        FakeMarket fm = new FakeMarket()
-                .index("NIFTY_50", 25000, DAYS, d -> FakeMarket.Shape.TREND_DOWN, 2)
-                .stock("RELIANCE", 1400, DAYS, breakout, 0.004, 9);
-        BacktestResult r = runner(fm).run(cfg(CashMomentumSwingStrategy.ID, Map.of("universe", "RELIANCE")));
-        assertEquals(0, r.metrics().trades());
-    }
-
     // ---------------------------------------------------------------- no look-ahead
 
     @Test
     void strategiesNeverSeeTheBarThatHasNotClosed() {
-        FakeMarket fm = new FakeMarket().index("NIFTY_50", 25000, DAYS, d -> FakeMarket.Shape.TREND_UP, 1).flatVix(DAYS, 14);
-        BacktestResult r = runner(fm).run(cfg(TrendDebitSpreadStrategy.ID, Map.of("underlyings", "NIFTY")));
+        FakeMarket fm = new FakeMarket()
+                .index("NIFTY_50", 25000, DAYS, d -> d.getDayOfWeek().getValue() <= 2 ? FakeMarket.Shape.RANGE
+                        : (d.getDayOfMonth() % 2 == 0 ? FakeMarket.Shape.TREND_UP : FakeMarket.Shape.TREND_DOWN), 5)
+                .flatVix(DAYS, 13);
+        BacktestResult r = runner(fm).run(cfg(RangeExpiryCondorStrategy.ID, Map.of()));
+        assertTrue(r.metrics().trades() > 0);
         for (ClosedTrade t : r.trades()) {
             LocalDateTime entry = t.entryTime();
             assertEquals(0, entry.getSecond());
@@ -175,11 +119,11 @@ class StrategyBacktestTest {
     @Test
     void walkForwardMonteCarloAndGateRun() {
         FakeMarket fm = new FakeMarket()
-                .index("NIFTY_50", 25000, DAYS, d -> d.getDayOfWeek() == DayOfWeek.WEDNESDAY ? FakeMarket.Shape.TREND_UP : FakeMarket.Shape.RANGE, 11)
-                .flatVix(DAYS, 14);
+                .index("NIFTY_50", 25000, DAYS, d -> d.getDayOfWeek().getValue() <= 2 ? FakeMarket.Shape.RANGE : FakeMarket.Shape.TREND_UP, 11)
+                .flatVix(DAYS, 13);
         BacktestRunner runner = runner(fm);
-        BacktestConfig base = cfg(TrendDebitSpreadStrategy.ID, Map.of("underlyings", "NIFTY"));
-        var combos = ParamGrid.expand(base.params(), Map.of("widthSteps", List.<Object>of(2, 3)));
+        BacktestConfig base = cfg(RangeExpiryCondorStrategy.ID, Map.of());
+        var combos = ParamGrid.expand(base.params(), Map.of("wingSteps", List.<Object>of(2, 3)));
         assertEquals(2, combos.size());
 
         var wf = Validation.walkForward(runner, base, combos, 2);
@@ -196,7 +140,7 @@ class StrategyBacktestTest {
 
     @Test
     void emptyRangeReportsNoData() {
-        BacktestResult r = runner(new FakeMarket()).run(cfg(TrendDebitSpreadStrategy.ID, Map.of()));
+        BacktestResult r = runner(new FakeMarket()).run(cfg(RangeExpiryCondorStrategy.ID, Map.of()));
         assertEquals("NO_DATA", r.dataQuality());
         assertEquals(0, r.metrics().trades());
         assertFalse(r.notes().isEmpty());

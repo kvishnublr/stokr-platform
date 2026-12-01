@@ -52,7 +52,7 @@ def date_of(s):
 
 
 def wait_for_history(years):
-    status = call("GET", "/api/core/data/status")
+    status = call("GET", "/api/core/data/status")["history"]
     today = dt.date.today()
     frm = (today - dt.timedelta(days=int(365.25 * years) + 30)).isoformat()
     cov = call("GET", "/api/core/data/coverage")
@@ -65,13 +65,34 @@ def wait_for_history(years):
                                                         "indicesDaily": True, "stocksDaily": True})
         print("== daily history load from", frm, "started:", r.get("started") if isinstance(r, dict) else r)
     for _ in range(240):
-        status = call("GET", "/api/core/data/status")
+        status = call("GET", "/api/core/data/status")["history"]
         if status.get("state") != "RUNNING":
             break
         time.sleep(10)
     print("== history load:", status.get("state"), "jobs", status.get("done"), "/", status.get("jobs"),
           "bars", status.get("bars"), "errors", len(status.get("errors") or []))
     for e in (status.get("errors") or [])[:5]:
+        print("   ", str(e)[:160])
+
+
+def wait_for_bhavcopy(years):
+    today = dt.date.today()
+    frm = (today - dt.timedelta(days=int(365.25 * years))).isoformat()
+    r = call("POST", "/api/admin/core/data/bhavcopy", {"from": frm, "to": today.isoformat()})
+    print("== option bhavcopy load from", frm, "started:", r.get("started") if isinstance(r, dict) else r)
+    status = {}
+    for i in range(1080):  # up to 3 hours
+        status = call("GET", "/api/core/data/status")
+        b = status["bhavcopy"]
+        if i % 60 == 0:
+            print("   bhavcopy:", {k: b.get(k) for k in ("state", "at", "days", "rows")}, flush=True)
+        if b.get("state") not in ("RUNNING",):
+            break
+        time.sleep(10)
+    b = status["bhavcopy"]
+    errs = b.get("errors") or []
+    print("== bhavcopy:", b.get("state"), "days", b.get("days"), "rows", b.get("rows"), "errors", len(errs))
+    for e in errs[:8]:
         print("   ", str(e)[:160])
 
 
@@ -88,6 +109,8 @@ def run_plan(path):
     plan = json.load(open(path))
     if plan.get("loadDailyYears"):
         wait_for_history(plan["loadDailyYears"])
+    if plan.get("loadBhavcopyYears"):
+        wait_for_bhavcopy(plan["loadBhavcopyYears"])
     ids = []
     for item in plan["runs"]:
         req = dict(item["req"])
@@ -99,7 +122,7 @@ def run_plan(path):
             print("SUBMIT FAILED", item["label"], e)
     rows = []
     for label, rid in ids:
-        for _ in range(720):
+        for _ in range(1440):
             r = call("GET", f"/api/backtest/runs/{rid}")
             if r["status"] not in ("QUEUED", "RUNNING"):
                 break

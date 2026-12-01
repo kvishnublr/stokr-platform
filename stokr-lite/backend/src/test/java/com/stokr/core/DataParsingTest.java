@@ -91,11 +91,33 @@ class DataParsingTest {
     }
 
     @Test
+    void legacyBhavcopyIsReadAndUntradedOrFarStrikesDropped() throws Exception {
+        String csv = "INSTRUMENT,SYMBOL,EXPIRY_DT,STRIKE_PR,OPTION_TYP,OPEN,HIGH,LOW,CLOSE,SETTLE_PR,CONTRACTS,VAL_INLAKH,OPEN_INT,CHG_IN_OI,TIMESTAMP,\n"
+                + "OPTIDX,NIFTY,27-Jul-2023,19500,CE,120,130,100,110.5,110.5,2500,1000,30000,100,05-JUL-2023,\n"
+                + "OPTIDX,NIFTY,27-Jul-2023,22000,CE,0,0,0,0.05,0.05,0,0,0,0,05-JUL-2023,\n"
+                + "OPTIDX,NIFTY,28-Dec-2023,19500,PE,300,310,290,300,300,10,1,50,0,05-JUL-2023,\n"
+                + "FUTIDX,NIFTY,27-Jul-2023,0,XX,19400,19500,19300,19450,19450,1000,1,1,1,05-JUL-2023,\n";
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream z = new ZipOutputStream(bytes)) {
+            z.putNextEntry(new ZipEntry("fo05JUL2023bhav.csv"));
+            z.write(csv.getBytes(StandardCharsets.UTF_8));
+        }
+        var rows = TestAccess.parseBhavcopy(bytes.toByteArray());
+        assertEquals(1, rows.size(), rows.toString());
+        assertEquals(LocalDate.of(2023, 7, 5), rows.get(0).date());
+        assertEquals(LocalDate.of(2023, 7, 27), rows.get(0).expiry());
+        assertEquals("CE", rows.get(0).type());
+        assertEquals(110.5, rows.get(0).close(), 1e-9);
+    }
+
+    @Test
     void openTradeSurvivesARestart() throws Exception {
         ObjectMapper om = new ObjectMapper().registerModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         ExitRules r = new ExitRules();
         r.priceStopBelow = 25000.0;
+        r.exitsOnDailyClose = true;
+        r.hardMaxLoss = 9000.0;
         r.timeExit = LocalTime.of(15, 10);
         r.maxLoss = 2500.0;
         Contract c = new Contract("NIFTY", LocalDate.of(2026, 11, 17), 25500, OptionType.CE);
@@ -110,6 +132,8 @@ class DataParsingTest {
         assertEquals(Side.SELL, back.legs.get(1).side());
         assertEquals(25000.0, back.rules.priceStopBelow);
         assertEquals(LocalTime.of(15, 10), back.rules.timeExit);
+        assertTrue(back.rules.exitsOnDailyClose);
+        assertEquals(9000.0, back.rules.hardMaxLoss);
         assertEquals(900, back.peakPnl, 1e-9);
         assertEquals(t.entryTime, back.entryTime);
         assertEquals(t.netEntryPremium(), back.netEntryPremium(), 1e-9);

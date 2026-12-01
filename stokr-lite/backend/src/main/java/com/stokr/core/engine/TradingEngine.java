@@ -90,7 +90,9 @@ public final class TradingEngine implements StrategyContext {
         for (OpenTrade t : new ArrayList<>(open.values())) manage(t);
 
         if (risk.checkStops(day, open.values()) && risk.config().flattenOnDailyStop()) {
-            for (OpenTrade t : new ArrayList<>(open.values())) closeTrade(t, "LOSS_LIMIT_STOP", null);
+            for (OpenTrade t : new ArrayList<>(open.values())) {
+                if (!RiskManager.isPortfolio(t.meta)) closeTrade(t, "LOSS_LIMIT_STOP", null);
+            }
         }
 
         for (Strategy s : strategies) {
@@ -119,8 +121,9 @@ public final class TradingEngine implements StrategyContext {
         }
         if (reason == null && expiresToday(t, now)) reason = "EXPIRY_DAY_CLOSE";
 
-        boolean checkPriceStops = !r.priceStopsOnDailyClose || stepFrequency == Strategy.Frequency.DAILY;
-        if (reason == null && checkPriceStops && (r.priceStopBelow != null || r.priceStopAbove != null)) {
+        boolean daily = !r.exitsOnDailyClose || stepFrequency == Strategy.Frequency.DAILY;
+        if (reason == null && r.hardMaxLoss != null && t.lastPnl <= -r.hardMaxLoss) reason = "HARD_STOP";
+        if (reason == null && daily && (r.priceStopBelow != null || r.priceStopAbove != null)) {
             List<Bar> bars = market.intradayBars(t.reference);
             Bar last = bars.isEmpty() ? null : bars.get(bars.size() - 1);
             double px = market.price(t.reference);
@@ -138,9 +141,9 @@ public final class TradingEngine implements StrategyContext {
                 else if (r.priceStopAbove != null && px >= r.priceStopAbove) reason = "STOP_PRICE";
             }
         }
-        if (reason == null && r.maxLoss != null && t.lastPnl <= -r.maxLoss) reason = "MAX_LOSS";
-        if (reason == null && r.target != null && t.lastPnl >= r.target) reason = "TARGET";
-        if (reason == null && r.trailActivate != null && r.trailLockFraction != null
+        if (reason == null && daily && r.maxLoss != null && t.lastPnl <= -r.maxLoss) reason = "MAX_LOSS";
+        if (reason == null && daily && r.target != null && t.lastPnl >= r.target) reason = "TARGET";
+        if (reason == null && daily && r.trailActivate != null && r.trailLockFraction != null
                 && t.peakPnl >= r.trailActivate && t.lastPnl <= t.peakPnl * r.trailLockFraction) {
             reason = "TRAIL_STOP";
         }
@@ -248,7 +251,7 @@ public final class TradingEngine implements StrategyContext {
         OpenTrade t = new OpenTrade(ids.get(), plan, px, market.now(), charges, synthetic);
         t.lastPnl = -charges;
         open.put(t.id, t);
-        risk.recordEntry(day);
+        if (!RiskManager.isPortfolio(plan.meta())) risk.recordEntry(day);
         entriesByDayKey.merge(day + "|" + plan.strategyId() + "|" + plan.reference(), 1, Integer::sum);
         listener.onOpen(t);
         return Optional.of(t);

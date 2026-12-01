@@ -8,6 +8,7 @@ import { inr, num, pnlClass, when, daysAgo, todayIst, errorText } from '../../li
 
 const QUALITY_NOTE = {
   EXACT: 'Option prices came from recorded real quotes.',
+  EXACT_EOD: 'Option prices came from NSE end-of-day closes (bhavcopy), with a small spread assumed.',
   MIXED: 'Some option prices came from recorded quotes, the rest from the pricing model.',
   ESTIMATED: 'Option prices came from the pricing model (India VIX + skew), not real quotes. Treat results as an estimate and confirm in paper trading. Check the model error on the Market Data page.',
   DAILY_BARS: 'Daily bars: entries at the close, stops checked against the day’s low (gaps fill at the open).',
@@ -205,7 +206,7 @@ function RunResult({ id }) {
             <div className="font-bold text-slate-800">#{run.id} · {run.strategy_id} · {run.mode.replace('_', ' ').toLowerCase()}</div>
             <div className="text-sm text-slate-500">{req.from} → {req.to} · capital {inr(s.capital)} · {s.tradingDays} trading days</div>
           </div>
-          <span className={`badge-crystal ${s.dataQuality === 'EXACT' || s.dataQuality === 'DAILY_BARS' ? 'text-emerald-700' : 'text-amber-700'}`}>Prices: {s.dataQuality}</span>
+          <span className={`badge-crystal ${['EXACT', 'EXACT_EOD', 'DAILY_BARS'].includes(s.dataQuality) ? 'text-emerald-700' : 'text-amber-700'}`}>Prices: {s.dataQuality}</span>
         </div>
         <p className="text-sm text-slate-600 mt-2">{QUALITY_NOTE[s.dataQuality]}</p>
         {s.bestParams && <p className="text-sm mt-2"><span className="font-semibold">Best settings in sweep:</span> {JSON.stringify(s.bestParams)} · {num(s.profitableSharePct, 0)}% of settings profitable</p>}

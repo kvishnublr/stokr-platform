@@ -35,4 +35,9 @@ public final class CachingBarSource implements BarSource {
     public Map<LocalDateTime, Map<String, Quote>> recordedQuotes(String underlying, LocalDate day) {
         return quotes.computeIfAbsent(underlying + "|" + day, k -> inner.recordedQuotes(underlying, day));
     }
+
+    @Override
+    public Map<String, Quote> eodOptionQuotes(String underlying, LocalDate day) {
+        return inner.eodOptionQuotes(underlying, day); // not cached: large, and each day is read once per run
+    }
 }
