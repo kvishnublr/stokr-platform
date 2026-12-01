@@ -8,7 +8,10 @@ import com.stokr.core.model.Side;
  */
 public final class CostModel {
 
-    public enum Product { OPTIONS, EQUITY_DELIVERY, EQUITY_INTRADAY }
+    public enum Product { OPTIONS, EQUITY_DELIVERY, EQUITY_INTRADAY, FUTURES }
+
+    /** Futures (index or stock), NSE / Zerodha 2026: STT 0.02% sell, exchange 0.00173%, stamp 0.002% buy. */
+    static final double FUTURES_STT_SELL = 0.0002, FUTURES_EXCHANGE = 0.0000173, FUTURES_STAMP_BUY = 0.00002;
 
     private final double brokeragePerOrder;   // flat brokerage, F&O and intraday cap
     private final double optionsSttSell;      // 0.1% of premium, sell side
@@ -64,6 +67,12 @@ public final class CostModel {
                 exchange = turnover * equityExchange;
                 stamp = buy ? turnover * stampDeliveryBuy : 0;
                 extra = buy ? 0 : dpChargePerSell;
+            }
+            case FUTURES -> {
+                brokerage = Math.min(brokeragePerOrder, turnover * 0.0003);
+                stt = buy ? 0 : turnover * FUTURES_STT_SELL;
+                exchange = turnover * FUTURES_EXCHANGE;
+                stamp = buy ? turnover * FUTURES_STAMP_BUY : 0;
             }
             default -> {
                 brokerage = Math.min(brokeragePerOrder, turnover * 0.0003);

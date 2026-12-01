@@ -100,6 +100,12 @@ public final class FakeMarket implements BarSource {
         return this;
     }
 
+    /** Adds daily bars as given. */
+    public FakeMarket bars(String symbol, List<Bar> bars) {
+        daily.computeIfAbsent(symbol, k -> new ArrayList<>()).addAll(bars);
+        return this;
+    }
+
     /** Daily bars whose close is {@code close(i)} for the i-th day; open = previous close, range ±0.5%. */
     public FakeMarket dailyPath(String symbol, List<LocalDate> days, java.util.function.IntToDoubleFunction close) {
         List<Bar> ds = daily.computeIfAbsent(symbol, k -> new ArrayList<>());

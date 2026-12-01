@@ -1,14 +1,25 @@
 {
-  "_comment": "Backtests run on the server by the 'research' workflow mode.",
+  "_comment": "Overnight / pre-holiday / pairs (5y daily) and range-condor adjustments (1y minute).",
   "runs": [
-    {
-      "label": "Range condor 1y",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-1y",
-        "to": "today",
-        "mode": "SINGLE"
-      }
-    }
+    {"label": "Overnight 5y", "req": {"strategyId": "OVERNIGHT_INDEX", "from": "-5y", "to": "today", "mode": "SINGLE"}},
+    {"label": "Overnight sweep", "req": {"strategyId": "OVERNIGHT_INDEX", "from": "-5y", "to": "today", "mode": "SWEEP",
+      "grid": {"trendSma": [0, 20, 50, 200], "skipBeforeHolidays": [false, true]}}},
+    {"label": "Overnight WF", "req": {"strategyId": "OVERNIGHT_INDEX", "from": "-5y", "to": "today", "mode": "WALK_FORWARD", "folds": 4,
+      "grid": {"trendSma": [0, 50, 200]}}},
+    {"label": "Pre-holiday 5y", "req": {"strategyId": "PRE_HOLIDAY", "from": "-5y", "to": "today", "mode": "SINGLE"}},
+    {"label": "Pre-holiday sweep", "req": {"strategyId": "PRE_HOLIDAY", "from": "-5y", "to": "today", "mode": "SWEEP",
+      "grid": {"holdOverHoliday": [false, true], "notionalPct": [50, 100]}}},
+    {"label": "Pre-holiday WF", "req": {"strategyId": "PRE_HOLIDAY", "from": "-5y", "to": "today", "mode": "WALK_FORWARD", "folds": 4,
+      "grid": {"holdOverHoliday": [false, true]}}},
+    {"label": "Pairs 5y", "req": {"strategyId": "PAIRS_REVERSION", "from": "-5y", "to": "today", "mode": "SINGLE", "maxOpenPositions": 6}},
+    {"label": "Pairs sweep", "req": {"strategyId": "PAIRS_REVERSION", "from": "-5y", "to": "today", "mode": "SWEEP", "maxOpenPositions": 6,
+      "grid": {"entryZ": [1.5, 2.0, 2.5], "exitZ": [0, 0.5], "lookback": [40, 60, 90]}}},
+    {"label": "Pairs WF", "req": {"strategyId": "PAIRS_REVERSION", "from": "-5y", "to": "today", "mode": "WALK_FORWARD", "folds": 4, "maxOpenPositions": 6,
+      "grid": {"entryZ": [1.5, 2.0, 2.5], "lookback": [40, 60, 90]}}},
+    {"label": "Range condor 1y", "req": {"strategyId": "RANGE_EXPIRY_CONDOR", "from": "-1y", "to": "today", "mode": "SINGLE"}},
+    {"label": "Range condor adjust sweep", "req": {"strategyId": "RANGE_EXPIRY_CONDOR", "from": "-1y", "to": "today", "mode": "SWEEP",
+      "grid": {"targetCreditFraction": [0.4, 0.55, 0.7], "stopCreditMultiple": [1.0, 1.5, 2.0]}}},
+    {"label": "Range condor WF", "req": {"strategyId": "RANGE_EXPIRY_CONDOR", "from": "-1y", "to": "today", "mode": "WALK_FORWARD", "folds": 2,
+      "grid": {"targetCreditFraction": [0.4, 0.55, 0.7], "stopCreditMultiple": [1.0, 1.5, 2.0]}}}
   ]
 }

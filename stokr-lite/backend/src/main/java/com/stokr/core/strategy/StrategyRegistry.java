@@ -18,6 +18,17 @@ public final class StrategyRegistry {
                 "On expiry day (or the day before), only on a RANGE day: sells strikes outside the opening "
                         + "range plus a straddle-based buffer, with wings. Stop: index crosses a short strike.",
                 Strategy.Frequency.MINUTE), RangeExpiryCondorStrategy::new);
+        register(new Info(OvernightIndexStrategy.ID, "Overnight index hold",
+                "Buys NIFTY futures near the close and sells at the next open, to collect the overnight part of the "
+                        + "index's return. Optional trend filter.",
+                Strategy.Frequency.DAILY), OvernightIndexStrategy::new);
+        register(new Info(PreHolidayStrategy.ID, "Pre-holiday long",
+                "Holds NIFTY futures over the session before a market holiday (close to close).",
+                Strategy.Frequency.DAILY), PreHolidayStrategy::new);
+        register(new Info(PairsReversionStrategy.ID, "Pairs mean reversion (futures)",
+                "Market-neutral: when two related stocks' price spread stretches past 2 standard deviations, sells "
+                        + "the rich one and buys the cheap one; closes when it is back near normal or stops if it widens further.",
+                Strategy.Frequency.DAILY), PairsReversionStrategy::new);
     }
 
     private StrategyRegistry() {}

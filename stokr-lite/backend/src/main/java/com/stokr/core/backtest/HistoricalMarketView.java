@@ -116,7 +116,9 @@ final class HistoricalMarketView implements MarketView {
     public Quote equityQuote(String symbol) {
         double p = price(symbol);
         if (Double.isNaN(p)) return null;
-        return Quote.synthetic(p, p * equityHalfSpreadPct, now);
+        // Index futures trade with a far tighter spread than single stocks (~1-3 points on NIFTY).
+        double half = Instruments.isIndex(symbol) ? p * 0.0001 : p * equityHalfSpreadPct;
+        return Quote.synthetic(p, half, now);
     }
 
     @Override public ExpiryCalendar expiries() { return expiries; }

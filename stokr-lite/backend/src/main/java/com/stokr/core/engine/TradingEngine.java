@@ -120,6 +120,10 @@ public final class TradingEngine implements StrategyContext {
             reason = "TIME_EXIT";
         }
         if (reason == null && expiresToday(t, now)) reason = "EXPIRY_DAY_CLOSE";
+        if (reason == null && r.exitAtNextOpen && now.toLocalDate().isAfter(t.entryTime.toLocalDate())) {
+            reason = "NEXT_OPEN";
+            if (stepFrequency == Strategy.Frequency.DAILY) override = openFill(t);
+        }
 
         boolean daily = !r.exitsOnDailyClose || stepFrequency == Strategy.Frequency.DAILY;
         if (reason == null && r.hardMaxLoss != null && t.lastPnl <= -r.hardMaxLoss) reason = "HARD_STOP";
@@ -162,6 +166,22 @@ public final class TradingEngine implements StrategyContext {
             if (exp.equals(now.toLocalDate()) && !now.toLocalTime().isBefore(EXPIRY_DAY_CUTOFF)) return true;
         }
         return false;
+    }
+
+    /** Exit prices at today's open for cash/futures legs (daily bars), with the quote's spread; null if unavailable. */
+    private double[] openFill(OpenTrade t) {
+        double[] px = new double[t.legs.size()];
+        for (int i = 0; i < t.legs.size(); i++) {
+            Leg l = t.legs.get(i);
+            if (l.isOption()) return null;
+            List<Bar> bars = market.intradayBars(l.equitySymbol());
+            Quote q = market.equityQuote(l.equitySymbol());
+            if (bars.isEmpty() || q == null) return null;
+            double half = Math.max(0, (q.ask() - q.bid()) / 2);
+            double open = bars.get(0).open();
+            px[i] = l.side().opposite() == Side.SELL ? open - half : open + half;
+        }
+        return px;
     }
 
     /** For a single-leg cash position, the exit price at a stop level (minus slippage). */
