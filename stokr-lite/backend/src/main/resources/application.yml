@@ -3,9 +3,9 @@ spring:
     name: stokr-lite
 
   datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://173.249.55.84:5432/stokr_lite}
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/stokr_lite}
     username: ${SPRING_DATASOURCE_USERNAME:stokr}
-    password: ${SPRING_DATASOURCE_PASSWORD:stokr_pass}
+    password: ${SPRING_DATASOURCE_PASSWORD}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 20
@@ -44,7 +44,7 @@ spring:
 
 # JWT Configuration
 jwt:
-  secret: stokr_super_secret_jwt_key_2026_production_key_fixed_12345
+  secret: ${JWT_SECRET}
   expiration: 86400000        # 24 hours in ms
   refresh-expiration: 604800000  # 7 days in ms
 
@@ -69,6 +69,9 @@ broker:
 stokr:
   ui:
     base-url: ${STOKR_UI_BASE_URL:http://localhost:5173}
+  auth:
+    # Self-service sign-up. Off by default; the first account on an empty database can always register.
+    registration-enabled: ${STOKR_REGISTRATION_ENABLED:false}
   market:
     # NSE trading holidays (yyyy-MM-dd, comma-separated). Weekends are always closed.
     # Scanners show LTP-based previews and auto-entry/execution stay off on these days.

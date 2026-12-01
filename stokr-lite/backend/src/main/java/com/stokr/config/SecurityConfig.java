@@ -37,9 +37,14 @@ public class SecurityConfig {
                 .sessionManagement(session ->
                         session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> {
+                    // Public: sign-in, broker OAuth redirects, health probe, static UI and the error page.
                     auth.requestMatchers(
-                        AntPathRequestMatcher.antMatcher("/api/**"),
-                        AntPathRequestMatcher.antMatcher("/actuator/**"),
+                        AntPathRequestMatcher.antMatcher(org.springframework.http.HttpMethod.POST, "/api/auth/login"),
+                        AntPathRequestMatcher.antMatcher(org.springframework.http.HttpMethod.POST, "/api/auth/refresh"),
+                        AntPathRequestMatcher.antMatcher(org.springframework.http.HttpMethod.POST, "/api/auth/register"),
+                        AntPathRequestMatcher.antMatcher(org.springframework.http.HttpMethod.GET, "/api/brokers/*/callback"),
+                        AntPathRequestMatcher.antMatcher(org.springframework.http.HttpMethod.GET, "/api/broker/*/callback"),
+                        AntPathRequestMatcher.antMatcher(org.springframework.http.HttpMethod.GET, "/actuator/health"),
                         AntPathRequestMatcher.antMatcher("/"),
                         AntPathRequestMatcher.antMatcher("/index.html"),
                         AntPathRequestMatcher.antMatcher("/assets/**"),
@@ -49,8 +54,12 @@ public class SecurityConfig {
                         AntPathRequestMatcher.antMatcher("/favicon*"),
                         AntPathRequestMatcher.antMatcher("/error")
                     ).permitAll();
-                    auth.requestMatchers(AntPathRequestMatcher.antMatcher("/api/admin/**")).hasRole("ADMIN");
-                    auth.anyRequest().permitAll();
+                    auth.requestMatchers(
+                        AntPathRequestMatcher.antMatcher("/api/admin/**"),
+                        AntPathRequestMatcher.antMatcher("/api/zerodha/**"),
+                        AntPathRequestMatcher.antMatcher("/actuator/**")
+                    ).hasRole("ADMIN");
+                    auth.anyRequest().authenticated();
                 })
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint((request, response, authException) -> {

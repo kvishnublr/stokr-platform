@@ -3,6 +3,7 @@ package com.stokr.auth;
 import com.stokr.user.UserProfile;
 import com.stokr.user.UserProfileRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -16,8 +17,16 @@ public class AuthService {
     private final JwtService jwtService;
     private final PasswordEncoder passwordEncoder;
 
+    /** Self-service sign-up is off unless explicitly enabled; the very first account may always register. */
+    @Value("${stokr.auth.registration-enabled:false}")
+    private boolean registrationEnabled;
+
     @Transactional
     public AuthResponse register(RegisterRequest request) {
+        boolean firstUser = authRepository.count() == 0;
+        if (!registrationEnabled && !firstUser) {
+            throw new IllegalArgumentException("Registration is disabled");
+        }
         if (authRepository.existsByEmail(request.email())) {
             throw new IllegalArgumentException("Email already registered");
         }
@@ -25,7 +34,7 @@ public class AuthService {
         AuthUser user = AuthUser.builder()
                 .email(request.email())
                 .passwordHash(passwordEncoder.encode(request.password()))
-                .role(AuthRole.TRADER)
+                .role(firstUser ? AuthRole.ADMIN : AuthRole.TRADER)
                 .enabled(true)
                 .build();
         authRepository.save(user);
@@ -53,33 +62,20 @@ public class AuthService {
             throw new IllegalArgumentException("Account is disabled");
         }
 
-        // Promote owner accounts to ADMIN
-        if (("kvishnu.blr@gmail.com".equals(user.getEmail()) || "admin@stokr.in".equals(user.getEmail()))
-                && user.getRole() != AuthRole.ADMIN) {
-            user.setRole(AuthRole.ADMIN);
-            authRepository.save(user);
-        }
-
         return buildAuthResponse(user);
     }
 
-    @Transactional
-    public void resetOwnerPassword(String email, String newPassword) {
-        AuthUser user = authRepository.findByEmail(email)
-                .orElseThrow(() -> new IllegalArgumentException("User not found"));
-        user.setPasswordHash(passwordEncoder.encode(newPassword));
-        user.setRole(AuthRole.ADMIN);
-        authRepository.save(user);
-    }
-
     public AuthResponse refresh(String refreshToken) {
-        if (!jwtService.validateToken(refreshToken)) {
+        if (!jwtService.validateRefreshToken(refreshToken)) {
             throw new IllegalArgumentException("Invalid refresh token");
         }
 
         String email = jwtService.extractEmail(refreshToken);
         AuthUser user = authRepository.findByEmail(email)
                 .orElseThrow(() -> new IllegalArgumentException("User not found"));
+        if (!user.isEnabled()) {
+            throw new IllegalArgumentException("Account is disabled");
+        }
 
         return buildAuthResponse(user);
     }

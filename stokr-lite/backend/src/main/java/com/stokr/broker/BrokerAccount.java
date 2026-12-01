@@ -27,9 +27,11 @@ public class BrokerAccount {
     @Column(name = "client_id")
     private String clientId;
 
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
     @Column(name = "access_token", columnDefinition = "TEXT")
     private String accessToken;
 
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
     @Column(name = "refresh_token", columnDefinition = "TEXT")
     private String refreshToken;
 
@@ -40,27 +42,35 @@ public class BrokerAccount {
     @Builder.Default
     private String status = "ACTIVE";
 
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
     @Column(name = "zerodha_password", columnDefinition = "TEXT")
     private String zerodhaPassword;
 
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
     @Column(name = "zerodha_totp_secret", columnDefinition = "TEXT")
     private String zerodhaTotpSecret;
 
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
     @Column(name = "navia_api_key", columnDefinition = "TEXT")
     private String naviaApiKey;
 
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
     @Column(name = "navia_api_secret", columnDefinition = "TEXT")
     private String naviaApiSecret;
 
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
     @Column(name = "mofsl_password", columnDefinition = "TEXT")
     private String mofslPassword;
 
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
     @Column(name = "mofsl_totp_secret", columnDefinition = "TEXT")
     private String mofslTotpSecret;
 
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
     @Column(name = "mofsl_api_key", columnDefinition = "TEXT")
     private String mofslApiKey;
 
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
     @Column(name = "mofsl_api_secret", columnDefinition = "TEXT")
     private String mofslApiSecret;
 
