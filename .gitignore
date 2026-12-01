@@ -55,3 +55,4 @@ stokr-lite/redeploy.sh
 stokr-lite/frontend/dist/
 stokr-lite/backend/target/
 node_modules/
+__pycache__/
