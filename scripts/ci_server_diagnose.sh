@@ -31,9 +31,9 @@ echo "== core settings"; q "select setting_key, enabled, updated_at from core_se
 echo "== backtests"; q "select status, count(*) from backtest_runs group by 1;"
 echo "== open positions"; q "select 'options' kind, strategy_type, (engine_trade_id is not null) v10, count(*) from live_positions where status='OPEN' group by 1,2,3 union all select 'cash', strategy_type, (engine_trade_id is not null), count(*) from cash_positions where status='OPEN' group by 1,2,3;"
 LOG=$(systemctl cat stokr-lite 2>/dev/null | sed -n "s/^StandardOutput=append://p" | tail -1)
-echo "== app log ($LOG): core / history / errors, last 40"
+echo "== app log ($LOG): v10 core lines, last 60"
 if [ -n "$LOG" ] && [ -f "$LOG" ]; then
-  tail -n 20000 "$LOG" | grep -E "CORE_|core live|history|auto-backfill|Started Stokr|ERROR|Exception" | grep -vi "password" | cut -c1-220 | mask | tail -40
+  tail -n 20000 "$LOG" | grep -E "com\.stokr\.core|c\.s\.core|CORE_|Started Stokr|Exception" | grep -vi "password" | cut -c1-260 | mask | tail -60
 else
   journalctl -u stokr-lite -n 2000 --no-pager | grep -E "CORE_|core live|history|Started Stokr|ERROR" | cut -c1-220 | mask | tail -40
 fi
