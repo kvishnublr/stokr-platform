@@ -165,6 +165,8 @@ public final class BacktestRunner {
         else quality = "ESTIMATED";
 
         List<String> notes = new ArrayList<>(collector.notes);
+        String bench = benchmark(daily.get("NIFTY"), cfg.from(), cfg.to());
+        if (bench != null) notes.add(0, bench);
         if (recorded + synthetic > 0) {
             notes.add(0, "Option prices: " + recorded + " real (recorded/bhavcopy), " + synthetic + " model-estimated");
         }
@@ -223,5 +225,21 @@ public final class BacktestRunner {
         public void onNote(String strategyId, String message) {
             if (notes.size() < MAX_NOTES) notes.add(message);
         }
+    }
+
+    /** NIFTY buy-and-hold over the same range, for comparison. */
+    static String benchmark(List<Bar> nifty, LocalDate from, LocalDate to) {
+        double first = Double.NaN, last = Double.NaN, peak = 0, maxDd = 0;
+        for (Bar b : nifty == null ? List.<Bar>of() : nifty) {
+            LocalDate d = b.time().toLocalDate();
+            if (d.isBefore(from) || d.isAfter(to)) continue;
+            if (Double.isNaN(first)) first = b.close();
+            last = b.close();
+            peak = Math.max(peak, b.close());
+            maxDd = Math.min(maxDd, b.close() / peak - 1);
+        }
+        if (Double.isNaN(first)) return null;
+        return String.format("Benchmark: NIFTY buy & hold over this range %+.1f%% (max drawdown %.1f%%)",
+                (last / first - 1) * 100, maxDd * 100);
     }
 }

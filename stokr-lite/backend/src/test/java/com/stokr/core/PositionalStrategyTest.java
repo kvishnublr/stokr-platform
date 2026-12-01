@@ -14,7 +14,6 @@ import com.stokr.core.model.OptionType;
 import com.stokr.core.model.Quote;
 import com.stokr.core.risk.RiskConfig;
 import com.stokr.core.strategy.MomentumPortfolioStrategy;
-import com.stokr.core.strategy.VolPremiumCondorStrategy;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
@@ -42,72 +41,6 @@ class PositionalStrategyTest {
                 .run(new BacktestConfig(id, params, FROM, END, RISK, 1, true));
     }
 
-    @Test
-    void condorRespectsThePerTradeRiskBudget() {
-        BacktestResult r = new BacktestRunner(calmNifty(14), new SyntheticOptionModel(), CostModel.zerodha2026())
-                .run(new BacktestConfig(VolPremiumCondorStrategy.ID, Map.of(), FROM, END, RiskConfig.defaults(), 1, true));
-        assertEquals(0, r.metrics().trades(), "0.75% of 5 lakh cannot cover a 1.5x-credit stop on one lot");
-        assertTrue(r.notes().stream().anyMatch(n -> n.contains("over budget")));
-    }
-
-    /** NIFTY drifting gently with ~0.3% daily noise (realized vol ~5%). */
-    static FakeMarket calmNifty(double vix) {
-        return new FakeMarket().dailyPath("NIFTY_50", DAYS, i -> 25000 * (1 + 0.003 * Math.sin(i * 1.7)) * Math.pow(1.0002, i))
-                .flatVix(DAYS, vix);
-    }
-
-    // ---------------------------------------------------------------- volatility-premium condor
-
-    @Test
-    void condorSellsPremiumWhenVixIsRichAndExitsBeforeExpiry() {
-        BacktestResult r = run(calmNifty(14), VolPremiumCondorStrategy.ID, Map.of());
-        assertTrue(r.metrics().trades() >= 5, r.notes() + " " + r.rejections());
-        for (ClosedTrade t : r.trades()) {
-            assertEquals(4, t.legs().size());
-            assertTrue(t.exitTime().toLocalDate().isAfter(t.entryTime().toLocalDate()), "positional");
-            LocalDate expiry = LocalDate.parse((String) t.meta().get("expiry"));
-            assertTrue(t.exitTime().toLocalDate().isBefore(expiry) || "END_OF_TEST".equals(t.exitReason()), t.exitReason());
-        }
-        assertTrue(r.metrics().netPnl() > 0, "calm market, rich VIX: " + r.metrics());
-        assertEquals("ESTIMATED", r.dataQuality());
-    }
-
-    @Test
-    void condorStaysOutWhenRealizedVolIsAboveVix() {
-        FakeMarket fm = new FakeMarket().dailyPath("NIFTY_50", DAYS, i -> 25000 * (1 + 0.04 * Math.sin(i * 1.7))).flatVix(DAYS, 13);
-        assertEquals(0, run(fm, VolPremiumCondorStrategy.ID, Map.of()).metrics().trades());
-    }
-
-    @Test
-    void condorUsesRealEndOfDayPricesWhenStored() {
-        FakeMarket fm = calmNifty(14);
-        ExpiryCalendar cal = new ExpiryCalendar(d -> d.getDayOfWeek().getValue() <= 5);
-        BarSource withEod = new BarSource() {
-            @Override public List<Bar> minuteBars(String s, LocalDateTime f, LocalDateTime t) { return fm.minuteBars(s, f, t); }
-            @Override public List<Bar> dailyBars(String s, LocalDate f, LocalDate t) { return fm.dailyBars(s, f, t); }
-            @Override public Map<String, Quote> eodOptionQuotes(String u, LocalDate day) {
-                List<Bar> b = fm.dailyBars("NIFTY_50", day, day);
-                if (b.isEmpty()) return Map.of();
-                double spot = b.get(0).close();
-                Map<String, Quote> out = new HashMap<>();
-                LocalDate e = cal.nearest(u, day);
-                for (int n = 0; n < 6; n++, e = cal.nearest(u, e.plusDays(1))) {
-                    for (int k = 20000; k <= 30000; k += 50) {
-                        for (OptionType ty : OptionType.values()) {
-                            double dist = ty == OptionType.CE ? k - spot : spot - k;
-                            double px = Math.max(0.5, 200 * Math.exp(-Math.max(0, dist) / 300) + Math.max(0, -dist));
-                            out.put(new Contract(u, e, k, ty).key(), new Quote(px - 0.1, px + 0.1, px, false, day.atTime(15, 30)));
-                        }
-                    }
-                }
-                return out;
-            }
-        };
-        BacktestResult r = run(withEod, VolPremiumCondorStrategy.ID, Map.of("minCreditToWidth", 0.05));
-        assertTrue(r.metrics().trades() >= 1, r.notes().toString());
-        assertEquals("EXACT_EOD", r.dataQuality(), r.notes().toString());
-    }
-
     // ---------------------------------------------------------------- momentum portfolio
 
     static FakeMarket stocks(FakeMarket fm, double... drifts) {
@@ -133,6 +66,7 @@ class PositionalStrategyTest {
             assertEquals("END_OF_TEST", t.exitReason());
         }
         assertTrue(r.metrics().netPnl() > 0);
+        assertTrue(r.notes().stream().anyMatch(n -> n.startsWith("Benchmark: NIFTY buy & hold")), r.notes().toString());
     }
 
     @Test

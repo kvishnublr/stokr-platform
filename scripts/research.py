@@ -140,6 +140,9 @@ def run_plan(path):
             rows[-1][-1] = "ERROR " + str(r["error"])[:80]
         if s.get("bestParams"):
             print(f"   [{label}] best params: {json.dumps(s['bestParams'])[:300]}")
+        for n in (s.get("notes") or [])[:3]:
+            if str(n).startswith("Benchmark"):
+                print(f"   [{label}] {n}")
         mc = s.get("monteCarlo") or {}
         print(f"   [{label}] id={rid} charges={fmt(m.get('charges'))} gross={fmt(m.get('grossPnl'))} "
               f"maxDD={fmt(m.get('maxDrawdown'))} worstWeek={fmt(m.get('worstWeek'))} mcP95DD={fmt(mc.get('p95MaxDrawdown'))} "
@@ -152,14 +155,25 @@ def run_plan(path):
 
 
 def enable(ids):
-    want = {i.strip() for i in ids.split(",") if i.strip()}
+    """ids: ID[:key=value+key=value],ID2 ... (NONE disables everything)."""
+    want, overrides = set(), {}
+    for item in ids.split(","):
+        item = item.strip()
+        if not item or item == "NONE":
+            continue
+        sid, _, kv = item.partition(":")
+        want.add(sid)
+        for pair in filter(None, kv.split("+")):
+            k, _, v = pair.partition("=")
+            overrides.setdefault(sid, {})[k] = float(v) if v.replace(".", "", 1).isdigit() else v
     cur = call("GET", "/api/core/settings")
     known = {s["strategyId"]: s for s in cur["strategies"]}
     for sid in sorted(set(known) | want):
-        params = (known.get(sid) or {}).get("params") or {}
+        params = dict((known.get(sid) or {}).get("params") or {})
+        params.update(overrides.get(sid, {}))
         on = sid in want
         call("PUT", f"/api/admin/core/strategies/{sid}", {"enabled": on, "params": params})
-        print(f"{sid}: {'ENABLED (paper)' if on else 'disabled'}")
+        print(f"{sid}: {'ENABLED (paper)' if on else 'disabled'} {json.dumps(overrides.get(sid, {}))}")
     print("mode:", call("GET", "/api/core/settings").get("mode"))
 
 

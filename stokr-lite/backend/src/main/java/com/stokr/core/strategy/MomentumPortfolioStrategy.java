@@ -77,7 +77,7 @@ public final class MomentumPortfolioStrategy implements Strategy {
         if (!newMonth) return;
 
         List<OpenTrade> held = ctx.openTrades(ID);
-        List<Bar> nifty = VolPremiumCondorStrategy.withToday(m, "NIFTY", regimeSma + 5);
+        List<Bar> nifty = withToday(m, "NIFTY", regimeSma + 5);
         boolean riskOn = nifty.size() >= regimeSma
                 && nifty.get(nifty.size() - 1).close() > Indicators.smaClose(nifty, regimeSma);
         if (!riskOn) {
@@ -90,14 +90,14 @@ public final class MomentumPortfolioStrategy implements Strategy {
         List<Score> scores = new ArrayList<>();
         for (String s : universe) {
             if (m.intradayBars(s).isEmpty()) continue;
-            List<Bar> b = VolPremiumCondorStrategy.withToday(m, s, lookback + skip + 5);
+            List<Bar> b = withToday(m, s, lookback + skip + 5);
             if (b.size() < lookback + skip + 1) continue;
             int end = b.size() - 1 - skip, start = end - lookback;
             double ret = b.get(end).close() / b.get(start).close() - 1;
             if (ret <= 0) continue;
             double score = ret;
             if (volAdjust) {
-                double vol = VolPremiumCondorStrategy.realizedVolPct(b.subList(start, end + 1), lookback);
+                double vol = realizedVolPct(b.subList(start, end + 1), lookback);
                 if (!(vol > 0)) continue;
                 score = ret / vol;
             }
@@ -135,5 +135,23 @@ public final class MomentumPortfolioStrategy implements Strategy {
                     "Momentum rank " + (i + 1) + " of " + scores.size(), meta);
             if (ctx.open(plan).isPresent()) holding++;
         }
+    }
+
+    /** Annualized close-to-close volatility (%) of the last {@code n} daily returns. */
+    static double realizedVolPct(List<Bar> bars, int n) {
+        List<Double> r = new ArrayList<>();
+        for (int i = Math.max(1, bars.size() - n); i < bars.size(); i++) r.add(Math.log(bars.get(i).close() / bars.get(i - 1).close()));
+        if (r.size() < 2) return Double.NaN;
+        double mean = r.stream().mapToDouble(Double::doubleValue).average().orElse(0);
+        double var = r.stream().mapToDouble(x -> (x - mean) * (x - mean)).sum() / (r.size() - 1);
+        return Math.sqrt(var * 252) * 100;
+    }
+
+    /** Completed daily bars plus today's bar (the daily step sees today's bar via intradayBars). */
+    static List<Bar> withToday(MarketView m, String instrument, int count) {
+        List<Bar> out = new ArrayList<>(m.dailyBars(instrument, count));
+        List<Bar> today = m.intradayBars(instrument);
+        if (!today.isEmpty()) out.add(today.get(today.size() - 1));
+        return out;
     }
 }

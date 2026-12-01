@@ -18,11 +18,6 @@ public final class StrategyRegistry {
                 "On expiry day (or the day before), only on a RANGE day: sells strikes outside the opening "
                         + "range plus a straddle-based buffer, with wings. Stop: index crosses a short strike.",
                 Strategy.Frequency.MINUTE), RangeExpiryCondorStrategy::new);
-        register(new Info(VolPremiumCondorStrategy.ID, "Volatility-premium condor (positional)",
-                "When India VIX is in a normal band and clearly above NIFTY's recent realized volatility, sells an "
-                        + "iron condor about one expected move wide, 1-2 weeks before expiry. Half-credit target, "
-                        + "stop at 1.5x the credit lost, exit on a close beyond a short strike, out the day before expiry.",
-                Strategy.Frequency.DAILY), VolPremiumCondorStrategy::new);
         register(new Info(MomentumPortfolioStrategy.ID, "Monthly momentum portfolio",
                 "Each month holds the 6 strongest NIFTY 50 stocks by 6-month risk-adjusted return (skipping the "
                         + "last month); sells a holding only when it drops out of the top 12. All cash when NIFTY is "

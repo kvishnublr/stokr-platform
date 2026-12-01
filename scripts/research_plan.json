@@ -1,20 +1,9 @@
 {
-  "_comment": "Backtests run on the server by the 'research' workflow mode. Daily strategies get 5 years, intraday 1 year.",
-  "loadDailyYears": 5,
-  "loadBhavcopyYears": 5,
+  "_comment": "Backtests run on the server by the 'research' workflow mode. Each run notes NIFTY buy & hold over the same range.",
   "runs": [
-    {"label": "Vol condor 5y", "req": {"strategyId": "VOL_PREMIUM_CONDOR", "from": "-5y", "to": "today", "mode": "SINGLE", "riskPerTradePct": 1.0}},
-    {"label": "Vol condor sweep", "req": {"strategyId": "VOL_PREMIUM_CONDOR", "from": "-5y", "to": "today", "mode": "SWEEP", "riskPerTradePct": 1.0,
-      "grid": {"emMultiple": [0.8, 1.0, 1.2], "ivRvMin": [1.0, 1.15, 1.3], "wingSteps": [3, 4, 6]}}},
-    {"label": "Vol condor WF", "req": {"strategyId": "VOL_PREMIUM_CONDOR", "from": "-5y", "to": "today", "mode": "WALK_FORWARD", "folds": 4, "riskPerTradePct": 1.0,
-      "grid": {"emMultiple": [0.8, 1.0, 1.2], "ivRvMin": [1.0, 1.15, 1.3]}}},
-    {"label": "Vol condor model-priced 5y", "req": {"strategyId": "VOL_PREMIUM_CONDOR", "from": "-5y", "to": "today", "mode": "SINGLE", "riskPerTradePct": 1.0, "useRecordedQuotes": false}},
     {"label": "Momentum portfolio 5y", "req": {"strategyId": "MOMENTUM_PORTFOLIO", "from": "-5y", "to": "today", "mode": "SINGLE"}},
     {"label": "Momentum portfolio half capital", "req": {"strategyId": "MOMENTUM_PORTFOLIO", "from": "-5y", "to": "today", "mode": "SINGLE", "params": {"allocationPct": 50}}},
-    {"label": "Momentum portfolio sweep", "req": {"strategyId": "MOMENTUM_PORTFOLIO", "from": "-5y", "to": "today", "mode": "SWEEP",
-      "grid": {"topN": [4, 6, 8], "lookback": [63, 126, 252], "volAdjust": [true, false]}}},
-    {"label": "Momentum portfolio WF", "req": {"strategyId": "MOMENTUM_PORTFOLIO", "from": "-5y", "to": "today", "mode": "WALK_FORWARD", "folds": 4,
-      "grid": {"topN": [4, 6], "lookback": [126, 252]}}},
-    {"label": "Range condor 1y", "req": {"strategyId": "RANGE_EXPIRY_CONDOR", "from": "-1y", "to": "today", "mode": "SINGLE"}}
+    {"label": "Momentum portfolio last 2y", "req": {"strategyId": "MOMENTUM_PORTFOLIO", "from": "-2y", "to": "today", "mode": "SINGLE"}},
+    {"label": "Momentum portfolio last 1y", "req": {"strategyId": "MOMENTUM_PORTFOLIO", "from": "-1y", "to": "today", "mode": "SINGLE"}}
   ]
 }
