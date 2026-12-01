@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import client from '../../api/client';
 import PageHeader from './PageHeader';
+import DataReadiness from './DataReadiness';
 import { inr, num, pnlClass, when, daysAgo, todayIst, errorText } from '../../lib/format';
 
 const QUALITY_NOTE = {
@@ -188,6 +189,14 @@ function RunResult({ id }) {
   const r = run.result || {};
   const req = run.request || {};
   const mc = s.monteCarlo;
+  if (s.dataQuality === 'NO_DATA') {
+    return (
+      <div className="card-crystal p-6 text-sm space-y-2">
+        <div className="font-bold text-slate-800">#{run.id} · {run.strategy_id}: no market data for {req.from} → {req.to}</div>
+        <p className="text-slate-600">Nothing was tested, so there is no result. Market history has to be loaded first (see the note at the top of this page); then run the backtest again.</p>
+      </div>
+    );
+  }
   return (
     <div className="space-y-4">
       <div className="card-crystal p-4">
@@ -338,6 +347,7 @@ export default function Backtest() {
   return (
     <div>
       <PageHeader title="Backtest" subtitle="Replays history through the exact strategy code used live, with real NSE charges and no look-ahead." />
+      <DataReadiness />
 
       <div className="grid lg:grid-cols-[380px_1fr] gap-6">
         <div className="space-y-4">

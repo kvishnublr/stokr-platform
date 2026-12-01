@@ -136,6 +136,13 @@ public class MarketDataStore implements BarSource {
                 .stream().map(java.sql.Date::toLocalDate).toList();
     }
 
+    /** Date of the oldest stored bar, or null when there is none. */
+    public LocalDate earliestBar(String symbol, String timeframe) {
+        Timestamp t = jdbc.queryForObject("SELECT min(ts) FROM market_bars WHERE symbol = ? AND timeframe = ?",
+                Timestamp.class, symbol, timeframe);
+        return t == null ? null : t.toLocalDateTime().toLocalDate();
+    }
+
     // ------------------------------------------------------------------ coverage
 
     /** What history is stored: per symbol and timeframe, first/last bar and how many. */

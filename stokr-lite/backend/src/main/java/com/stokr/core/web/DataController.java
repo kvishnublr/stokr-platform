@@ -29,7 +29,8 @@ public class DataController {
 
     @GetMapping("/api/core/data/status")
     public Map<String, Object> status() {
-        return Map.of("history", history.status(), "bhavcopy", bhavcopy.status());
+        return Map.of("history", history.status(), "bhavcopy", bhavcopy.status(), "zerodhaConnected", history.zerodhaReady(),
+                "targetDays", HistoryLoader.TARGET_DAYS);
     }
 
     @GetMapping("/api/core/data/calibration")

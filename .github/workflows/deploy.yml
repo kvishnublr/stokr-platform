@@ -4,6 +4,12 @@ name: Deploy to Contabo (manual)
 # The server checks out exactly the branch the workflow was started from.
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "deploy = build and release this branch; diagnose = read-only server health report"
+        type: choice
+        default: deploy
+        options: [deploy, diagnose]
 
 concurrency:
   group: contabo-deploy
@@ -22,7 +28,16 @@ jobs:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: bash scripts/ci_prepare_deploy_ssh.sh
 
+      - name: Diagnose (read-only)
+        if: inputs.mode == 'diagnose'
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: bash scripts/ci_server_diagnose.sh
+
       - name: Deploy on Contabo
+        if: inputs.mode != 'diagnose'
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -31,6 +46,7 @@ jobs:
         run: bash scripts/ci_ssh_deploy.sh
 
       - name: Check Motilal login and balance
+        if: inputs.mode != 'diagnose'
         continue-on-error: true
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}

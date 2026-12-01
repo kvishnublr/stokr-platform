@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import client from '../../api/client';
 import PageHeader from './PageHeader';
+import DataReadiness from './DataReadiness';
 import { isAdmin, errorText, daysAgo, todayIst, num } from '../../lib/format';
 
 export default function DataPage() {
@@ -32,7 +33,8 @@ export default function DataPage() {
 
   return (
     <div>
-      <PageHeader title="Market Data" subtitle="History used by backtests. A top-up runs automatically after every close." />
+      <PageHeader title="Market Data" subtitle="History used by backtests. The last year loads automatically while Zerodha is connected, and a top-up runs after every close." />
+      <DataReadiness />
 
       <div className="card-crystal p-5 mb-5">
         <h3 className="font-bold text-slate-800 mb-2">Stored history</h3>

@@ -44,6 +44,15 @@ public class HistoryLoader {
         return status;
     }
 
+    /** True when Zerodha history can be fetched (API key configured and a valid access token). */
+    public boolean zerodhaReady() {
+        try {
+            return kite.ready();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** Starts a load; false when one is already running. */
     public synchronized boolean start(LocalDate from, LocalDate to, boolean indicesMinute, boolean indicesDaily,
                                       List<String> stocksDaily) {
@@ -93,6 +102,27 @@ public class HistoryLoader {
         m.put("errors", errors == null ? List.of() : List.copyOf(errors.size() > 50 ? errors.subList(0, 50) : errors));
         m.put("updatedAt", LocalDateTime.now(MarketCalendar.IST).toString());
         status = m;
+    }
+
+    /** How much history backtests need; the auto-backfill fills up to this. */
+    public static final int TARGET_DAYS = 365;
+    private static final java.time.Duration RETRY_AFTER = java.time.Duration.ofHours(6);
+    private volatile java.time.Instant lastAutoAttempt = java.time.Instant.EPOCH;
+
+    /**
+     * Every 10 minutes: if Zerodha is connected and less than a year of NIFTY minute history is
+     * stored, load the missing year in the background (no button needed). Retries at most every 6 hours.
+     */
+    @Scheduled(fixedDelay = 600_000, initialDelay = 120_000)
+    public void autoBackfill() {
+        if ("RUNNING".equals(status.get("state")) || !kite.ready()) return;
+        if (java.time.Instant.now().isBefore(lastAutoAttempt.plus(RETRY_AFTER))) return;
+        LocalDate today = LocalDate.now(MarketCalendar.IST);
+        LocalDate earliest = store.earliestBar("NIFTY_50", MarketDataStore.MINUTE);
+        if (earliest != null && !earliest.isAfter(today.minusDays(TARGET_DAYS - 10))) return;
+        lastAutoAttempt = java.time.Instant.now();
+        log.info("history auto-backfill: stored minute history starts {}, loading the last {} days", earliest, TARGET_DAYS);
+        start(today.minusDays(TARGET_DAYS), today, true, true, CashMomentumSwingStrategy.NIFTY_50);
     }
 
     /** After each close: top up the last week so data never goes stale. */
