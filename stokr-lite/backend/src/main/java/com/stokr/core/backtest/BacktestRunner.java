@@ -92,6 +92,7 @@ public final class BacktestRunner {
         for (LocalDate day : days) {
             Map<String, List<Bar>> history = new HashMap<>();
             for (String i : instruments) history.put(i, before(daily.get(i), day));
+            history.put(Instruments.VIX, before(vixDaily, day)); // India VIX daily history for strategies
             double vixPrev = lastClose(before(vixDaily, day));
 
             HistoricalMarketView view;

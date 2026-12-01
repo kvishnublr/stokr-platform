@@ -18,6 +18,22 @@ public final class StrategyRegistry {
                 "On expiry day (or the day before), only on a RANGE day: sells strikes outside the opening "
                         + "range plus a straddle-based buffer, with wings. Stop: index crosses a short strike.",
                 Strategy.Frequency.MINUTE), RangeExpiryCondorStrategy::new);
+        register(new Info(WeekendThetaCondorStrategy.ID, "Weekend decay condor",
+                "At the close before a weekend, sells a NIFTY iron condor ~1 expected move wide; buys it back at the "
+                        + "next session's close. Collects the weekend's time decay; defined risk.",
+                Strategy.Frequency.DAILY), WeekendThetaCondorStrategy::new);
+        register(new Info(VixSpikeCondorStrategy.ID, "Sell-after-VIX-spike condor",
+                "When India VIX is 25%+ above its 20-day average and falling, sells a NIFTY iron condor ~1.25 expected "
+                        + "moves wide on a near expiry. Half-credit target, 1x-credit stop, out the day before expiry.",
+                Strategy.Frequency.DAILY), VixSpikeCondorStrategy::new);
+        register(new Info(DoubleCalendarStrategy.ID, "Double calendar",
+                "Sells this week's NIFTY call and put ~half an expected move out and buys the same strikes next week. "
+                        + "Gains from faster near-term decay; a VIX spike cushions it. Out before the near expiry.",
+                Strategy.Frequency.DAILY), DoubleCalendarStrategy::new);
+        register(new Info(ExpiryWeekIronFlyStrategy.ID, "Expiry-week iron fly",
+                "Three sessions before expiry, sells the ATM NIFTY call and put with wings; out at the close the day "
+                        + "before expiry. Collects the fastest time decay without expiry-day risk.",
+                Strategy.Frequency.DAILY), ExpiryWeekIronFlyStrategy::new);
     }
 
     private StrategyRegistry() {}
