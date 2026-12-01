@@ -1,1 +1,0 @@
-\d strategy_signals

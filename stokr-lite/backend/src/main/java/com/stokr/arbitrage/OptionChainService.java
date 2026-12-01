@@ -37,95 +37,8 @@ public class OptionChainService {
     @Value("${zerodha.api-key:$ZERODHA_API_KEY}")
     private String apiKey;
 
-    private static final double RISK_FREE_RATE = 0.065;
-    private static final double MIN_PARITY_DEVIATION = 0.5;
-    private static final double MIN_EDGE_AFTER_COSTS = 0.0;
-
-    private final ConcurrentHashMap<String, Long> cooldownMap = new ConcurrentHashMap<>();
-
     public OptionChainService(ZerodhaTokenManager tokenManager) {
         this.tokenManager = tokenManager;
-    }
-
-    public List<ArbitrageOpportunity> scanOptionChain(String underlying, double spotPrice, double futuresPrice) {
-        return scanOptionChain(underlying, spotPrice, futuresPrice, false);
-    }
-
-    public List<ArbitrageOpportunity> scanOptionChain(String underlying, double spotPrice, double futuresPrice, boolean bypassCooldown) {
-        List<ArbitrageOpportunity> opportunities = new ArrayList<>();
-
-        try {
-            int atmStrike = getATMStrike(underlying, spotPrice);
-            List<Integer> strikes = generateStrikes(atmStrike, underlying);
-            LocalDate expiryDate = getMonthlyExpiryDate(underlying);
-
-            double daysToExpiry = Duration.between(LocalDate.now().atStartOfDay(), expiryDate.atStartOfDay()).toDays();
-            double yearsToExpiry = Math.max(daysToExpiry, 0.5) / 365.0;
-
-            List<String> instruments = new ArrayList<>();
-            for (int strike : strikes) {
-                instruments.addAll(buildNfoSymbolCandidates(underlying, expiryDate, strike, "CE"));
-                instruments.addAll(buildNfoSymbolCandidates(underlying, expiryDate, strike, "PE"));
-            }
-
-            log.info("Scanning {} strikes for {} (ATM={}, spot={}, fut={})", strikes.size(), underlying, atmStrike, spotPrice, futuresPrice);
-
-            Map<String, OptionQuote> quotes = fetchQuotes(instruments);
-
-            log.info("Got {} quotes back for {}", quotes.size(), underlying);
-
-            int validStrikes = 0;
-            for (int strike : strikes) {
-                List<String> ceCandidates = buildNfoSymbolCandidates(underlying, expiryDate, strike, "CE");
-                List<String> peCandidates = buildNfoSymbolCandidates(underlying, expiryDate, strike, "PE");
-
-                OptionQuote ceQuote = getFirstValidQuote(quotes, ceCandidates);
-                OptionQuote peQuote = getFirstValidQuote(quotes, peCandidates);
-
-                if (ceQuote == null || peQuote == null) continue;
-                if (ceQuote.lastPrice <= 0 || peQuote.lastPrice <= 0) continue;
-
-                validStrikes++;
-
-                // Compute parity deviation for both directions and pick the profitable one
-                double ceAskExec = ceQuote.ask > 0 ? ceQuote.ask : ceQuote.lastPrice;
-                double ceBidExec = ceQuote.bid > 0 ? ceQuote.bid : ceQuote.lastPrice;
-                double peAskExec = peQuote.ask > 0 ? peQuote.ask : peQuote.lastPrice;
-                double peBidExec = peQuote.bid > 0 ? peQuote.bid : peQuote.lastPrice;
-                // Reversal (SELL CE + BUY PE): use CE bid, PE ask
-                double revDev = BlackScholesCalculator.parityDeviation(
-                    ceBidExec, peAskExec, strike, RISK_FREE_RATE, yearsToExpiry, futuresPrice);
-                // Conversion (BUY CE + SELL PE): use CE ask, PE bid
-                double convDev = BlackScholesCalculator.parityDeviation(
-                    ceAskExec, peBidExec, strike, RISK_FREE_RATE, yearsToExpiry, futuresPrice);
-                // Pick the direction with profitable edge
-                double parityDev = Math.abs(revDev) >= Math.abs(convDev) ? revDev : convDev;
-
-                if (Math.abs(parityDev) >= MIN_PARITY_DEVIATION) {
-                    double grossEdge = Math.abs(parityDev) * getLotSize(underlying);
-                    double edgeAfterCosts = calculateParityEdge(ceQuote.lastPrice, peQuote.lastPrice, futuresPrice, getLotSize(underlying), grossEdge);
-                    opportunities.add(buildParityOpportunity(
-                        underlying, strike, ceQuote, peQuote, parityDev,
-                        edgeAfterCosts, daysToExpiry, spotPrice, futuresPrice));
-                }
-            }
-
-            log.info("Scan completed for {}: {} valid strikes, {} opportunities found",
-                underlying, validStrikes, opportunities.size());
-
-        } catch (Exception e) {
-            log.error("Error scanning option chain for {}: {}", underlying, e.getMessage(), e);
-        }
-
-        return opportunities;
-    }
-
-    private OptionQuote getFirstValidQuote(Map<String, OptionQuote> quotes, List<String> candidates) {
-        for (String sym : candidates) {
-            OptionQuote q = quotes.get(sym);
-            if (q != null && q.lastPrice > 0) return q;
-        }
-        return null;
     }
 
     public synchronized Map<String, OptionQuote> fetchQuotes(List<String> instruments) {
@@ -502,47 +415,6 @@ public class OptionChainService {
     static String stripExchangePrefix(String key) {
         int idx = key.indexOf(':');
         return idx >= 0 ? key.substring(idx + 1) : key;
-    }
-
-    private double calculateParityEdge(double cePrice, double pePrice, double futPrice, int lotSize, double grossEdge) {
-        return ArbitrageCosts.netEdge(cePrice, pePrice, futPrice, lotSize, grossEdge);
-    }
-
-    private ArbitrageOpportunity buildParityOpportunity(String underlying, int strike,
-            OptionQuote ceQuote, OptionQuote peQuote, double parityDev,
-            double edgeAfterCosts, double daysToExpiry, double spotPrice, double futuresPrice) {
-
-        ArbitrageOpportunity opp = new ArbitrageOpportunity();
-        opp.underlying = underlying;
-        opp.strike = strike;
-        opp.type = "PARITY_BREAK";
-        opp.detectedAt = LocalDateTime.now();
-        opp.spotPrice = spotPrice;
-        opp.futuresPrice = futuresPrice;
-        opp.ceBid = ceQuote.bid;
-        opp.ceAsk = ceQuote.ask;
-        opp.peBid = peQuote.bid;
-        opp.peAsk = peQuote.ask;
-        opp.edgePoints = Math.round(Math.abs(parityDev) * 10.0) / 10.0;
-        opp.edgeAfterCosts = Math.round(edgeAfterCosts * 10.0) / 10.0;
-        opp.confidence = Math.min(99.0, 70.0 + Math.abs(parityDev) * 1.5);
-        opp.daysToExpiry = daysToExpiry;
-
-        if (parityDev > 0) {
-            opp.action = "BUY FUT + SELL CE + BUY PE";
-            opp.cePrice = ceQuote.bid > 0 ? ceQuote.bid : ceQuote.lastPrice;
-            opp.pePrice = peQuote.ask > 0 ? peQuote.ask : peQuote.lastPrice;
-            opp.legs = String.format("SELL %d CE @ %.1f | BUY %d PE @ %.1f | BUY %s FUT @ %.1f",
-                strike, ceQuote.bid, strike, peQuote.ask, underlying, futuresPrice);
-        } else {
-            opp.action = "BUY CE + SELL PE + SELL FUT";
-            opp.cePrice = ceQuote.ask > 0 ? ceQuote.ask : ceQuote.lastPrice;
-            opp.pePrice = peQuote.bid > 0 ? peQuote.bid : peQuote.lastPrice;
-            opp.legs = String.format("BUY %d CE @ %.1f | SELL %d PE @ %.1f | SELL %s FUT @ %.1f",
-                strike, ceQuote.ask, strike, peQuote.bid, underlying, futuresPrice);
-        }
-
-        return opp;
     }
 
     private double getDoubleValue(Map<String, Object> map, String key) {

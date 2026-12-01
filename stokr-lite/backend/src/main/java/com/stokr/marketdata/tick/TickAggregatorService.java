@@ -21,7 +21,6 @@ import java.util.stream.Collectors;
 
 /**
  * Aggregates tick data into true 1-min OHLC candles and persists them.
- * Also maintains intra-minute state for anomaly detection.
  */
 @Slf4j
 @Service
@@ -31,7 +30,6 @@ public class TickAggregatorService {
     private static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private final JdbcTemplate jdbcTemplate;
     private final TickDataRepository tickDataRepo;
-    private final AnomalyDetectionService anomalyDetector;
 
     // Intra-minute aggregation state: symbol -> MinuteAggState
     private final Map<String, MinuteAggState> minuteStates = new ConcurrentHashMap<>();
@@ -161,21 +159,6 @@ public class TickAggregatorService {
             k -> new MinuteAggState(symbol, minuteKey, ltp, totalVol));
         state.update(ltp, totalVol, buyQty, sellQty);
 
-        // Run anomaly detection on this tick
-        anomalyDetector.evaluate(tick, this);
-    }
-
-    /**
-     * Every 15 seconds, flush partial candle stats for sub-minute anomaly signals.
-     */
-    @Scheduled(fixedRate = 15_000)
-    public void flushPartialStats() {
-        // Trigger anomaly re-evaluation with current sub-minute aggregates
-        for (Map.Entry<String, MinuteAggState> e : minuteStates.entrySet()) {
-            String symbol = e.getKey();
-            MinuteAggState state = e.getValue();
-            anomalyDetector.evaluatePartial(symbol, state, this);
-        }
     }
 
     /**
