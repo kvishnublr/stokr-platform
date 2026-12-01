@@ -36,9 +36,6 @@ public final class ExitRules {
     /** Loss (rupees) that closes the trade at any step, even with {@link #exitsOnDailyClose}. */
     public Double hardMaxLoss;
 
-    /** Close at the next session's open (overnight holds). Daily backtests fill at that day's open. */
-    public boolean exitAtNextOpen;
-
     public ExitRules copy() {
         ExitRules r = new ExitRules();
         r.priceStopAbove = priceStopAbove;
@@ -52,7 +49,6 @@ public final class ExitRules {
         r.maxHoldDays = maxHoldDays;
         r.exitsOnDailyClose = exitsOnDailyClose;
         r.hardMaxLoss = hardMaxLoss;
-        r.exitAtNextOpen = exitAtNextOpen;
         return r;
     }
 }
