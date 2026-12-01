@@ -48,6 +48,8 @@ def date_of(s):
         return today.isoformat()
     if s.startswith("-") and s.endswith("y"):
         return (today - dt.timedelta(days=int(round(365.25 * int(s[1:-1]))))).isoformat()
+    if s.startswith("-") and s.endswith("d"):
+        return (today - dt.timedelta(days=int(s[1:-1]))).isoformat()
     return s
 
 
@@ -111,6 +113,15 @@ def run_plan(path):
         wait_for_history(plan["loadDailyYears"])
     if plan.get("loadBhavcopyYears"):
         wait_for_bhavcopy(plan["loadBhavcopyYears"])
+    for cal in plan.get("calibration", []):
+        q = f"/api/core/data/calibration?underlying={cal['underlying']}&from={date_of(cal['from'])}&to={date_of(cal['to'])}"
+        rep = call("GET", q)
+        print(f"== pricing model vs market: {cal['underlying']} {date_of(cal['from'])}..{date_of(cal['to'])}")
+        for key in ("closes", "intraday"):
+            src = rep.get(key) or {}
+            print(f"  [{key}] days={src.get('days')}")
+            for k, v in (src.get("cells") or {}).items():
+                print(f"    {k:32} n={v['n']:>7}  avgErr={v['meanAbsErrorPct']:>6}%  bias={v['biasPct']:>6}%")
     ids = []
     for item in plan["runs"]:
         req = dict(item["req"])

@@ -102,6 +102,17 @@ public class MarketDataStore implements BarSource {
         return rows.size();
     }
 
+    /** Recorded option quotes on the hour and half hour (a sample for calibration), oldest first. */
+    public List<SnapshotRow> snapshotSample(String underlying, LocalDate from, LocalDate to) {
+        return jdbc.query("SELECT ts, expiry, strike, option_type, bid, ask, ltp, volume, oi FROM option_quote_snapshots "
+                        + "WHERE underlying = ? AND ts >= ? AND ts < ? AND extract(minute FROM ts) IN (0, 30) ORDER BY ts",
+                (rs, i) -> new SnapshotRow(rs.getTimestamp("ts").toLocalDateTime(),
+                        new Contract(underlying, rs.getDate("expiry").toLocalDate(), rs.getInt("strike"),
+                                OptionType.valueOf(rs.getString("option_type"))),
+                        rs.getDouble("bid"), rs.getDouble("ask"), rs.getDouble("ltp"), rs.getLong("volume"), rs.getLong("oi")),
+                underlying, Timestamp.valueOf(from.atStartOfDay()), Timestamp.valueOf(to.plusDays(1).atStartOfDay()));
+    }
+
     public int deleteSnapshotsBefore(LocalDate day) {
         return jdbc.update("DELETE FROM option_quote_snapshots WHERE ts < ?", Timestamp.valueOf(day.atStartOfDay()));
     }

@@ -1,5 +1,12 @@
 {
-  "_comment": "Backtests run on the server by the 'research' workflow mode.",
+  "_comment": "Pricing check for the range condor: model vs real option prices, and the same days replayed with real vs model quotes.",
+  "calibration": [
+    {
+      "underlying": "NIFTY",
+      "from": "-1y",
+      "to": "today"
+    }
+  ],
   "runs": [
     {
       "label": "Range condor 1y (paper settings)",
@@ -12,6 +19,34 @@
           "targetCreditFraction": 0.7,
           "stopCreditMultiple": 1.0
         }
+      }
+    },
+    {
+      "label": "Range condor recorded days, REAL quotes",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-60d",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "targetCreditFraction": 0.7,
+          "stopCreditMultiple": 1.0
+        },
+        "useRecordedQuotes": true
+      }
+    },
+    {
+      "label": "Range condor recorded days, MODEL quotes",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-60d",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "targetCreditFraction": 0.7,
+          "stopCreditMultiple": 1.0
+        },
+        "useRecordedQuotes": false
       }
     }
   ]

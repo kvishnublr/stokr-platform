@@ -68,7 +68,7 @@ export default function DataPage() {
 
       <div className="card-crystal p-5">
         <h3 className="font-bold text-slate-800 mb-1">How accurate is the pricing model?</h3>
-        <p className="text-sm text-slate-500 mb-3">Compares the model used by ESTIMATED backtests with real NSE closing prices (needs bhavcopy, index and VIX daily data for the same days).</p>
+        <p className="text-sm text-slate-500 mb-3">Compares the model used by ESTIMATED backtests with real NSE closing prices and with the live quotes recorded intraday, by days to expiry and strike distance.</p>
         <div className="flex flex-wrap items-end gap-2">
           <select className={input} value={calRange.underlying} onChange={(e) => setCalRange({ ...calRange, underlying: e.target.value })}><option>NIFTY</option><option>BANKNIFTY</option></select>
           <input type="date" className={input} value={calRange.from} onChange={(e) => setCalRange({ ...calRange, from: e.target.value })} />
@@ -76,14 +76,22 @@ export default function DataPage() {
           <button onClick={() => calibration.refetch()} className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-bold">Check</button>
         </div>
         {calibration.data && (
-          <div className="mt-3 text-sm">
-            <p className="text-slate-600">{calibration.data.days} days compared. {calibration.data.note}</p>
-            <table className="table-crystal w-full mt-2">
-              <thead><tr><th>Strikes</th><th className="text-right">Contracts</th><th className="text-right">Avg error</th><th className="text-right">Bias</th></tr></thead>
-              <tbody>{Object.entries(calibration.data.buckets || {}).map(([k, v]) => (
-                <tr key={k}><td>{k}</td><td className="text-right">{v.contracts}</td><td className="text-right">{v.meanAbsErrorPct == null ? '—' : `${v.meanAbsErrorPct}%`}</td><td className="text-right">{v.biasPct == null ? '—' : `${v.biasPct}%`}</td></tr>
-              ))}</tbody>
-            </table>
+          <div className="mt-3 text-sm space-y-4">
+            <p className="text-slate-600">{calibration.data.note}</p>
+            {[['closes', 'NSE closing prices'], ['intraday', 'Recorded live quotes (intraday)']].map(([key, title]) => {
+              const src = calibration.data[key] || {};
+              return (
+                <div key={key} className="min-w-0 overflow-x-auto">
+                  <p className="font-semibold text-slate-700">{title}: {src.days ?? 0} days</p>
+                  <table className="table-crystal w-full mt-1">
+                    <thead><tr><th>Days to expiry | strikes</th><th className="text-right">Quotes</th><th className="text-right">Avg error</th><th className="text-right">Bias</th></tr></thead>
+                    <tbody>{Object.entries(src.cells || {}).map(([k, v]) => (
+                      <tr key={k}><td>{k}</td><td className="text-right">{v.n}</td><td className="text-right">{v.meanAbsErrorPct}%</td><td className="text-right">{v.biasPct}%</td></tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
