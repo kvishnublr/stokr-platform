@@ -1,4 +1,3 @@
-import { useGlobalExecutionBroker } from '../context/ExecutionBrokerContext';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import client from '../api/client';
@@ -54,7 +53,6 @@ const BROKER_OAUTH_MESSAGE = 'stokr_broker_oauth';
 const OAUTH_RESULT_KEY = 'stokr_broker_oauth_result';
 
 export default function Brokers() {
-  const { setMofslModalOpen } = useGlobalExecutionBroker() || {};
   const queryClient = useQueryClient();
   const [connectingBroker, setConnectingBroker] = useState(null);
   const [oauthResult, setOauthResult] = useState(null);
@@ -506,7 +504,7 @@ export default function Brokers() {
                   ) : (
                     <div style={{ display: 'flex', gap: '8px' }}>
                       {b.brokerName === 'MOTILALOSWAL' && (
-                        <button onClick={() => { if (setMofslModalOpen) setMofslModalOpen(true); setMofslFormOpen(true); setMofslMsg(null); }}
+                        <button onClick={() => { setMofslFormOpen(true); setMofslMsg(null); }}
                           style={{ flex: 1, padding: '10px', borderRadius: '10px', fontSize: '12px', fontWeight: 600, color: '#7c3aed', background: 'rgba(124,58,237,0.08)', border: '1px solid rgba(124,58,237,0.2)', cursor: 'pointer' }}>
                           ⚙️ Keys
                         </button>

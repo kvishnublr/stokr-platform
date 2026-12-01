@@ -12,17 +12,33 @@ set -euo pipefail
 DEPLOY_HOST="${DEPLOY_HOST:?DEPLOY_HOST not set}"
 DEPLOY_USER="${DEPLOY_USER:-root}"
 DEPLOY_PATH="${DEPLOY_PATH:-/opt/stokr/stokr-platform}"
+DEPLOY_BRANCH="${DEPLOY_BRANCH:?DEPLOY_BRANCH not set}"
+case "$DEPLOY_BRANCH" in *[!A-Za-z0-9._/-]*) echo "Refusing odd branch name: $DEPLOY_BRANCH"; exit 1;; esac
 SSH_KEY="$HOME/.ssh/github_actions_deploy"
 SSH_OPTS="-i $SSH_KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o ConnectTimeout=30"
 SSH_CMD="ssh $SSH_OPTS ${DEPLOY_USER}@${DEPLOY_HOST}"
 SCP_CMD="scp $SSH_OPTS"
 
-echo "=== Deploying to ${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_PATH} ==="
+echo "=== Deploying $DEPLOY_BRANCH to ${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_PATH} ==="
+echo ""
+
+# Step 0: v10 refuses to start without a private JWT secret and the DB password. Check the service
+# provides both before touching anything, so a missing setting cannot take the site down.
+echo ">>> Step 0: Checking stokr-lite service environment..."
+$SSH_CMD '
+  ENV_INLINE=$(systemctl show stokr-lite -p Environment --value)
+  FILES=$(systemctl show stokr-lite -p EnvironmentFiles --value | grep -o "/[^ ]*")
+  ALL="$ENV_INLINE $(cat $FILES 2>/dev/null)"
+  for v in JWT_SECRET SPRING_DATASOURCE_PASSWORD; do
+    echo "$ALL" | grep -q "$v=" || { echo "MISSING $v in the stokr-lite service environment -- set it before deploying v10"; exit 1; }
+  done
+  echo "Service environment OK"
+'
 echo ""
 
 # Step 1: Update code on server
 echo ">>> Step 1: Pulling latest code..."
-$SSH_CMD "cd $DEPLOY_PATH && git fetch origin && git reset --hard origin/Release_v8 && git log -1 --oneline"
+$SSH_CMD "cd $DEPLOY_PATH && git fetch origin && git checkout -B $DEPLOY_BRANCH origin/$DEPLOY_BRANCH && git reset --hard origin/$DEPLOY_BRANCH && git log -1 --oneline"
 echo ""
 
 # Step 2: Build backend
@@ -83,7 +99,7 @@ echo ""
 
 # Step 8: Health check (Spring Boot + Flyway needs ~45s to start)
 echo ">>> Step 8: Health check (waiting up to 60s for app startup)..."
-$SSH_CMD "for i in \$(seq 1 12); do sleep 5; CODE=\$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/api/brokers/supported --max-time 5 2>/dev/null); echo \"  attempt \$i: HTTP \$CODE\"; if [ \"\$CODE\" = '401' ] || [ \"\$CODE\" = '200' ]; then echo 'Health check PASSED'; exit 0; fi; done; echo 'Health check FAILED after 60s'; exit 1"
+$SSH_CMD "for i in \$(seq 1 12); do sleep 5; CODE=\$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/actuator/health --max-time 5 2>/dev/null); echo \"  attempt \$i: HTTP \$CODE\"; if [ \"\$CODE\" = '200' ]; then echo 'Health check PASSED'; exit 0; fi; done; echo 'Health check FAILED after 60s'; exit 1"
 echo ""
 
 # Step 9: Verify frontend

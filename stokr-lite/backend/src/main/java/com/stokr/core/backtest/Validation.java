@@ -112,7 +112,8 @@ public final class Validation {
                 ">= 100 trades or >= 2 years with 30+ trades",
                 m.trades() >= 100 || (spanDays >= 730 && m.trades() >= 30)));
         c.add(new Check("Profitable after charges", fmt(m.netPnl()), "> 0", m.netPnl() > 0));
-        c.add(new Check("Profit factor", String.valueOf(m.profitFactor()), ">= 1.3", m.profitFactor() >= 1.3));
+        c.add(new Check("Profit factor", m.losses() == 0 && m.wins() > 0 ? "no losing trades" : String.valueOf(m.profitFactor()),
+                ">= 1.3", m.profitFactor() >= 1.3));
         c.add(new Check("Max drawdown", fmt(m.maxDrawdown()) + " (" + m.maxDrawdownPct() + "%)",
                 "<= 8% of capital", -m.maxDrawdown() <= 0.08 * capital));
         if (mc != null && mc.runs() > 0) {

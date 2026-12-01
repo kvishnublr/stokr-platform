@@ -2,38 +2,24 @@ import ErrorBoundary from './ErrorBoundary';
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useEffect, useState, useRef } from 'react';
 import client from '../api/client';
-import { ToastContainer, toast } from 'react-toastify';
+import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
-import GlobalExecutionBar from './GlobalExecutionBar';
 
 const traderLinks = [
-  { to: '/', label: 'Dashboard', icon: '📊', end: true },
-  { to: '/signals', label: 'Signals', icon: '📡' },
+  { to: '/', label: 'Overview', icon: '📊', end: true },
   { to: '/backtest', label: 'Backtest', icon: '📈' },
-  { to: '/strategies', label: 'Strategies', icon: '🎯' },
-  { to: '/trader', label: 'Trader', icon: '🏪' },
-  { to: '/deployments', label: 'Deployments', icon: '⚡' },
+  { to: '/history', label: 'Trade History', icon: '📒' },
+  { to: '/strategies', label: 'Strategies & Risk', icon: '🎯' },
+  { to: '/data', label: 'Market Data', icon: '🗄️' },
   { to: '/brokers', label: 'Brokers', icon: '🏦' },
-  { to: '/orders', label: 'Orders', icon: '📋' },
-  { to: '/positions', label: 'Positions', icon: '📈' },
-  { to: '/settings', label: 'Settings', icon: '⚙️' },
-  { to: '/option-arbitrage', label: 'Option Arb', icon: '🔀' },
-  { to: '/smart-strategies', label: 'Smart Strategies', icon: '🧠' },
-  { to: '/morning-theta', label: 'Morning Theta', icon: '🌅' },
-  { to: '/strategy-builder', label: 'Builder', icon: '🛠️' },
 ];
 
 const adminLinks = [
-  { to: '/admin', label: 'Overview', icon: '📊', end: true },
   { to: '/admin/users', label: 'Users', icon: '👥' },
   { to: '/admin/kill-switch', label: 'Kill Switch', icon: '🛑' },
-  { to: '/admin/deployments', label: 'All Deploys', icon: '🚀' },
   { to: '/admin/brokers', label: 'Broker Health', icon: '💓' },
   { to: '/admin/errors', label: 'Error Logs', icon: '🐛' },
   { to: '/admin/orders', label: 'Orders', icon: '📋' },
-  { to: '/admin/universe-groups', label: 'Universe Groups', icon: '🌌' },
-  { to: '/admin/strategy-mappings', label: 'Strategy Mappings', icon: '🔗' },
-  { to: '/admin/strategy-configs', label: 'Strategy Configs', icon: '🔧' },
   { to: '/admin/audit-log', label: 'Audit Log', icon: '📋' },
 ];
 
@@ -305,7 +291,6 @@ export default function Layout() {
       <main className="bg-aurora flex-1 w-full" style={{ overflowX: 'hidden', overflowY: 'auto', position: 'relative', zIndex: 1 }}>
         <div className="p-4 md:p-8">
         <div key={pageKey} className="animate-fade-in-up" style={{ maxWidth: '1400px', margin: '0 auto' }}>
-          <GlobalExecutionBar showToast={(msg, type) => toast(msg, { type: type || 'info' })} title="Global Execution Control" subtitle="Universal API Routing & Mode Selector" />
           <ErrorBoundary>
             <Outlet />
           </ErrorBoundary>

@@ -125,12 +125,12 @@ public class LiveTradingService {
 
         // 1. Index and VIX bars (only bars that have closed).
         Map<String, List<Bar>> todayBars = new HashMap<>();
-        String dataProblem = null;
+        List<String> problems = new ArrayList<>();
         for (String u : OPTION_UNDERLYINGS) {
             List<Bar> bars = closedBars(Instruments.barSymbol(u), today, now);
             todayBars.put(u, bars);
             if (bars.isEmpty() || Duration.between(bars.get(bars.size() - 1).time(), now).toMinutes() > MAX_BAR_AGE_MINUTES) {
-                dataProblem = "No fresh " + u + " bars";
+                problems.add("No fresh " + u + " bars");
             }
         }
         List<Bar> vixBars = closedBars(Instruments.VIX, today, now);
@@ -177,11 +177,12 @@ public class LiveTradingService {
                 if (key != null) quotes.put(key, r.toQuote(now));
             });
         } catch (Exception e) {
-            dataProblem = "Quote fetch failed: " + e.getMessage();
+            problems.add("Quote fetch failed: " + e.getMessage());
         }
         if (recorderEnabled && !raw.isEmpty()) record(now, raw, chain);
 
         // 3. Entries only on healthy data and with the kill switch off; exits always run.
+        String dataProblem = problems.isEmpty() ? null : String.join("; ", problems);
         String block = dataProblem != null ? "Data not healthy: " + dataProblem
                 : killSwitch.isActive() ? "Kill switch is active" : null;
         engine.blockEntries(block);
