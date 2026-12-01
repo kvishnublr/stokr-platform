@@ -1,27 +1,14 @@
 {
-  "_comment": "Weekly neutral option strategies on 5y of real NSE end-of-day option prices (bhavcopy). Risk 1% per trade on Rs 5L.",
-  "loadBhavcopyYears": 5,
+  "_comment": "Backtests run on the server by the 'research' workflow mode.",
   "runs": [
-    {"label": "Weekend condor 5y", "req": {"strategyId": "WEEKEND_THETA_CONDOR", "from": "-5y", "to": "today", "mode": "SINGLE", "riskPerTradePct": 1.0}},
-    {"label": "Weekend condor sweep", "req": {"strategyId": "WEEKEND_THETA_CONDOR", "from": "-5y", "to": "today", "mode": "SWEEP", "riskPerTradePct": 1.0,
-      "grid": {"emMultiple": [0.8, 1.0, 1.25], "wingSteps": [3, 4, 6], "stopCreditMultiple": [1.0, 1.5, 2.0]}}},
-    {"label": "Weekend condor WF", "req": {"strategyId": "WEEKEND_THETA_CONDOR", "from": "-5y", "to": "today", "mode": "WALK_FORWARD", "folds": 4, "riskPerTradePct": 1.0,
-      "grid": {"emMultiple": [0.8, 1.0, 1.25], "stopCreditMultiple": [1.0, 1.5, 2.0]}}},
-    {"label": "VIX spike condor 5y", "req": {"strategyId": "VIX_SPIKE_CONDOR", "from": "-5y", "to": "today", "mode": "SINGLE", "riskPerTradePct": 1.0}},
-    {"label": "VIX spike condor sweep", "req": {"strategyId": "VIX_SPIKE_CONDOR", "from": "-5y", "to": "today", "mode": "SWEEP", "riskPerTradePct": 1.0,
-      "grid": {"spikeRatio": [1.15, 1.25, 1.4], "emMultiple": [1.0, 1.25, 1.5], "stopCreditMultiple": [1.0, 1.5]}}},
-    {"label": "VIX spike condor WF", "req": {"strategyId": "VIX_SPIKE_CONDOR", "from": "-5y", "to": "today", "mode": "WALK_FORWARD", "folds": 4, "riskPerTradePct": 1.0,
-      "grid": {"spikeRatio": [1.15, 1.25, 1.4], "emMultiple": [1.0, 1.25, 1.5]}}},
-    {"label": "Double calendar 5y", "req": {"strategyId": "DOUBLE_CALENDAR", "from": "-5y", "to": "today", "mode": "SINGLE", "riskPerTradePct": 1.0}},
-    {"label": "Double calendar sweep", "req": {"strategyId": "DOUBLE_CALENDAR", "from": "-5y", "to": "today", "mode": "SWEEP", "riskPerTradePct": 1.0,
-      "grid": {"emMultiple": [0, 0.5, 1.0], "targetDebitFraction": [0.2, 0.3, 0.5], "vixMax": [16, 20, 30]}}},
-    {"label": "Double calendar WF", "req": {"strategyId": "DOUBLE_CALENDAR", "from": "-5y", "to": "today", "mode": "WALK_FORWARD", "folds": 4, "riskPerTradePct": 1.0,
-      "grid": {"emMultiple": [0, 0.5, 1.0], "targetDebitFraction": [0.2, 0.3, 0.5]}}},
-    {"label": "Iron fly 5y", "req": {"strategyId": "EXPIRY_WEEK_IRON_FLY", "from": "-5y", "to": "today", "mode": "SINGLE", "riskPerTradePct": 1.0}},
-    {"label": "Iron fly sweep", "req": {"strategyId": "EXPIRY_WEEK_IRON_FLY", "from": "-5y", "to": "today", "mode": "SWEEP", "riskPerTradePct": 1.0,
-      "grid": {"entryDte": [2, 3, 4], "wingSteps": [3, 4, 6], "targetCreditFraction": [0.2, 0.3, 0.5]}}},
-    {"label": "Iron fly WF", "req": {"strategyId": "EXPIRY_WEEK_IRON_FLY", "from": "-5y", "to": "today", "mode": "WALK_FORWARD", "folds": 4, "riskPerTradePct": 1.0,
-      "grid": {"entryDte": [2, 3, 4], "targetCreditFraction": [0.2, 0.3, 0.5]}}},
-    {"label": "Range condor 1y", "req": {"strategyId": "RANGE_EXPIRY_CONDOR", "from": "-1y", "to": "today", "mode": "SINGLE"}}
+    {
+      "label": "Range condor 1y",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-1y",
+        "to": "today",
+        "mode": "SINGLE"
+      }
+    }
   ]
 }
