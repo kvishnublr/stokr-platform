@@ -43,7 +43,8 @@ public class DataController {
 
     @PostMapping("/api/admin/core/data/load")
     public Map<String, Object> load(@RequestBody LoadRequest r) {
-        validate(r.from(), r.to());
+        // Minute bars are heavy (one request per 60 days); daily-only loads may go back further.
+        validate(r.from(), r.to(), Boolean.FALSE.equals(r.indicesMinute()) ? 6 : 3);
         boolean started = history.start(r.from(), r.to(), !Boolean.FALSE.equals(r.indicesMinute()),
                 !Boolean.FALSE.equals(r.indicesDaily()),
                 Boolean.FALSE.equals(r.stocksDaily()) ? List.of() : CashMomentumSwingStrategy.NIFTY_50);
@@ -59,7 +60,13 @@ public class DataController {
     }
 
     private static void validate(LocalDate from, LocalDate to) {
+        validate(from, to, 3);
+    }
+
+    private static void validate(LocalDate from, LocalDate to, int maxYears) {
         if (from == null || to == null || to.isBefore(from)) throw new IllegalArgumentException("Invalid date range");
-        if (to.toEpochDay() - from.toEpochDay() > 3 * 366) throw new IllegalArgumentException("Range is limited to 3 years");
+        if (to.toEpochDay() - from.toEpochDay() > maxYears * 366L) {
+            throw new IllegalArgumentException("Range is limited to " + maxYears + " years");
+        }
     }
 }
