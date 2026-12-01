@@ -68,8 +68,8 @@ public class KiteHistoricalClient {
         for (LocalDate start = from; !start.isAfter(to); start = start.plusDays(window)) {
             LocalDate end = start.plusDays(window - 1).isAfter(to) ? to : start.plusDays(window - 1);
             String url = BASE + "/instruments/historical/" + token + "/" + (minute ? "minute" : "day")
-                    + "?from=" + start.atStartOfDay().format(PARAM).replace(" ", "+")
-                    + "&to=" + end.atTime(23, 59, 59).format(PARAM).replace(" ", "+");
+                    + "?from=" + start.atStartOfDay().format(PARAM).replace(" ", "%20")
+                    + "&to=" + end.atTime(23, 59, 59).format(PARAM).replace(" ", "%20");
             out.addAll(parse(get(url)));
             Thread.sleep(350);
         }
@@ -82,7 +82,7 @@ public class KiteHistoricalClient {
         HttpHeaders h = new HttpHeaders();
         h.set("X-Kite-Version", "3");
         h.set("Authorization", "token " + apiKey + ":" + auth.getAccessToken());
-        return http.exchange(url, HttpMethod.GET, new HttpEntity<>(h), String.class).getBody();
+        return http.exchange(java.net.URI.create(url), HttpMethod.GET, new HttpEntity<>(h), String.class).getBody();
     }
 
     /** Parses Kite's {"data":{"candles":[["2026-01-02T09:15:00+0530",o,h,l,c,v],...]}}. */

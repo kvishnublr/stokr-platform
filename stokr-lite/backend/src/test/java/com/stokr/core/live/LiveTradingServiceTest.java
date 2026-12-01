@@ -78,6 +78,16 @@ class LiveTradingServiceTest {
     }
 
     @Test
+    void emptyQuoteResponseCountsAsUnhealthy() throws Exception {
+        LocalDateTime now = DAY.atTime(10, 0);
+        when(history.fetch(anyString(), eq("minute"), any(), any())).thenReturn(bars(now));
+        when(quotes.quotes(anyCollection())).thenReturn(Map.of());
+        live.step(now);
+        assertEquals("ENTRIES_BLOCKED", live.status().get("state"));
+        assertTrue(String.valueOf(live.status().get("problem")).contains("Kite returned no quotes"));
+    }
+
+    @Test
     void quoteOutageBlocksEntries() throws Exception {
         LocalDateTime now = DAY.atTime(10, 0);
         when(history.fetch(anyString(), eq("minute"), any(), any())).thenReturn(bars(now));
@@ -91,7 +101,7 @@ class LiveTradingServiceTest {
     void killSwitchBlocksEntries() throws Exception {
         LocalDateTime now = DAY.atTime(10, 0);
         when(history.fetch(anyString(), eq("minute"), any(), any())).thenReturn(bars(now));
-        when(quotes.quotes(anyCollection())).thenReturn(Map.of());
+        when(quotes.quotes(anyCollection())).thenReturn(Map.of("NFO:X", new KiteQuoteClient.Raw(1, 1.1, 1, 1, 1, 1, 1, 1)));
         when(kill.isActive()).thenReturn(true);
         live.step(now);
         assertEquals("Kill switch is active", live.status().get("problem"));

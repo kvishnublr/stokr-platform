@@ -172,6 +172,9 @@ public class LiveTradingService {
         Map<String, KiteQuoteClient.Raw> raw = Map.of();
         try {
             raw = quoteClient.quotes(instrumentToKey.keySet());
+            if (!instrumentToKey.isEmpty() && raw.isEmpty()) {
+                problems.add("Kite returned no quotes for " + instrumentToKey.size() + " instruments");
+            }
             raw.forEach((inst, r) -> {
                 String key = instrumentToKey.get(inst);
                 if (key != null) quotes.put(key, r.toQuote(now));

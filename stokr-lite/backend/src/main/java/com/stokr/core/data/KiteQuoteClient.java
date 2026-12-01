@@ -65,7 +65,9 @@ public class KiteQuoteClient {
         HttpHeaders h = new HttpHeaders();
         h.set("X-Kite-Version", "3");
         h.set("Authorization", "token " + apiKey + ":" + auth.getAccessToken());
-        return http.exchange(url, HttpMethod.GET, new HttpEntity<>(h), String.class).getBody();
+        // A java.net.URI is sent as-is; a String would be treated as a template and encoded again,
+        // turning NFO%3A into NFO%253A so Kite silently returns no quotes.
+        return http.exchange(java.net.URI.create(url), HttpMethod.GET, new HttpEntity<>(h), String.class).getBody();
     }
 
     Map<String, Raw> parse(String json) {
