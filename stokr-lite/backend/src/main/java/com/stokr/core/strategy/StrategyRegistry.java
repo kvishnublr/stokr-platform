@@ -18,11 +18,6 @@ public final class StrategyRegistry {
                 "On expiry day (or the day before), only on a RANGE day: sells strikes outside the opening "
                         + "range plus a straddle-based buffer, with wings. Stop: index crosses a short strike.",
                 Strategy.Frequency.MINUTE), RangeExpiryCondorStrategy::new);
-        register(new Info(MomentumPortfolioStrategy.ID, "Monthly momentum portfolio",
-                "Each month holds the 6 strongest NIFTY 50 stocks by 6-month risk-adjusted return (skipping the "
-                        + "last month); sells a holding only when it drops out of the top 12. All cash when NIFTY is "
-                        + "below its 200-day average.",
-                Strategy.Frequency.DAILY), MomentumPortfolioStrategy::new);
     }
 
     private StrategyRegistry() {}

@@ -31,7 +31,7 @@ public final class RiskManager {
     public RiskConfig config() { return config; }
 
     /**
-     * Portfolio positions (a monthly stock portfolio) are sized by allocation, not by a stop: they
+     * Portfolio positions (long-term allocation holdings) are sized by allocation, not by a stop: they
      * are kept out of the per-trade risk, open-position, entries-per-day and daily/weekly loss
      * limits (which are for trading risk) and are capped by total exposure instead.
      */

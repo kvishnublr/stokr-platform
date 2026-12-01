@@ -307,15 +307,13 @@ public class LiveTradingService {
     private void seedToday(TradingEngine e, RiskManager risk, LocalDate today) {
         LocalDate monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
         String closedSql = "SELECT exited_at::date AS d, sum(current_pnl) AS pnl FROM %s WHERE engine_trade_id IS NOT NULL "
-                + "AND status = 'CLOSED' AND exited_at >= ? AND strategy_type <> '" + com.stokr.core.strategy.MomentumPortfolioStrategy.ID
-                + "' GROUP BY exited_at::date"; // portfolio P&L is outside the daily/weekly loss limits
+                + "AND status = 'CLOSED' AND exited_at >= ? GROUP BY exited_at::date";
         for (String table : List.of("live_positions", "cash_positions")) {
             jdbc.query(String.format(closedSql, table), rs -> {
                 risk.seedRealized(rs.getDate("d").toLocalDate(), rs.getDouble("pnl"));
             }, java.sql.Timestamp.valueOf(monday.atStartOfDay()));
         }
-        String entriesSql = "SELECT strategy_type, %s AS ref FROM %s WHERE engine_trade_id IS NOT NULL AND entered_at >= ? "
-                + "AND strategy_type <> '" + com.stokr.core.strategy.MomentumPortfolioStrategy.ID + "'";
+        String entriesSql = "SELECT strategy_type, %s AS ref FROM %s WHERE engine_trade_id IS NOT NULL AND entered_at >= ?";
         for (String[] t : List.of(new String[]{"underlying", "live_positions"}, new String[]{"symbol", "cash_positions"})) {
             jdbc.query(String.format(entriesSql, t[0], t[1]), rs -> {
                 e.seedEntry(today, rs.getString("strategy_type"), rs.getString("ref"));
