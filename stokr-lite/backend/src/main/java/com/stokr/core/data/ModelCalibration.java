@@ -29,8 +29,10 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class ModelCalibration {
 
-    static final List<String> MONEYNESS = List.of("ATM (<=0.3%)", "0.3-1% OTM", "1-2% OTM", "2-4% OTM");
-    static final List<String> DTE = List.of("expiry day", "1 day", "2-3 days", "4+ days");
+    static final List<String> MONEYNESS = SyntheticOptionModel.MONEYNESS;
+    static final List<String> DTE = SyntheticOptionModel.DTE;
+    /** Fewest closes a bucket needs before its correction is used. */
+    static final int MIN_SAMPLES = 100;
 
     private final MarketDataStore store;
 
@@ -86,6 +88,46 @@ public class ModelCalibration {
         return m;
     }
 
+    /**
+     * Price multipliers that make the model match NSE closes on average, per bucket (needs
+     * {@value #MIN_SAMPLES}+ closes). Closes never cover expiry day itself, so expiry-day buckets use the
+     * 1-day multipliers; the live recorder's intraday quotes show expiry-day errors are at least that large.
+     */
+    public Map<String, Double> corrections(String underlying, LocalDate from, LocalDate to) {
+        SyntheticOptionModel model = new SyntheticOptionModel();
+        ExpiryCalendar cal = new ExpiryCalendar(d -> d.getDayOfWeek() != DayOfWeek.SATURDAY
+                && d.getDayOfWeek() != DayOfWeek.SUNDAY && MarketCalendar.isTradingDay(d));
+        Map<LocalDate, Double> spot = byDay(store.dailyBars(Instruments.barSymbol(underlying), from, to));
+        Map<LocalDate, Double> vix = byDay(store.dailyBars(Instruments.VIX, from, to));
+        Map<String, double[]> sums = new HashMap<>(); // key -> {n, sum(market), sum(model)}
+        for (LocalDate d : store.bhavcopyDays(underlying, from, to)) {
+            Double s = spot.get(d), v = vix.get(d);
+            if (s == null || v == null) continue;
+            for (MarketDataStore.BhavRow r : store.bhavcopy(underlying, d)) {
+                if (r.volume() <= 0 || r.close() < 1 || !r.expiry().isAfter(d)) continue;
+                Contract c = new Contract(underlying, r.expiry(), (int) Math.round(r.strike()), OptionType.valueOf(r.type()));
+                LocalDateTime at = d.atTime(15, 29);
+                String key = SyntheticOptionModel.bucket(c, s, cal.tradingDaysTo(d, c.expiry()));
+                if (key == null) continue;
+                double fair = model.fair(c, s, v * Instruments.ivMultiplier(underlying), SyntheticOptionModel.yearsToExpiry(at, c, cal));
+                if (fair <= 0) continue;
+                double[] a = sums.computeIfAbsent(key, k -> new double[3]);
+                a[0]++;
+                a[1] += r.close();
+                a[2] += fair;
+            }
+        }
+        Map<String, Double> out = new LinkedHashMap<>();
+        sums.forEach((k, a) -> {
+            if (a[0] >= MIN_SAMPLES) out.put(k, Math.max(0.25, Math.min(4.0, a[1] / a[2])));
+        });
+        for (String mny : MONEYNESS) {
+            Double oneDay = out.get(DTE.get(1) + " | " + mny);
+            if (oneDay != null) out.putIfAbsent(DTE.get(0) + " | " + mny, oneDay);
+        }
+        return out;
+    }
+
     private static Map<LocalDate, Double> byDay(List<Bar> bars) {
         Map<LocalDate, Double> m = new HashMap<>();
         for (Bar b : bars) m.put(b.time().toLocalDate(), b.close());
@@ -103,16 +145,12 @@ public class ModelCalibration {
         final Map<String, double[]> cells = new LinkedHashMap<>(); // key -> {n, sumAbsPct, sumSignedPct}
 
         void add(Contract c, LocalDateTime at, double spot, double vix, double market, SyntheticOptionModel model, ExpiryCalendar cal) {
-            double otm = c.type() == OptionType.CE ? c.strike() / spot - 1 : 1 - c.strike() / spot;
-            String mny = Math.abs(otm) <= 0.003 ? MONEYNESS.get(0) : otm > 0.003 && otm <= 0.01 ? MONEYNESS.get(1)
-                    : otm > 0.01 && otm <= 0.02 ? MONEYNESS.get(2) : otm > 0.02 && otm <= 0.04 ? MONEYNESS.get(3) : null;
-            if (mny == null) return;
-            int dte = cal.tradingDaysTo(at.toLocalDate(), c.expiry());
-            String d = dte == 0 ? DTE.get(0) : dte == 1 ? DTE.get(1) : dte <= 3 ? DTE.get(2) : DTE.get(3);
+            String key = SyntheticOptionModel.bucket(c, spot, cal.tradingDaysTo(at.toLocalDate(), c.expiry()));
+            if (key == null) return;
             double fair = model.fair(c, spot, vix * Instruments.ivMultiplier(c.underlying()),
                     SyntheticOptionModel.yearsToExpiry(at, c, cal));
             double err = (fair - market) / market * 100;
-            double[] a = cells.computeIfAbsent(d + " | " + mny, k -> new double[3]);
+            double[] a = cells.computeIfAbsent(key, k -> new double[3]);
             a[0]++;
             a[1] += Math.abs(err);
             a[2] += err;

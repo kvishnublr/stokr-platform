@@ -38,6 +38,7 @@ public class BacktestService {
     private static final int MONTE_CARLO_RUNS = 2000;
 
     private final MarketDataStore store;
+    private final com.stokr.core.data.ModelCalibration calibration;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
@@ -52,7 +53,7 @@ public class BacktestService {
     public record Request(String strategyId, LocalDate from, LocalDate to, Double capital, Map<String, Object> params,
                           Mode mode, Map<String, List<Object>> grid, Integer folds, Integer slippageTicks,
                           Boolean useRecordedQuotes, Double riskPerTradePct, Double maxDailyLossPct,
-                          Double maxWeeklyLossPct, Integer maxOpenPositions) {}
+                          Double maxWeeklyLossPct, Integer maxOpenPositions, Boolean correctedPricing) {}
 
     /** Runs left RUNNING/QUEUED by a restart can never finish; mark them so the UI does not wait forever. */
     @PostConstruct
@@ -120,9 +121,21 @@ public class BacktestService {
     private void execute(long id, Request r) {
         jdbc.update("UPDATE backtest_runs SET status = 'RUNNING' WHERE id = ?", id);
         try {
-            BacktestRunner runner = new BacktestRunner(new CachingBarSource(store), new SyntheticOptionModel(), CostModel.zerodha2026());
             BacktestConfig cfg = config(r);
+            SyntheticOptionModel model = new SyntheticOptionModel();
+            Map<String, Double> correction = Map.of();
+            if (!Boolean.FALSE.equals(r.correctedPricing())) {
+                String index = StrategyRegistry.create(cfg.strategyId(), cfg.params()).instruments().stream()
+                        .filter(com.stokr.core.market.Instruments::isIndex).findFirst().orElse(null);
+                if (index != null) {
+                    // Model prices scaled to match NSE closes (measured over the year before and the test range).
+                    correction = calibration.corrections(index, cfg.from().minusDays(365), cfg.to());
+                    if (!correction.isEmpty()) model = model.withCorrection(correction);
+                }
+            }
+            BacktestRunner runner = new BacktestRunner(new CachingBarSource(store), model, CostModel.zerodha2026());
             Map<String, Object> summary = new LinkedHashMap<>();
+            if (!correction.isEmpty()) summary.put("pricingCorrection", correction);
             Map<String, Object> result = new LinkedHashMap<>();
             switch (mode(r)) {
                 case SINGLE -> {

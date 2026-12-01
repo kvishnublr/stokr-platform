@@ -1,15 +1,22 @@
 {
-  "_comment": "Pricing check for the range condor: model vs real option prices, and the same days replayed with real vs model quotes.",
-  "calibration": [
-    {
-      "underlying": "NIFTY",
-      "from": "-1y",
-      "to": "today"
-    }
-  ],
+  "_comment": "Range condor re-tested with model prices corrected to NSE closes.",
   "runs": [
     {
-      "label": "Range condor 1y (paper settings)",
+      "label": "Range condor 1y UNCORRECTED",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-1y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "targetCreditFraction": 0.7,
+          "stopCreditMultiple": 1.0
+        },
+        "correctedPricing": false
+      }
+    },
+    {
+      "label": "Range condor 1y CORRECTED",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
         "from": "-1y",
@@ -22,31 +29,46 @@
       }
     },
     {
-      "label": "Range condor recorded days, REAL quotes",
+      "label": "Range condor CORRECTED sweep",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-60d",
+        "from": "-1y",
         "to": "today",
-        "mode": "SINGLE",
-        "params": {
-          "targetCreditFraction": 0.7,
-          "stopCreditMultiple": 1.0
-        },
-        "useRecordedQuotes": true
+        "mode": "SWEEP",
+        "grid": {
+          "targetCreditFraction": [
+            0.4,
+            0.55,
+            0.7
+          ],
+          "stopCreditMultiple": [
+            1.0,
+            1.5,
+            2.0
+          ]
+        }
       }
     },
     {
-      "label": "Range condor recorded days, MODEL quotes",
+      "label": "Range condor CORRECTED WF",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-60d",
+        "from": "-1y",
         "to": "today",
-        "mode": "SINGLE",
-        "params": {
-          "targetCreditFraction": 0.7,
-          "stopCreditMultiple": 1.0
-        },
-        "useRecordedQuotes": false
+        "mode": "WALK_FORWARD",
+        "folds": 2,
+        "grid": {
+          "targetCreditFraction": [
+            0.4,
+            0.55,
+            0.7
+          ],
+          "stopCreditMultiple": [
+            1.0,
+            1.5,
+            2.0
+          ]
+        }
       }
     }
   ]

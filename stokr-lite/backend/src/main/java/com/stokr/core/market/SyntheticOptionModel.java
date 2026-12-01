@@ -24,16 +24,47 @@ public final class SyntheticOptionModel {
     private final double callSkewPerSd;
     private final double spreadPct;
     private final double minHalfSpread;
+    /** Price multipliers by "days-to-expiry bucket | moneyness bucket", measured against NSE closes. */
+    private final java.util.Map<String, Double> correction;
 
     public SyntheticOptionModel() {
         this(0.08, 0.03, 0.006, 0.05);
     }
 
     public SyntheticOptionModel(double putSkewPerSd, double callSkewPerSd, double spreadPct, double minHalfSpread) {
+        this(putSkewPerSd, callSkewPerSd, spreadPct, minHalfSpread, java.util.Map.of());
+    }
+
+    private SyntheticOptionModel(double putSkewPerSd, double callSkewPerSd, double spreadPct, double minHalfSpread,
+                                 java.util.Map<String, Double> correction) {
         this.putSkewPerSd = putSkewPerSd;
         this.callSkewPerSd = callSkewPerSd;
         this.spreadPct = spreadPct;
         this.minHalfSpread = minHalfSpread;
+        this.correction = java.util.Map.copyOf(correction);
+    }
+
+    /** The same model with its prices scaled by measured multipliers (see {@link #bucket}). */
+    public SyntheticOptionModel withCorrection(java.util.Map<String, Double> factors) {
+        return new SyntheticOptionModel(putSkewPerSd, callSkewPerSd, spreadPct, minHalfSpread, factors);
+    }
+
+    public boolean corrected() {
+        return !correction.isEmpty();
+    }
+
+    public static final java.util.List<String> MONEYNESS = java.util.List.of("ATM (<=0.3%)", "0.3-1% OTM", "1-2% OTM", "2-4% OTM", "4%+ OTM");
+    public static final java.util.List<String> DTE = java.util.List.of("expiry day", "1 day", "2-3 days", "4+ days");
+
+    /** Calibration bucket of a contract: "days-to-expiry | moneyness"; null when in the money beyond 0.3%. */
+    public static String bucket(Contract c, double spot, int tradingDaysToExpiry) {
+        double otm = c.type() == com.stokr.core.model.OptionType.CE ? c.strike() / spot - 1 : 1 - c.strike() / spot;
+        String mny = Math.abs(otm) <= 0.003 ? MONEYNESS.get(0) : otm > 0.003 && otm <= 0.01 ? MONEYNESS.get(1)
+                : otm > 0.01 && otm <= 0.02 ? MONEYNESS.get(2) : otm > 0.02 && otm <= 0.04 ? MONEYNESS.get(3)
+                : otm > 0.04 ? MONEYNESS.get(4) : null;
+        if (mny == null) return null;
+        int d = tradingDaysToExpiry;
+        return (d <= 0 ? DTE.get(0) : d == 1 ? DTE.get(1) : d <= 3 ? DTE.get(2) : DTE.get(3)) + " | " + mny;
     }
 
     /** Year fraction of trading time left until 15:30 on expiry day. */
@@ -62,7 +93,12 @@ public final class SyntheticOptionModel {
 
     public Quote quote(Contract c, double spot, double vixLevel, LocalDateTime now, ExpiryCalendar cal) {
         double years = yearsToExpiry(now, c, cal);
-        double mid = Math.max(0.05, fair(c, spot, vixLevel, years));
+        double mid = fair(c, spot, vixLevel, years);
+        if (!correction.isEmpty()) {
+            String b = bucket(c, spot, cal.tradingDaysTo(now.toLocalDate(), c.expiry()));
+            if (b != null) mid *= correction.getOrDefault(b, 1.0);
+        }
+        mid = Math.max(0.05, mid);
         double half = Math.max(minHalfSpread, mid * spreadPct / 2 + (mid < 10 ? 0.1 : 0));
         return Quote.synthetic(round05(mid), half, now);
     }

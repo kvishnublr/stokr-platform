@@ -149,6 +149,10 @@ def run_plan(path):
                      fmt(oos), "PASS" if g.get("pass") else "fail", ", ".join(failed)[:90]])
         if r.get("error"):
             rows[-1][-1] = "ERROR " + str(r["error"])[:80]
+        if s.get("pricingCorrection"):
+            pc = s["pricingCorrection"]
+            keys = [k for k in pc if k.startswith(("expiry day", "1 day"))]
+            print(f"   [{label}] model price multipliers: " + ", ".join(f"{k}={pc[k]:.2f}" for k in keys))
         if s.get("bestParams"):
             print(f"   [{label}] best params: {json.dumps(s['bestParams'])[:300]}")
         for n in (s.get("notes") or [])[:3]:
