@@ -100,6 +100,19 @@ public final class FakeMarket implements BarSource {
         return this;
     }
 
+    /** Daily bars whose close is {@code close(i)} for the i-th day; open = previous close, range ±0.5%. */
+    public FakeMarket dailyPath(String symbol, List<LocalDate> days, java.util.function.IntToDoubleFunction close) {
+        List<Bar> ds = daily.computeIfAbsent(symbol, k -> new ArrayList<>());
+        double prev = close.applyAsDouble(0);
+        for (int i = 0; i < days.size(); i++) {
+            double c = close.applyAsDouble(i);
+            double h = Math.max(prev, c) * 1.005, l = Math.min(prev, c) * 0.995;
+            ds.add(new Bar(days.get(i).atStartOfDay(), prev, h, l, c, 100_000));
+            prev = c;
+        }
+        return this;
+    }
+
     @Override
     public List<Bar> minuteBars(String symbol, LocalDateTime from, LocalDateTime to) {
         List<Bar> out = new ArrayList<>();

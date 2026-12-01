@@ -26,6 +26,11 @@ public final class ExitRules {
     public LocalDate timeExitDate;
     /** Close after this many trading days held (positional cash). */
     public Integer maxHoldDays;
+    /**
+     * Positional trades: check the price stops only on the daily close (once a day), as the
+     * daily backtest does, instead of on every 1-minute bar.
+     */
+    public boolean priceStopsOnDailyClose;
 
     public ExitRules copy() {
         ExitRules r = new ExitRules();
@@ -38,6 +43,7 @@ public final class ExitRules {
         r.timeExit = timeExit;
         r.timeExitDate = timeExitDate;
         r.maxHoldDays = maxHoldDays;
+        r.priceStopsOnDailyClose = priceStopsOnDailyClose;
         return r;
     }
 }

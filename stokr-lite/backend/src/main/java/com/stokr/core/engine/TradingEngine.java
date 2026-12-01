@@ -119,7 +119,8 @@ public final class TradingEngine implements StrategyContext {
         }
         if (reason == null && expiresToday(t, now)) reason = "EXPIRY_DAY_CLOSE";
 
-        if (reason == null && (r.priceStopBelow != null || r.priceStopAbove != null)) {
+        boolean checkPriceStops = !r.priceStopsOnDailyClose || stepFrequency == Strategy.Frequency.DAILY;
+        if (reason == null && checkPriceStops && (r.priceStopBelow != null || r.priceStopAbove != null)) {
             List<Bar> bars = market.intradayBars(t.reference);
             Bar last = bars.isEmpty() ? null : bars.get(bars.size() - 1);
             double px = market.price(t.reference);

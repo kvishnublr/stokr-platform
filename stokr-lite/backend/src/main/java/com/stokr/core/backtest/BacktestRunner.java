@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class BacktestRunner {
 
     /** Daily history loaded before the test window so indicators (ATR, 50-day average) are warm. */
-    private static final int WARMUP_CALENDAR_DAYS = 120;
+    private static final int WARMUP_CALENDAR_DAYS = 220;
     private static final LocalTime DAILY_DECISION = LocalTime.of(15, 25);
     private static final int MAX_NOTES = 300;
 
@@ -148,7 +148,7 @@ public final class BacktestRunner {
 
         String quality;
         if (daysRun == 0) quality = "NO_DATA";
-        else if (!minute) quality = "DAILY_BARS";
+        else if (!minute) quality = synthetic > 0 ? "ESTIMATED" : "DAILY_BARS";
         else if (synthetic == 0 && recorded > 0) quality = "EXACT";
         else if (recorded > 0) quality = "MIXED";
         else quality = "ESTIMATED";

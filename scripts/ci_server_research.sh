@@ -1,0 +1,37 @@
+#!/bin/bash
+set -euo pipefail
+# ci_server_research.sh: runs scripts/research.py on the server (backtests through the local API, or
+# enabling strategies in PAPER). Prints no secrets (Actions logs on this repo are public).
+DEPLOY_HOST="${DEPLOY_HOST:?DEPLOY_HOST not set}"
+DEPLOY_USER="${DEPLOY_USER:-root}"
+SSH_KEY="$HOME/.ssh/github_actions_deploy"
+SSH="ssh -i $SSH_KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o ConnectTimeout=30 -o ServerAliveInterval=60"
+REMOTE_DIR=/tmp/stokr-research
+$SSH "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p $REMOTE_DIR"
+scp -i "$SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+  scripts/research.py scripts/research_plan.json "${DEPLOY_USER}@${DEPLOY_HOST}:$REMOTE_DIR/"
+ARGS="$REMOTE_DIR/research_plan.json"
+if [ "${RESEARCH_MODE:-research}" = "enable" ]; then
+  [ -n "${ENABLE_STRATEGIES:-}" ] || { echo "enable mode needs the strategies input (use NONE to disable all)"; exit 1; }
+  [[ "$ENABLE_STRATEGIES" =~ ^[A-Z_,]+$ ]] || { echo "bad strategy list"; exit 1; }
+  ARGS="--enable $ENABLE_STRATEGIES"
+fi
+$SSH "${DEPLOY_USER}@${DEPLOY_HOST}" "ARGS='$ARGS' REMOTE_DIR='$REMOTE_DIR' bash -s" <<'REMOTE'
+set -euo pipefail
+PID=$(systemctl show stokr-lite -p MainPID --value)
+ENV=$( [ -r /proc/$PID/environ ] && tr '\0' '\n' < /proc/$PID/environ || true)
+FILES=$(systemctl show stokr-lite -p EnvironmentFiles --value | grep -o "/[^ ]*" || true)
+ENV="$ENV
+$(cat $FILES 2>/dev/null || true)"
+get() { echo "$ENV" | sed -n "s/^$1=//p" | head -1 | sed -E "s/^['\"]//; s/['\"]$//"; }
+URL=$(get SPRING_DATASOURCE_URL); URL=${URL:-jdbc:postgresql://localhost:5432/stokr_lite}
+HP=$(echo "$URL" | sed -E 's#jdbc:postgresql://([^/]+)/.*#\1#'); DB=$(echo "$URL" | sed -E 's#.*/([^/?]+).*#\1#')
+export PGHOST=${HP%%:*} PGPORT=${HP##*:} PGDATABASE=$DB PGUSER=$(get SPRING_DATASOURCE_USERNAME) PGPASSWORD=$(get SPRING_DATASOURCE_PASSWORD)
+export PGUSER=${PGUSER:-stokr}
+ROW=$(psql -X -At -F '|' -c "select id, email from users where role='ADMIN' and coalesce(enabled, true) order by id limit 1" 2>/dev/null \
+   || psql -X -At -F '|' -c "select id, email from users where role='ADMIN' order by id limit 1")
+export ADMIN_ID=${ROW%%|*} ADMIN_EMAIL=${ROW#*|}
+export JWT_SECRET=$(get JWT_SECRET)
+[ -n "$JWT_SECRET" ] && [ -n "$ADMIN_ID" ] || { echo "missing JWT secret or admin user"; exit 1; }
+python3 -u "$REMOTE_DIR/research.py" $ARGS 2>&1 | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g'
+REMOTE

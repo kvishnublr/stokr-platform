@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Runs backtests on the server through its own API and prints a compact table.
+
+Runs ON the server (called by ci_server_research.sh). Mints a short-lived admin access token with the
+server's JWT_SECRET (from the environment, never printed). Output has no secrets or account data:
+Actions logs on this repo are public.
+
+usage: research.py PLAN.json            run the plan
+       research.py --enable ID[,ID...]  enable these strategies (PAPER) and disable every other one
+"""
+import base64, datetime as dt, hashlib, hmac, json, os, sys, time, urllib.request, urllib.error
+
+API = "http://localhost:8081"
+
+
+def b64(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def token():
+    secret = os.environ["JWT_SECRET"].encode()
+    now = int(time.time())
+    head = {"alg": "HS256", "typ": "JWT"}
+    body = {"sub": os.environ["ADMIN_EMAIL"], "userId": int(os.environ["ADMIN_ID"]), "role": "ADMIN",
+            "typ": "access", "iat": now, "exp": now + 6 * 3600}
+    msg = b64(json.dumps(head).encode()) + "." + b64(json.dumps(body).encode())
+    return msg + "." + b64(hmac.new(secret, msg.encode(), hashlib.sha256).digest())
+
+
+TOKEN = None
+
+
+def call(method, path, data=None):
+    req = urllib.request.Request(API + path, method=method,
+                                 data=None if data is None else json.dumps(data).encode(),
+                                 headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            raw = r.read()
+            return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"{method} {path} -> {e.code} {e.read()[:300]!r}")
+
+
+def date_of(s):
+    today = dt.date.today()
+    if s == "today":
+        return today.isoformat()
+    if s.startswith("-") and s.endswith("y"):
+        return (today - dt.timedelta(days=int(round(365.25 * int(s[1:-1]))))).isoformat()
+    return s
+
+
+def wait_for_history(years):
+    status = call("GET", "/api/core/data/status")
+    today = dt.date.today()
+    frm = (today - dt.timedelta(days=int(365.25 * years) + 30)).isoformat()
+    cov = call("GET", "/api/core/data/coverage")
+    print("== data coverage before run")
+    for c in cov if isinstance(cov, list) else []:
+        if c.get("symbol") in ("NIFTY_50", "NIFTY_BANK", "INDIA_VIX", "RELIANCE"):
+            print("  ", c.get("symbol"), c.get("timeframe"), c.get("from") or c.get("min"), c.get("to") or c.get("max"), c.get("bars") or c.get("count"))
+    if status.get("state") != "RUNNING":
+        r = call("POST", "/api/admin/core/data/load", {"from": frm, "to": today.isoformat(), "indicesMinute": False,
+                                                        "indicesDaily": True, "stocksDaily": True})
+        print("== daily history load from", frm, "started:", r.get("started") if isinstance(r, dict) else r)
+    for _ in range(240):
+        status = call("GET", "/api/core/data/status")
+        if status.get("state") != "RUNNING":
+            break
+        time.sleep(10)
+    print("== history load:", status.get("state"), "jobs", status.get("done"), "/", status.get("jobs"),
+          "bars", status.get("bars"), "errors", len(status.get("errors") or []))
+    for e in (status.get("errors") or [])[:5]:
+        print("   ", str(e)[:160])
+
+
+def fmt(v, nd=0):
+    if v is None:
+        return "-"
+    try:
+        return f"{float(v):,.{nd}f}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
+def run_plan(path):
+    plan = json.load(open(path))
+    if plan.get("loadDailyYears"):
+        wait_for_history(plan["loadDailyYears"])
+    ids = []
+    for item in plan["runs"]:
+        req = dict(item["req"])
+        req["from"], req["to"] = date_of(req["from"]), date_of(req["to"])
+        try:
+            r = call("POST", "/api/backtest/runs", req)
+            ids.append((item["label"], r["id"]))
+        except Exception as e:
+            print("SUBMIT FAILED", item["label"], e)
+    rows = []
+    for label, rid in ids:
+        for _ in range(720):
+            r = call("GET", f"/api/backtest/runs/{rid}")
+            if r["status"] not in ("QUEUED", "RUNNING"):
+                break
+            time.sleep(5)
+        s = r.get("summary") or {}
+        m = s.get("metrics") or {}
+        g = s.get("gate") or {}
+        failed = [c["name"] for c in g.get("checks", []) if not c.get("pass")]
+        oos = (s.get("outOfSample") or {}).get("netPnl")
+        rows.append([label, r["status"], m.get("trades"), fmt(m.get("netPnl")), fmt(m.get("profitFactor"), 2),
+                     fmt(m.get("maxDrawdownPct"), 1), fmt(m.get("returnPct"), 1), fmt(m.get("winRatePct"), 0),
+                     fmt(m.get("tradesPerMonth"), 1), s.get("dataQuality"), fmt(s.get("profitableSharePct"), 0),
+                     fmt(oos), "PASS" if g.get("pass") else "fail", ", ".join(failed)[:90]])
+        if r.get("error"):
+            rows[-1][-1] = "ERROR " + str(r["error"])[:80]
+        if s.get("bestParams"):
+            print(f"   [{label}] best params: {json.dumps(s['bestParams'])[:300]}")
+        mc = s.get("monteCarlo") or {}
+        print(f"   [{label}] id={rid} charges={fmt(m.get('charges'))} gross={fmt(m.get('grossPnl'))} "
+              f"maxDD={fmt(m.get('maxDrawdown'))} worstWeek={fmt(m.get('worstWeek'))} mcP95DD={fmt(mc.get('p95MaxDrawdown'))} "
+              f"avgHoldMin={fmt(m.get('avgHoldMinutes'))} sharpe={fmt(m.get('sharpe'), 2)}")
+    head = ["run", "status", "trades", "net", "PF", "DD%", "ret%", "win%", "tr/mo", "data", "sweep%", "WF-OOS", "gate", "failed checks"]
+    print()
+    print(" | ".join(head))
+    for r in rows:
+        print(" | ".join(str(x) for x in r))
+
+
+def enable(ids):
+    want = {i.strip() for i in ids.split(",") if i.strip()}
+    cur = call("GET", "/api/core/settings")
+    known = {s["strategyId"]: s for s in cur["strategies"]}
+    for sid in sorted(set(known) | want):
+        params = (known.get(sid) or {}).get("params") or {}
+        on = sid in want
+        call("PUT", f"/api/admin/core/strategies/{sid}", {"enabled": on, "params": params})
+        print(f"{sid}: {'ENABLED (paper)' if on else 'disabled'}")
+    print("mode:", call("GET", "/api/core/settings").get("mode"))
+
+
+if __name__ == "__main__":
+    TOKEN = token()
+    if len(sys.argv) >= 3 and sys.argv[1] == "--enable":
+        enable(sys.argv[2])
+    else:
+        run_plan(sys.argv[1])

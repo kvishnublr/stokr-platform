@@ -106,6 +106,8 @@ public class HistoryLoader {
 
     /** How much history backtests need; the auto-backfill fills up to this. */
     public static final int TARGET_DAYS = 365;
+    /** Daily bars (indices, VIX, NIFTY 50 stocks) are cheap; keep ~5 years so positional strategies can be validated. */
+    public static final int DAILY_TARGET_DAYS = 5 * 365 + 30;
     private static final java.time.Duration RETRY_AFTER = java.time.Duration.ofHours(6);
     private volatile java.time.Instant lastAutoAttempt = java.time.Instant.EPOCH;
 
@@ -119,7 +121,15 @@ public class HistoryLoader {
         if (java.time.Instant.now().isBefore(lastAutoAttempt.plus(RETRY_AFTER))) return;
         LocalDate today = LocalDate.now(MarketCalendar.IST);
         LocalDate earliest = store.earliestBar("NIFTY_50", MarketDataStore.MINUTE);
-        if (earliest != null && !earliest.isAfter(today.minusDays(TARGET_DAYS - 10))) return;
+        if (earliest != null && !earliest.isAfter(today.minusDays(TARGET_DAYS - 10))) {
+            // Minute history is complete; daily strategies need several years of daily bars to be judged.
+            LocalDate earliestDaily = store.earliestBar("NIFTY_50", MarketDataStore.DAY);
+            if (earliestDaily != null && !earliestDaily.isAfter(today.minusDays(DAILY_TARGET_DAYS - 10))) return;
+            lastAutoAttempt = java.time.Instant.now();
+            log.info("history auto-backfill: daily history starts {}, loading {} days of daily bars", earliestDaily, DAILY_TARGET_DAYS);
+            start(today.minusDays(DAILY_TARGET_DAYS), today, false, true, CashMomentumSwingStrategy.NIFTY_50);
+            return;
+        }
         lastAutoAttempt = java.time.Instant.now();
         log.info("history auto-backfill: stored minute history starts {}, loading the last {} days", earliest, TARGET_DAYS);
         start(today.minusDays(TARGET_DAYS), today, true, true, CashMomentumSwingStrategy.NIFTY_50);

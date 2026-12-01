@@ -6,10 +6,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "deploy = build and release this branch; diagnose = read-only server health report"
+        description: "deploy = build and release this branch; diagnose = read-only server health report; research = run the backtest plan on the server; enable = enable listed strategies in PAPER"
         type: choice
         default: deploy
-        options: [deploy, diagnose]
+        options: [deploy, diagnose, research, enable]
+      strategies:
+        description: "enable mode only: comma-separated strategy ids to enable (all others are disabled)"
+        type: string
+        default: ""
 
 concurrency:
   group: contabo-deploy
@@ -36,8 +40,18 @@ jobs:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
         run: bash scripts/ci_server_diagnose.sh
 
+      - name: Research / enable (server API)
+        if: inputs.mode == 'research' || inputs.mode == 'enable'
+        timeout-minutes: 120
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          RESEARCH_MODE: ${{ inputs.mode }}
+          ENABLE_STRATEGIES: ${{ inputs.strategies }}
+        run: bash scripts/ci_server_research.sh
+
       - name: Deploy on Contabo
-        if: inputs.mode != 'diagnose'
+        if: inputs.mode == 'deploy'
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -46,7 +60,7 @@ jobs:
         run: bash scripts/ci_ssh_deploy.sh
 
       - name: Check Motilal login and balance
-        if: inputs.mode != 'diagnose'
+        if: inputs.mode == 'deploy'
         continue-on-error: true
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}

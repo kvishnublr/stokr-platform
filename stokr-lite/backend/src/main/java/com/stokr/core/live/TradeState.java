@@ -25,7 +25,8 @@ public record TradeState(String id, String strategyId, String reference, String 
                            String side, int quantity) {}
 
     public record Rules(Double priceStopAbove, Double priceStopBelow, Double maxLoss, Double target, Double trailActivate,
-                        Double trailLockFraction, LocalTime timeExit, LocalDate timeExitDate, Integer maxHoldDays) {}
+                        Double trailLockFraction, LocalTime timeExit, LocalDate timeExitDate, Integer maxHoldDays,
+                        Boolean priceStopsOnDailyClose) {}
 
     public static TradeState of(OpenTrade t) {
         List<LegState> legs = new ArrayList<>();
@@ -39,7 +40,7 @@ public record TradeState(String id, String strategyId, String reference, String 
         return new TradeState(t.id, t.strategyId, t.reference, t.product.name(), legs, t.entryPrices, t.entryTime,
                 t.entryCharges, t.riskRupees, t.reason, t.meta,
                 new Rules(r.priceStopAbove, r.priceStopBelow, r.maxLoss, r.target, r.trailActivate, r.trailLockFraction,
-                        r.timeExit, r.timeExitDate, r.maxHoldDays),
+                        r.timeExit, r.timeExitDate, r.maxHoldDays, r.priceStopsOnDailyClose),
                 t.peakPnl, t.syntheticEntry);
     }
 
@@ -62,6 +63,7 @@ public record TradeState(String id, String strategyId, String reference, String 
             er.timeExit = rules.timeExit();
             er.timeExitDate = rules.timeExitDate();
             er.maxHoldDays = rules.maxHoldDays();
+            er.priceStopsOnDailyClose = Boolean.TRUE.equals(rules.priceStopsOnDailyClose());
         }
         TradePlan plan = new TradePlan(strategyId, reference, CostModel.Product.valueOf(product), ls, er, riskRupees, reason, meta);
         OpenTrade t = new OpenTrade(id, plan, entryPrices, entryTime, entryCharges, syntheticEntry);
