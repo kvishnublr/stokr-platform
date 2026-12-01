@@ -57,7 +57,8 @@ $SSH_CMD "
     echo \"REFUSING TO DEPLOY: built jar is only \$SIZE bytes (expected 60MB+) -- build likely failed or produced a truncated artifact\"
     exit 1
   fi
-  cp \"\$SRC\" /opt/stokr/stokr-lite.jar && echo \"JAR copied OK (\$SIZE bytes)\"
+  cp /opt/stokr/stokr-lite.jar /opt/stokr/stokr-lite.jar.prev 2>/dev/null || true
+  cp \"\$SRC\" /opt/stokr/stokr-lite.jar && echo \"JAR copied OK (\$SIZE bytes); previous kept as stokr-lite.jar.prev\"
 "
 echo ""
 
@@ -98,8 +99,13 @@ $SSH_CMD "systemctl restart stokr-lite && sleep 3 && systemctl is-active stokr-l
 echo ""
 
 # Step 8: Health check (Spring Boot + Flyway needs ~45s to start)
-echo ">>> Step 8: Health check (waiting up to 60s for app startup)..."
-$SSH_CMD "for i in \$(seq 1 12); do sleep 5; CODE=\$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/actuator/health --max-time 5 2>/dev/null); echo \"  attempt \$i: HTTP \$CODE\"; if [ \"\$CODE\" = '200' ]; then echo 'Health check PASSED'; exit 0; fi; done; echo 'Health check FAILED after 60s'; exit 1"
+echo ">>> Step 8: Health check (waiting up to 120s for app startup)..."
+# The new jar must come up within 120s, otherwise the previous jar is restored and the deploy fails.
+if ! $SSH_CMD "for i in \$(seq 1 24); do sleep 5; CODE=\$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8081/actuator/health --max-time 5 2>/dev/null); echo \"  attempt \$i: HTTP \$CODE\"; if [ \"\$CODE\" = '200' ]; then echo 'Health check PASSED'; exit 0; fi; done; echo 'Health check FAILED after 120s'; exit 1"; then
+  echo ">>> ROLLING BACK to the previous jar"
+  $SSH_CMD "journalctl -u stokr-lite -n 40 --no-pager | grep -E 'ERROR|Caused by|APPLICATION FAILED' | tail -10; cp /opt/stokr/stokr-lite.jar.prev /opt/stokr/stokr-lite.jar && systemctl restart stokr-lite && echo 'previous jar restored and restarted'"
+  exit 1
+fi
 echo ""
 
 # Step 9: Verify frontend
