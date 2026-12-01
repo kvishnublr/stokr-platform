@@ -50,3 +50,8 @@ stokr-lite/seed-admin.sh
 stokr-lite/final-deploy.sh
 stokr-lite/rebuild.sh
 stokr-lite/redeploy.sh
+
+# build output
+stokr-lite/frontend/dist/
+stokr-lite/backend/target/
+node_modules/
