@@ -482,6 +482,11 @@ public class ZerodhaCandleService {
         SYMBOL_TO_TOKEN.put("APLAPOLLO",  "6599681"); // APL Apollo Tubes
     }
 
+    /** Kite instrument token for an NSE symbol from the built-in map, or null. */
+    public static String instrumentToken(String symbol) {
+        return symbol == null ? null : SYMBOL_TO_TOKEN.get(symbol.toUpperCase());
+    }
+
     private final ZerodhaTokenManager tokenManager;
     private final RestTemplate restTemplate = new RestTemplate();
 

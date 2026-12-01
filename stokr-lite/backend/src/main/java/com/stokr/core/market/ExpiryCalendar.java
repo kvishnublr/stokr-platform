@@ -47,6 +47,11 @@ public final class ExpiryCalendar {
         return nearest(underlying, day).equals(day);
     }
 
+    /** True when {@code expiry} is the underlying's monthly contract (it decides the NSE symbol format). */
+    public boolean isMonthly(String underlying, LocalDate expiry) {
+        return monthlyOnOrAfter(underlying, expiry).equals(expiry);
+    }
+
     /** Trading days from {@code day} to {@code expiry}; 0 on expiry day. */
     public int tradingDaysTo(LocalDate day, LocalDate expiry) {
         int n = 0;

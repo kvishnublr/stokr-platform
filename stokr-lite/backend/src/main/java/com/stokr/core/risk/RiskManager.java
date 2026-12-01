@@ -30,6 +30,11 @@ public final class RiskManager {
 
     public RiskConfig config() { return config; }
 
+    /** Restores realized P&L for a day after a restart. */
+    public void seedRealized(LocalDate day, double pnl) {
+        realizedByDay.merge(day, pnl, Double::sum);
+    }
+
     public void recordEntry(LocalDate day) {
         entriesByDay.merge(day, 1, Integer::sum);
     }

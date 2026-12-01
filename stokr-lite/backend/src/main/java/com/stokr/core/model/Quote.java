@@ -8,9 +8,11 @@ import java.time.LocalDateTime;
  */
 public record Quote(double bid, double ask, double ltp, boolean synthetic, LocalDateTime asOf) {
 
+    /** A model price with a spread around it, on the exchange's 0.05 tick (bid rounded down, ask up). */
     public static Quote synthetic(double mid, double halfSpread, LocalDateTime asOf) {
-        double bid = Math.max(0.05, mid - halfSpread);
-        return new Quote(bid, Math.max(bid, mid + halfSpread), mid, true, asOf);
+        double bid = Math.max(0.05, Math.floor((mid - halfSpread) * 20 + 1e-9) / 20);
+        double ask = Math.max(bid + 0.05, Math.ceil((mid + halfSpread) * 20 - 1e-9) / 20);
+        return new Quote(bid, ask, mid, true, asOf);
     }
 
     public boolean hasTwoSides() { return bid > 0 && ask > 0 && ask >= bid; }

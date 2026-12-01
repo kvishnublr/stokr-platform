@@ -45,6 +45,7 @@ public final class TradingEngine implements StrategyContext {
     private final Map<String, Integer> entriesByDayKey = new HashMap<>();
     private MarketView market;
     private Strategy.Frequency stepFrequency;
+    private volatile String entryBlock;
 
     public TradingEngine(List<Strategy> strategies, RiskManager risk, CostModel costs, FillModel fills,
                          TradeListener listener, Supplier<String> ids) {
@@ -59,6 +60,17 @@ public final class TradingEngine implements StrategyContext {
     /** Adopts a trade opened earlier (live restart). */
     public void restore(OpenTrade t) {
         open.put(t.id, t);
+    }
+
+    /** Records an entry made earlier today (live restart) so once-a-day rules still hold. */
+    public void seedEntry(LocalDate day, String strategyId, String reference) {
+        entriesByDayKey.merge(day + "|" + strategyId + "|" + reference, 1, Integer::sum);
+        risk.recordEntry(day);
+    }
+
+    /** While set, every new entry is refused with this reason; exits keep running. */
+    public void blockEntries(String reason) {
+        this.entryBlock = reason;
     }
 
     public List<OpenTrade> openTrades() {
@@ -111,8 +123,8 @@ public final class TradingEngine implements StrategyContext {
             List<Bar> bars = market.intradayBars(t.reference);
             Bar last = bars.isEmpty() ? null : bars.get(bars.size() - 1);
             double px = market.price(t.reference);
-            if (stepFrequency == Strategy.Frequency.DAILY && last != null) {
-                // Daily bars: the stop is hit if the day's range touched it; a gap through it fills at the open.
+            if (stepFrequency == Strategy.Frequency.DAILY && last != null && t.product != CostModel.Product.OPTIONS) {
+                // Cash on daily bars: the stop is hit if the day's range touched it; a gap through it fills at the open.
                 if (r.priceStopBelow != null && last.low() <= r.priceStopBelow) {
                     reason = "STOP_PRICE";
                     override = equityStopFill(t, Math.min(last.open(), r.priceStopBelow));
@@ -213,7 +225,7 @@ public final class TradingEngine implements StrategyContext {
     @Override
     public Optional<OpenTrade> open(TradePlan plan) {
         LocalDate day = market.today();
-        String reject = risk.rejectReason(plan, day, open.values());
+        String reject = entryBlock != null ? entryBlock : risk.rejectReason(plan, day, open.values());
         if (reject != null) {
             listener.onRejected(plan, reject);
             return Optional.empty();

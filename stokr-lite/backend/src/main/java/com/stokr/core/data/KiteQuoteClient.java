@@ -1,0 +1,91 @@
+package com.stokr.core.data;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stokr.core.model.Quote;
+import com.stokr.external.ZerodhaTokenManager;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestTemplate;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Kite full quotes (best bid/ask, last price, volume, OI) for "NSE:SYMBOL" / "NFO:SYMBOL"
+ * instruments, at most 500 per request. Throws on failure so the caller can tell
+ * "no data" from "market moved".
+ */
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class KiteQuoteClient {
+
+    private static final int BATCH = 500;
+
+    private final ZerodhaTokenManager tokens;
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final RestTemplate http = new RestTemplate();
+
+    @Value("${broker.zerodha.api-key:${ZERODHA_API_KEY:}}")
+    private String apiKey;
+
+    public record Raw(double bid, double ask, double ltp, long volume, long oi, double open, double high, double low) {
+        public Quote toQuote(LocalDateTime asOf) {
+            return new Quote(bid, ask, ltp, false, asOf);
+        }
+    }
+
+    public Map<String, Raw> quotes(Collection<String> instruments) {
+        Map<String, Raw> out = new HashMap<>();
+        List<String> all = new ArrayList<>(instruments);
+        for (int i = 0; i < all.size(); i += BATCH) {
+            List<String> batch = all.subList(i, Math.min(all.size(), i + BATCH));
+            StringBuilder url = new StringBuilder(KiteHistoricalClient.BASE + "/quote?");
+            for (String inst : batch) url.append("i=").append(URLEncoder.encode(inst, StandardCharsets.UTF_8)).append('&');
+            out.putAll(parse(get(url.toString())));
+        }
+        return out;
+    }
+
+    private String get(String url) {
+        var auth = tokens.getCurrentAuth();
+        if (auth == null || apiKey == null || apiKey.isBlank()) throw new IllegalStateException("Zerodha is not connected");
+        HttpHeaders h = new HttpHeaders();
+        h.set("X-Kite-Version", "3");
+        h.set("Authorization", "token " + apiKey + ":" + auth.getAccessToken());
+        return http.exchange(url, HttpMethod.GET, new HttpEntity<>(h), String.class).getBody();
+    }
+
+    Map<String, Raw> parse(String json) {
+        Map<String, Raw> out = new HashMap<>();
+        try {
+            JsonNode data = mapper.readTree(json).path("data");
+            data.fields().forEachRemaining(e -> {
+                JsonNode q = e.getValue();
+                JsonNode buy = q.path("depth").path("buy");
+                JsonNode sell = q.path("depth").path("sell");
+                double bid = buy.isArray() && buy.size() > 0 ? buy.get(0).path("price").asDouble() : 0;
+                double ask = sell.isArray() && sell.size() > 0 ? sell.get(0).path("price").asDouble() : 0;
+                JsonNode ohlc = q.path("ohlc");
+                out.put(e.getKey(), new Raw(bid, ask, q.path("last_price").asDouble(), q.path("volume").asLong(),
+                        q.path("oi").asLong(), ohlc.path("open").asDouble(), ohlc.path("high").asDouble(),
+                        ohlc.path("low").asDouble()));
+            });
+        } catch (Exception e) {
+            throw new IllegalStateException("Unreadable Kite quote response: " + e.getMessage(), e);
+        }
+        return out;
+    }
+}
