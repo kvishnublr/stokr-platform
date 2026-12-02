@@ -185,6 +185,26 @@ def run_plan(path):
         print(f"   [{label}] id={rid} charges={fmt(m.get('charges'))} gross={fmt(m.get('grossPnl'))} "
               f"maxDD={fmt(m.get('maxDrawdown'))} worstWeek={fmt(m.get('worstWeek'))} mcP95DD={fmt(mc.get('p95MaxDrawdown'))} "
               f"avgHoldMin={fmt(m.get('avgHoldMinutes'))} sharpe={fmt(m.get('sharpe'), 2)}")
+    if plan.get("monthly"):
+        print()
+        print("== month by month (trading P&L only; collateral yield adds ~0.54%/month on top)")
+        print("run | months | avg %/mo | median | months >=2% | >=2.5% | losing | worst mo % | best mo % | max lots")
+        for label, rid in ids:
+            r = call("GET", f"/api/backtest/runs/{rid}")
+            res = r.get("result") or {}
+            cap = ((r.get("summary") or {}).get("capital")) or 500000
+            by = {}
+            for e in res.get("equity") or []:
+                by[str(e["date"])[:7]] = by.get(str(e["date"])[:7], 0) + float(e.get("dayPnl") or 0)
+            months = [v / cap * 100 for _, v in sorted(by.items())]
+            lots = [int((t.get("meta") or {}).get("lots") or 0) for t in res.get("trades") or []]
+            if not months:
+                continue
+            srt = sorted(months)
+            med = srt[len(srt) // 2]
+            print(f"{label} | {len(months)} | {sum(months)/len(months):.2f} | {med:.2f} | {sum(m >= 2 for m in months)} | "
+                  f"{sum(m >= 2.5 for m in months)} | {sum(m < 0 for m in months)} | {min(months):.2f} | {max(months):.2f} | {max(lots or [0])}")
+            print("    " + " ".join(f"{k}:{v / cap * 100:+.1f}%" for k, v in sorted(by.items())))
     head = ["run", "status", "trades", "net", "PF", "DD%", "ret%", "win%", "tr/mo", "data", "sweep%", "WF-OOS", "gate", "failed checks"]
     print()
     print(" | ".join(head))
