@@ -67,6 +67,19 @@ export default function Overview() {
         <Stat label="Strategies running" value={(s.strategies || []).length || '0'} />
       </div>
 
+      {s.month && (
+        <div className="card-crystal p-5 mb-6">
+          <h2 className="font-bold text-slate-800">This month ({s.month.month})</h2>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-3">
+            <div><div className="text-xs font-semibold uppercase text-slate-500">Trading P&L</div><div className={`text-xl font-bold ${pnlClass(s.month.tradingPnl)}`}>{inr(s.month.tradingPnl)}</div></div>
+            <div><div className="text-xs font-semibold uppercase text-slate-500">Collateral yield ({s.month.collateralYieldPctPerYear}%/yr)</div><div className="text-xl font-bold text-emerald-700">{inr(s.month.collateralYield)}</div></div>
+            <div><div className="text-xs font-semibold uppercase text-slate-500">Total</div><div className={`text-xl font-bold ${pnlClass(s.month.total)}`}>{inr(s.month.total)}</div></div>
+            <div><div className="text-xs font-semibold uppercase text-slate-500">Monthly loss limit used</div><div className={`text-xl font-bold ${s.month.limitUsedPct >= 75 ? 'text-rose-700' : 'text-slate-800'}`}>{s.month.limitUsedPct}% of {inr(s.month.monthlyLossLimit)}</div></div>
+          </div>
+          <p className="text-xs text-slate-500 mt-2">Collateral yield assumes the capital ({inr(s.month.capital)}) sits pledged in a liquid ETF; it is an estimate, not a broker figure. At the monthly loss limit, open trades close and entries stop until next month.</p>
+        </div>
+      )}
+
       <div className="card-crystal p-5 mb-6">
         <h2 className="font-bold text-slate-800 mb-3">Open positions</h2>
         {open.length === 0 ? (

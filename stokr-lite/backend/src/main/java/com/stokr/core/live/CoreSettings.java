@@ -53,7 +53,12 @@ public class CoreSettings {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT value FROM core_settings WHERE setting_key = ?", RISK_KEY);
         if (rows.isEmpty() || rows.get(0).get("value") == null) return RiskConfig.defaults();
         try {
-            return json.readValue((String) rows.get(0).get("value"), RiskConfig.class);
+            // Settings saved before a field existed get that field's default, not zero.
+            com.fasterxml.jackson.databind.node.ObjectNode n =
+                    (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree((String) rows.get(0).get("value"));
+            if (!n.has("maxMonthlyLossPct")) n.put("maxMonthlyLossPct", RiskConfig.DEFAULT_MONTHLY_LOSS_PCT);
+            if (!n.has("collateralYieldPct")) n.put("collateralYieldPct", RiskConfig.DEFAULT_COLLATERAL_YIELD_PCT);
+            return json.treeToValue(n, RiskConfig.class);
         } catch (Exception e) {
             return RiskConfig.defaults();
         }
@@ -62,8 +67,11 @@ public class CoreSettings {
     public void saveRisk(RiskConfig r, Long userId) {
         if (r.capital() <= 0 || r.riskPerTradePct() <= 0 || r.riskPerTradePct() > 0.05
                 || r.maxDailyLossPct() <= 0 || r.maxDailyLossPct() > 0.1 || r.maxWeeklyLossPct() <= 0
-                || r.maxOpenOptions() < 0 || r.maxOpenEquity() < 0 || r.maxEntriesPerDay() < 0 || r.maxLotsPerTrade() < 1) {
-            throw new IllegalArgumentException("Risk settings out of range (risk per trade <= 5%, daily loss <= 10%)");
+                || r.maxOpenOptions() < 0 || r.maxOpenEquity() < 0 || r.maxEntriesPerDay() < 0 || r.maxLotsPerTrade() < 1
+                || r.maxMonthlyLossPct() <= 0 || r.maxMonthlyLossPct() > 0.2
+                || r.collateralYieldPct() < 0 || r.collateralYieldPct() > 0.15) {
+            throw new IllegalArgumentException("Risk settings out of range (risk per trade <= 5%, daily loss <= 10%, "
+                    + "monthly loss 0-20%, collateral yield 0-15%)");
         }
         upsert(RISK_KEY, true, write(r), userId);
     }

@@ -58,6 +58,7 @@ function RiskCard({ risk, admin }) {
       ...r, capital: Number(r.capital), riskPerTradePct: Number(r.riskPerTradePct), maxDailyLossPct: Number(r.maxDailyLossPct),
       maxWeeklyLossPct: Number(r.maxWeeklyLossPct), maxOpenOptions: Number(r.maxOpenOptions), maxOpenEquity: Number(r.maxOpenEquity),
       maxEntriesPerDay: Number(r.maxEntriesPerDay), maxLotsPerTrade: Number(r.maxLotsPerTrade),
+      maxMonthlyLossPct: Number(r.maxMonthlyLossPct), collateralYieldPct: Number(r.collateralYieldPct),
     }),
     onSuccess: () => { setMsg('Saved.'); qc.invalidateQueries({ queryKey: ['core-settings'] }); },
     onError: (e) => setMsg(errorText(e)),
@@ -73,8 +74,8 @@ function RiskCard({ risk, admin }) {
     <div className="card-crystal p-5">
       <h3 className="font-bold text-slate-800">Risk limits (one set for everything)</h3>
       <p className="text-sm text-slate-500 mt-1">
-        Risk per trade {inr(r.capital * r.riskPerTradePct)} · daily stop {inr(r.capital * r.maxDailyLossPct)} · weekly stop {inr(r.capital * r.maxWeeklyLossPct)}.
-        Hitting a stop closes open positions and blocks entries for the rest of the day.
+        Risk per trade {inr(r.capital * r.riskPerTradePct)} · daily stop {inr(r.capital * r.maxDailyLossPct)} · weekly stop {inr(r.capital * r.maxWeeklyLossPct)} · monthly stop {inr(r.capital * r.maxMonthlyLossPct)}.
+        Hitting a stop closes open positions and blocks entries (the monthly stop: until next month).
       </p>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3">
         {field('capital', 'Capital ₹', 10000)}
@@ -85,6 +86,8 @@ function RiskCard({ risk, admin }) {
         {field('maxOpenEquity', 'Max open cash positions')}
         {field('maxEntriesPerDay', 'Max entries per day')}
         {field('maxLotsPerTrade', 'Max lots per trade')}
+        {field('maxMonthlyLossPct', 'Monthly loss stop %', 0.1, true)}
+        {field('collateralYieldPct', 'Collateral yield %/yr', 0.1, true)}
       </div>
       {admin && (
         <div className="flex items-center gap-3 mt-3">

@@ -166,6 +166,12 @@ public final class BacktestRunner {
         else quality = "ESTIMATED";
 
         List<String> notes = new ArrayList<>(collector.notes);
+        long span = cfg.to().toEpochDay() - cfg.from().toEpochDay() + 1;
+        if (cfg.risk().collateralYieldPct() > 0 && daysRun > 0) {
+            notes.add(0, String.format("Collateral yield (capital pledged in a liquid ETF at %.1f%%/yr) would add about Rs %,d "
+                    + "over this range on top of the trading P&L", cfg.risk().collateralYieldPct() * 100,
+                    Math.round(cfg.risk().collateralYield(span))));
+        }
         String bench = benchmark(daily.get("NIFTY"), cfg.from(), cfg.to());
         if (bench != null) notes.add(0, bench);
         if (recorded + synthetic > 0) {

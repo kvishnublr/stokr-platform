@@ -17,6 +17,7 @@ import com.stokr.core.model.Contract;
 import com.stokr.core.model.Leg;
 import com.stokr.core.model.OptionType;
 import com.stokr.core.model.Quote;
+import com.stokr.core.risk.RiskConfig;
 import com.stokr.core.risk.RiskManager;
 import com.stokr.core.strategy.Strategy;
 import com.stokr.core.strategy.StrategyRegistry;
@@ -100,9 +101,39 @@ public class LiveTradingService {
 
     public Map<String, Object> status() {
         Map<String, Object> s = new LinkedHashMap<>(status);
+        try {
+            s.put("month", monthSummary(LocalDate.now(MarketCalendar.IST)));
+        } catch (Exception e) {
+            log.warn("month summary failed: {}", e.getMessage());
+        }
         s.put("unmanagedOpenPositions", tradeStore.unmanagedOpen());
         s.put("recentEvents", tradeStore.recentEvents());
         return s;
+    }
+
+    /** This month: paper trading P&L (closed + open), collateral yield accrued, and the monthly loss limit used. */
+    Map<String, Object> monthSummary(LocalDate today) {
+        RiskConfig risk = settings.risk();
+        LocalDate first = today.withDayOfMonth(1);
+        // From the stored rows (not the engine) so the status page never waits on a running step.
+        double trading = 0;
+        for (String table : List.of("live_positions", "cash_positions")) {
+            Double v = jdbc.queryForObject("SELECT coalesce(sum(current_pnl), 0) FROM " + table
+                    + " WHERE engine_trade_id IS NOT NULL AND (status = 'OPEN' OR (status = 'CLOSED' AND exited_at >= ?))",
+                    Double.class, java.sql.Timestamp.valueOf(first.atStartOfDay()));
+            trading += v == null ? 0 : v;
+        }
+        double floor = risk.collateralYield(today.toEpochDay() - first.toEpochDay() + 1);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("month", first.toString().substring(0, 7));
+        m.put("tradingPnl", Math.round(trading));
+        m.put("collateralYield", Math.round(floor));
+        m.put("total", Math.round(trading + floor));
+        m.put("capital", Math.round(risk.capital()));
+        m.put("monthlyLossLimit", Math.round(risk.maxMonthlyLoss()));
+        m.put("limitUsedPct", trading >= 0 ? 0 : Math.round(-trading / risk.maxMonthlyLoss() * 100));
+        m.put("collateralYieldPctPerYear", risk.collateralYieldPct() * 100);
+        return m;
     }
 
     public synchronized List<OpenTrade> openTrades() {
@@ -317,12 +348,14 @@ public class LiveTradingService {
     /** Restores this week's realized P&L and today's entries so loss limits and once-a-day rules survive a restart. */
     private void seedToday(TradingEngine e, RiskManager risk, LocalDate today) {
         LocalDate monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+        LocalDate first = today.withDayOfMonth(1);
+        LocalDate since = monday.isBefore(first) ? monday : first; // weekly and monthly loss limits
         String closedSql = "SELECT exited_at::date AS d, sum(current_pnl) AS pnl FROM %s WHERE engine_trade_id IS NOT NULL "
                 + "AND status = 'CLOSED' AND exited_at >= ? GROUP BY exited_at::date";
         for (String table : List.of("live_positions", "cash_positions")) {
             jdbc.query(String.format(closedSql, table), rs -> {
                 risk.seedRealized(rs.getDate("d").toLocalDate(), rs.getDouble("pnl"));
-            }, java.sql.Timestamp.valueOf(monday.atStartOfDay()));
+            }, java.sql.Timestamp.valueOf(since.atStartOfDay()));
         }
         String entriesSql = "SELECT strategy_type, %s AS ref FROM %s WHERE engine_trade_id IS NOT NULL AND entered_at >= ?";
         for (String[] t : List.of(new String[]{"underlying", "live_positions"}, new String[]{"symbol", "cash_positions"})) {

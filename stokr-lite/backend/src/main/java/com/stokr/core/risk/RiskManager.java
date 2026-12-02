@@ -74,13 +74,32 @@ public final class RiskManager {
         return r + u;
     }
 
-    /** True when today's or this week's loss limit is hit; entries stop for the rest of the day. */
+    public double monthPnl(LocalDate day, Collection<OpenTrade> open) {
+        LocalDate first = day.withDayOfMonth(1);
+        double r = 0;
+        for (var e : realizedByDay.entrySet()) {
+            if (!e.getKey().isBefore(first) && !e.getKey().isAfter(day)) r += e.getValue();
+        }
+        double u = 0;
+        for (OpenTrade t : open) if (!isPortfolio(t.meta)) u += t.lastPnl;
+        return r + u;
+    }
+
+    /**
+     * True when today's, this week's or this month's loss limit is hit; entries stop for the rest of
+     * the day. The weekly and monthly limits stay hit on later days because their P&L stays below
+     * the limit while no new trades are taken.
+     */
     public boolean checkStops(LocalDate day, Collection<OpenTrade> open) {
         if (day.equals(haltedDay)) return true;
         double d = dayPnl(day, open);
         if (d <= -config.maxDailyLoss()) return halt(day, "Daily loss limit hit (" + Math.round(d) + ")");
         double w = weekPnl(day, open);
         if (w <= -config.maxWeeklyLoss()) return halt(day, "Weekly loss limit hit (" + Math.round(w) + ")");
+        if (config.maxMonthlyLossPct() > 0) {
+            double m = monthPnl(day, open);
+            if (m <= -config.maxMonthlyLoss()) return halt(day, "Monthly loss limit hit (" + Math.round(m) + "): no entries until next month");
+        }
         return false;
     }
 

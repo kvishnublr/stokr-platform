@@ -197,4 +197,24 @@ class TradingEngineTest {
         assertTrue(r.isEmpty());
         assertTrue(rejected.get(0).contains("exceeds per-trade budget"));
     }
+
+    @Test
+    void monthlyLossLimitBlocksEntriesForTheRestOfTheMonth() {
+        // Daily/weekly stops wide; monthly stop Rs 1,000 (0.2% of 5 lakh).
+        RiskConfig cfg = new RiskConfig(500_000, 0.0075, 0.05, 0.05, 2, 2, 3, 4, true, 0.002, 0.065);
+        engine = engine(cfg);
+        openLongCall(new ExitRules());
+        m.now = m.now.plusMinutes(1);
+        m.price(CALL, 80, 80.5); // ~ -1,350
+        engine.step(m, Strategy.Frequency.MINUTE);
+        assertEquals("LOSS_LIMIT_STOP", closed.get(0).exitReason());
+
+        m.now = m.now.plusDays(1);
+        engine.step(m, Strategy.Frequency.MINUTE);
+        var nextDay = engine.open(new TradePlan("TEST", "NIFTY", CostModel.Product.OPTIONS,
+                List.of(Leg.option(CALL, Side.BUY, 65)), new ExitRules(), 3000, "next day", null));
+        assertTrue(nextDay.isEmpty(), "still blocked later in the month");
+        assertTrue(rejected.get(rejected.size() - 1).contains("Monthly loss limit"));
+        assertEquals(500_000 * 0.065 * 30 / 365, cfg.collateralYield(30), 1e-6);
+    }
 }

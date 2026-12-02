@@ -1,77 +1,8 @@
 {
-  "_comment": "Range condor on SENSEX (BSE, Thursday expiry), and NIFTY+SENSEX together. 1y minute data.",
-  "loadIndexMinuteYears": 1,
+  "_comment": "NIFTY range condor with the monthly loss stop, at 1 lot and at larger size.",
   "runs": [
     {
-      "label": "SENSEX condor 1y (paper settings)",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-1y",
-        "to": "today",
-        "mode": "SINGLE",
-        "params": {
-          "targetCreditFraction": 0.7,
-          "stopCreditMultiple": 1.0,
-          "underlyings": "SENSEX"
-        }
-      }
-    },
-    {
-      "label": "SENSEX condor sweep",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-1y",
-        "to": "today",
-        "mode": "SWEEP",
-        "params": {
-          "underlyings": "SENSEX"
-        },
-        "grid": {
-          "targetCreditFraction": [
-            0.4,
-            0.55,
-            0.7
-          ],
-          "stopCreditMultiple": [
-            1.0,
-            1.5,
-            2.0
-          ],
-          "wingSteps": [
-            3,
-            4,
-            5
-          ]
-        }
-      }
-    },
-    {
-      "label": "SENSEX condor WF",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-1y",
-        "to": "today",
-        "mode": "WALK_FORWARD",
-        "folds": 2,
-        "params": {
-          "underlyings": "SENSEX"
-        },
-        "grid": {
-          "targetCreditFraction": [
-            0.4,
-            0.55,
-            0.7
-          ],
-          "stopCreditMultiple": [
-            1.0,
-            1.5,
-            2.0
-          ]
-        }
-      }
-    },
-    {
-      "label": "NIFTY condor 1y (paper settings)",
+      "label": "Condor 1 lot, monthly stop 0.5%",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
         "from": "-1y",
@@ -85,7 +16,7 @@
       }
     },
     {
-      "label": "NIFTY+SENSEX condor 1y",
+      "label": "Condor ~2 lots, monthly stop 0.5%",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
         "from": "-1y",
@@ -94,8 +25,25 @@
         "params": {
           "targetCreditFraction": 0.7,
           "stopCreditMultiple": 1.0,
-          "underlyings": "NIFTY,SENSEX"
-        }
+          "underlyings": "NIFTY"
+        },
+        "riskPerTradePct": 1.5
+      }
+    },
+    {
+      "label": "Condor ~2 lots, monthly stop 1%",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-1y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "targetCreditFraction": 0.7,
+          "stopCreditMultiple": 1.0,
+          "underlyings": "NIFTY"
+        },
+        "riskPerTradePct": 1.5,
+        "maxMonthlyLossPct": 1.0
       }
     }
   ]
