@@ -146,7 +146,7 @@ export default function AdminUsers() {
               {expandedUserId === u.id && (
                 <tr className="bg-indigo-50/30">
                   <td colSpan="5" className="p-4 border-b border-indigo-100">
-                    <p className="text-sm text-slate-600">Risk limits apply to the whole account and are set on the Strategies &amp; Risk page.</p>
+                    <p className="text-sm text-slate-600">Risk limits apply to the whole account and are set on the Settings &amp; Risk page.</p>
                   </td>
                 </tr>
               )}

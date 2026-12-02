@@ -102,6 +102,12 @@ public class CondorController {
         return t;
     }
 
+    /** NIFTY minute bars for one day (backtest trade drill-down). */
+    @GetMapping("/api/condor/bars")
+    public List<Map<String, Object>> bars(@RequestParam LocalDate day) {
+        return bars(store.minuteBars("NIFTY_50", day.atTime(9, 15), day.atTime(15, 31)));
+    }
+
     /** What the condor decided each eligible day (traded, sat out and why). */
     @GetMapping("/api/condor/decisions")
     public List<Map<String, Object>> decisions(@RequestParam(required = false) LocalDate from, @RequestParam(required = false) LocalDate to) {

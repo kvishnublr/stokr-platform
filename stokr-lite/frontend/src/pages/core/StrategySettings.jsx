@@ -104,7 +104,7 @@ export default function StrategySettings() {
   const byId = Object.fromEntries((settings?.strategies || []).map((s) => [s.strategyId, s]));
   return (
     <div>
-      <PageHeader title="Strategies & Risk" subtitle="Enable a strategy only after its backtest passes. Everything runs in PAPER mode; no broker orders are placed." />
+      <PageHeader title="Settings & Risk" subtitle="Enable a strategy only after its backtest passes. Everything runs in PAPER mode; no broker orders are placed." />
       {!admin && <div className="text-sm text-amber-700 mb-4">Only an admin can change these settings.</div>}
       <div className="space-y-4">
         <RiskCard risk={settings?.risk} admin={admin} />

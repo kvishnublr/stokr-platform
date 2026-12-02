@@ -5,6 +5,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from './App';
 import GlobalErrorBoundary, { reloadForNewBuild } from './components/GlobalErrorBoundary';
 import './index.css';
+import { applyTheme, currentTheme } from './lib/theme';
+
+applyTheme(currentTheme());
 
 const queryClient = new QueryClient({
   defaultOptions: {

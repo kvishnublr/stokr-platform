@@ -5,6 +5,11 @@ import client from '../../api/client';
 import PageHeader from './PageHeader';
 import DataReadiness from './DataReadiness';
 import { inr, num, pnlClass, when, daysAgo, todayIst, errorText } from '../../lib/format';
+import CalendarHeatmap from '../../components/condor/CalendarHeatmap';
+import TradeCard from '../../components/condor/TradeCard';
+import TradeDrawer from '../../components/condor/TradeDrawer';
+import { fromBacktestTrade } from '../../components/condor/decision';
+import { Panel } from '../../components/ui';
 
 const QUALITY_NOTE = {
   EXACT: 'Option prices came from recorded real quotes.',
@@ -135,43 +140,56 @@ function KeyValueTable({ title, data }) {
 }
 
 function Trades({ trades, runId }) {
+  const [view, setView] = useState('cards');
   const [page, setPage] = useState(0);
+  const [picked, setPicked] = useState(null);
+  const cards = useMemo(() => (trades || []).map(fromBacktestTrade), [trades]);
   if (!trades?.length) return null;
-  const size = 50;
+  const size = view === 'cards' ? 24 : 50;
   const shown = trades.slice(page * size, page * size + size);
+  const tab = (v, label) => <button onClick={() => { setView(v); setPage(0); }} className={`btn ${view === v ? 'btn-primary' : ''}`}>{label}</button>;
   return (
-    <div className="card-crystal p-4">
-      <div className="flex items-center justify-between mb-2">
-        <h3 className="font-bold text-slate-800">Trades ({trades.length})</h3>
-        <button className="text-sm px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200" onClick={() => downloadCsv(`backtest-${runId}-trades.csv`, trades)}>Download CSV</button>
-      </div>
-      <div className="overflow-x-auto">
-        <table className="table-crystal w-full text-xs">
-          <thead><tr><th>Entry</th><th>Exit</th><th>Instrument</th><th>Legs</th><th>Exit reason</th><th className="text-right">Charges</th><th className="text-right">Net</th><th className="text-right">R</th></tr></thead>
-          <tbody>
-            {shown.map((t, i) => (
-              <tr key={`${page}-${i}-${t.id}`}>
-                <td className="whitespace-nowrap">{when(t.entryTime)}</td>
-                <td className="whitespace-nowrap">{when(t.exitTime)}</td>
-                <td>{t.reference}</td>
-                <td>{(t.legs || []).map((l) => <div key={l}>{l}</div>)}</td>
-                <td>{t.exitReason}</td>
-                <td className="text-right">{inr(t.charges)}</td>
-                <td className={`text-right font-bold ${pnlClass(t.netPnl)}`}>{inr(t.netPnl)}</td>
-                <td className="text-right">{t.rMultiple == null ? '—' : num(t.rMultiple)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {trades.length > size && (
-        <div className="flex gap-2 justify-end mt-2 text-sm">
-          <button disabled={page === 0} onClick={() => setPage(page - 1)} className="px-2 py-1 rounded bg-slate-100 disabled:opacity-40">Prev</button>
-          <span className="px-2 py-1">{page + 1} / {Math.ceil(trades.length / size)}</span>
-          <button disabled={(page + 1) * size >= trades.length} onClick={() => setPage(page + 1)} className="px-2 py-1 rounded bg-slate-100 disabled:opacity-40">Next</button>
-        </div>
-      )}
-    </div>
+    <>
+      <Panel title="Calendar" right={<span className="text-xs t-muted">green profit · red loss · click a day</span>}>
+        <CalendarHeatmap trades={cards} onPick={setPicked} />
+      </Panel>
+      <Panel title={`Trades (${trades.length})`} right={<div className="flex gap-2">{tab('cards', 'Cards')}{tab('table', 'Table')}
+        <button className="btn" onClick={() => downloadCsv(`backtest-${runId}-trades.csv`, trades)}>CSV</button></div>}>
+        {view === 'cards' ? (
+          <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
+            {cards.slice(page * size, page * size + size).map((t) => <TradeCard key={t.id} t={t} onClick={() => setPicked(t)} />)}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="table-crystal w-full text-xs">
+              <thead><tr><th>Entry</th><th>Exit</th><th>Instrument</th><th>Legs</th><th>Exit reason</th><th className="text-right">Charges</th><th className="text-right">Net</th><th className="text-right">R</th></tr></thead>
+              <tbody>
+                {shown.map((t, i) => (
+                  <tr key={`${page}-${i}`} className="cursor-pointer" onClick={() => setPicked(cards[page * size + i])}>
+                    <td className="whitespace-nowrap">{when(t.entryTime)}</td>
+                    <td className="whitespace-nowrap">{when(t.exitTime)}</td>
+                    <td>{t.reference}</td>
+                    <td>{(t.legs || []).map((l) => <div key={l}>{l}</div>)}</td>
+                    <td>{t.exitReason}</td>
+                    <td className="text-right">{inr(t.charges)}</td>
+                    <td className={`text-right font-bold ${pnlClass(t.netPnl)}`}>{inr(t.netPnl)}</td>
+                    <td className="text-right">{t.rMultiple == null ? '—' : num(t.rMultiple)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {trades.length > size && (
+          <div className="flex gap-2 justify-end items-center mt-3 text-sm">
+            <button disabled={page === 0} onClick={() => setPage(page - 1)} className="btn disabled:opacity-40">Prev</button>
+            <span className="t-muted">{page + 1} / {Math.ceil(trades.length / size)}</span>
+            <button disabled={(page + 1) * size >= trades.length} onClick={() => setPage(page + 1)} className="btn disabled:opacity-40">Next</button>
+          </div>
+        )}
+      </Panel>
+      {picked && <TradeDrawer trade={picked} onClose={() => setPicked(null)} />}
+    </>
   );
 }
 
@@ -312,7 +330,7 @@ export default function Backtest() {
   const [grid, setGrid] = useState('{"widthSteps": [2, 3, 4]}');
   const [folds, setFolds] = useState(3);
   const [slippage, setSlippage] = useState(1);
-  const [riskPct, setRiskPct] = useState(0.75);
+  const [riskPct, setRiskPct] = useState(1.5);
   const [dailyPct, setDailyPct] = useState(1.5);
   const [selected, setSelected] = useState(null);
   const [error, setError] = useState(null);
@@ -360,6 +378,12 @@ export default function Backtest() {
             <div className="grid grid-cols-2 gap-2">
               <label className="text-sm font-semibold">From<input type="date" className={input} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
               <label className="text-sm font-semibold">To<input type="date" className={input} value={to} onChange={(e) => setTo(e.target.value)} /></label>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {[['6 months', 182], ['1 year', 365], ['2 years', 730], ['3 years', 1095]].map(([label, days]) => (
+                <button key={label} type="button" className={`btn ${from === daysAgo(days) && to === todayIst() ? 'btn-primary' : ''}`}
+                  onClick={() => { setFrom(daysAgo(days)); setTo(todayIst()); }}>{label}</button>
+              ))}
             </div>
             <div className="grid grid-cols-2 gap-2">
               <label className="text-sm font-semibold">Capital ₹<input type="number" className={input} value={capital} onChange={(e) => setCapital(e.target.value)} /></label>

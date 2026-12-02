@@ -8,9 +8,9 @@ import AdminRoute from './components/AdminRoute';
 import Login from './pages/Login';
 import Register from './pages/Register';
 
-const Overview = lazy(() => import('./pages/core/Overview'));
+const Cockpit = lazy(() => import('./pages/condor/Cockpit'));
+const PaperTrades = lazy(() => import('./pages/condor/PaperTrades'));
 const Backtest = lazy(() => import('./pages/core/Backtest'));
-const History = lazy(() => import('./pages/core/History'));
 const StrategySettings = lazy(() => import('./pages/core/StrategySettings'));
 const DataPage = lazy(() => import('./pages/core/Data'));
 const Arbitrage = lazy(() => import('./pages/core/Arbitrage'));
@@ -35,9 +35,10 @@ export default function App() {
         <Route path="/register" element={<Register />} />
         <Route element={<ProtectedRoute />}>
           <Route element={<Layout />}>
-            <Route path="/" element={<Overview />} />
+            <Route path="/" element={<Cockpit />} />
+            <Route path="/paper" element={<PaperTrades />} />
             <Route path="/backtest" element={<Backtest />} />
-            <Route path="/history" element={<History />} />
+            <Route path="/history" element={<Navigate to="/paper" replace />} />
             <Route path="/strategies" element={<StrategySettings />} />
             <Route path="/data" element={<DataPage />} />
             <Route path="/arbitrage" element={<Arbitrage />} />
