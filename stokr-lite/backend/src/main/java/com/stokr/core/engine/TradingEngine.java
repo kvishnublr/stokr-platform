@@ -2,10 +2,9 @@ package com.stokr.core.engine;
 
 import com.stokr.core.cost.CostModel;
 import com.stokr.core.market.MarketView;
-import com.stokr.core.model.Bar;
 import com.stokr.core.model.Leg;
 import com.stokr.core.model.Quote;
-import com.stokr.core.model.Side;
+import com.stokr.core.risk.MarginModel;
 import com.stokr.core.risk.RiskManager;
 import com.stokr.core.strategy.Strategy;
 import com.stokr.core.strategy.StrategyContext;
@@ -22,11 +21,11 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 /**
- * Runs strategies against a market, one step per bar, identically in backtests and live.
+ * Runs strategies against a market, one step per 1-minute bar, identically in backtests and live.
  *
- * <p>Each step: mark every open trade and apply its exit rules, then the daily/weekly loss stops,
- * then let strategies act. An exit check is never skipped: if a leg has no quote, the last known
- * price is used and the trade is flagged as estimated.
+ * <p>Each step: mark every open trade and apply its exit rules, then the daily/weekly/monthly loss
+ * limits, then let strategies act. An exit check is never skipped: if a leg has no quote, the last
+ * known price is used and the trade is flagged as estimated.
  */
 public final class TradingEngine implements StrategyContext {
 
@@ -44,7 +43,6 @@ public final class TradingEngine implements StrategyContext {
     private final Map<String, double[]> lastExitPrices = new HashMap<>();
     private final Map<String, Integer> entriesByDayKey = new HashMap<>();
     private MarketView market;
-    private Strategy.Frequency stepFrequency;
     private volatile String entryBlock;
 
     public TradingEngine(List<Strategy> strategies, RiskManager risk, CostModel costs, FillModel fills,
@@ -81,23 +79,15 @@ public final class TradingEngine implements StrategyContext {
         return strategies;
     }
 
-    /** One step at {@code market.now()} for the strategies of the given frequency. */
-    public void step(MarketView market, Strategy.Frequency frequency) {
+    /** One step at {@code market.now()}. */
+    public void step(MarketView market) {
         this.market = market;
-        this.stepFrequency = frequency;
         LocalDate day = market.today();
-
         for (OpenTrade t : new ArrayList<>(open.values())) manage(t);
-
         if (risk.checkStops(day, open.values()) && risk.config().flattenOnDailyStop()) {
-            for (OpenTrade t : new ArrayList<>(open.values())) {
-                if (!RiskManager.isPortfolio(t.meta)) closeTrade(t, "LOSS_LIMIT_STOP", null);
-            }
+            for (OpenTrade t : new ArrayList<>(open.values())) closeTrade(t, "LOSS_LIMIT_STOP", null);
         }
-
-        for (Strategy s : strategies) {
-            if (s.frequency() == frequency) s.onBar(market, this);
-        }
+        for (Strategy s : strategies) s.onBar(market, this);
     }
 
     /** Closes everything at current prices (end of a backtest, manual flatten). */
@@ -113,49 +103,25 @@ public final class TradingEngine implements StrategyContext {
         LocalDateTime now = market.now();
         ExitRules r = t.rules;
         String reason = null;
-        double[] override = null;
-
-        LocalDate timeExitDay = r.timeExitDate != null ? r.timeExitDate : t.entryTime.toLocalDate();
-        if (r.timeExit != null && !now.toLocalDate().isBefore(timeExitDay) && !now.toLocalTime().isBefore(r.timeExit)) {
-            reason = "TIME_EXIT";
-        }
+        if (r.timeExit != null && !now.toLocalTime().isBefore(r.timeExit)) reason = "TIME_EXIT";
         if (reason == null && expiresToday(t, now)) reason = "EXPIRY_DAY_CLOSE";
-
-        boolean daily = !r.exitsOnDailyClose || stepFrequency == Strategy.Frequency.DAILY;
-        if (reason == null && r.hardMaxLoss != null && t.lastPnl <= -r.hardMaxLoss) reason = "HARD_STOP";
-        if (reason == null && daily && (r.priceStopBelow != null || r.priceStopAbove != null)) {
-            List<Bar> bars = market.intradayBars(t.reference);
-            Bar last = bars.isEmpty() ? null : bars.get(bars.size() - 1);
+        if (reason == null) {
             double px = market.price(t.reference);
-            if (stepFrequency == Strategy.Frequency.DAILY && last != null && t.product != CostModel.Product.OPTIONS) {
-                // Cash on daily bars: the stop is hit if the day's range touched it; a gap through it fills at the open.
-                if (r.priceStopBelow != null && last.low() <= r.priceStopBelow) {
-                    reason = "STOP_PRICE";
-                    override = equityStopFill(t, Math.min(last.open(), r.priceStopBelow));
-                } else if (r.priceStopAbove != null && last.high() >= r.priceStopAbove) {
-                    reason = "STOP_PRICE";
-                    override = equityStopFill(t, Math.max(last.open(), r.priceStopAbove));
-                }
-            } else if (!Double.isNaN(px)) {
+            if (!Double.isNaN(px)) {
                 if (r.priceStopBelow != null && px <= r.priceStopBelow) reason = "STOP_PRICE";
                 else if (r.priceStopAbove != null && px >= r.priceStopAbove) reason = "STOP_PRICE";
             }
         }
-        if (reason == null && daily && r.maxLoss != null && t.lastPnl <= -r.maxLoss) reason = "MAX_LOSS";
-        if (reason == null && daily && r.target != null && t.lastPnl >= r.target) reason = "TARGET";
-        if (reason == null && daily && r.trailActivate != null && r.trailLockFraction != null
+        if (reason == null && r.maxLoss != null && t.lastPnl <= -r.maxLoss) reason = "MAX_LOSS";
+        if (reason == null && r.target != null && t.lastPnl >= r.target) reason = "TARGET";
+        if (reason == null && r.trailActivate != null && r.trailLockFraction != null
                 && t.peakPnl >= r.trailActivate && t.lastPnl <= t.peakPnl * r.trailLockFraction) {
             reason = "TRAIL_STOP";
         }
-        if (reason == null && r.maxHoldDays != null
-                && market.expiries().tradingDaysTo(t.entryTime.toLocalDate(), now.toLocalDate()) >= r.maxHoldDays) {
-            reason = "MAX_HOLD";
-        }
-        if (reason != null) closeTrade(t, reason, override != null ? override : exitPx);
+        if (reason != null) closeTrade(t, reason, exitPx);
     }
 
-    private boolean expiresToday(OpenTrade t, LocalDateTime now) {
-        if (t.product != CostModel.Product.OPTIONS) return false;
+    private static boolean expiresToday(OpenTrade t, LocalDateTime now) {
         for (Leg l : t.legs) {
             LocalDate exp = l.contract().expiry();
             if (exp.isBefore(now.toLocalDate())) return true;
@@ -164,22 +130,13 @@ public final class TradingEngine implements StrategyContext {
         return false;
     }
 
-    /** For a single-leg cash position, the exit price at a stop level (minus slippage). */
-    private double[] equityStopFill(OpenTrade t, double level) {
-        if (t.legs.size() != 1 || t.legs.get(0).isOption()) return null;
-        boolean selling = t.legs.get(0).side().opposite() == Side.SELL;
-        double slip = FillModel.TICK;
-        return new double[]{selling ? Math.max(FillModel.TICK, level - slip) : level + slip};
-    }
-
     private double[] markOnly(OpenTrade t) {
-        List<Quote> quotes = new ArrayList<>();
         boolean synthetic = false;
         double[] previous = lastExitPrices.get(t.id);
         double[] px = new double[t.legs.size()];
         for (int i = 0; i < t.legs.size(); i++) {
             Leg l = t.legs.get(i);
-            Quote q = l.isOption() ? market.quote(l.contract()) : market.equityQuote(l.equitySymbol());
+            Quote q = market.quote(l.contract());
             if (q == null || q.mid() <= 0) {
                 // No price at all: keep managing on the last known (or entry) price rather than skipping.
                 px[i] = previous != null ? previous[i] : t.entryPrices[i];
@@ -188,7 +145,6 @@ public final class TradingEngine implements StrategyContext {
                 px[i] = fills.price(q, l.side().opposite());
                 synthetic |= q.synthetic();
             }
-            quotes.add(q);
         }
         lastExitPrices.put(t.id, px);
         double pnl = t.grossPnl(px) - t.entryCharges - t.exitCharges(px, costs);
@@ -206,9 +162,12 @@ public final class TradingEngine implements StrategyContext {
         double[] px = exitPx != null ? exitPx : markOnly(t);
         double gross = t.grossPnl(px);
         double charges = t.entryCharges + t.exitCharges(px, costs);
-        ClosedTrade c = new ClosedTrade(t.id, t.strategyId, t.reference, t.product.name(), t.legLabels(),
-                t.entryPrices.clone(), px.clone(), t.entryTime, market.now(), gross, charges, gross - charges,
-                t.riskRupees, t.reason, reason, t.syntheticEntry || t.lastMarkSynthetic, withMarks(t));
+        Map<String, Object> meta = new LinkedHashMap<>(t.meta);
+        meta.put("worstPnl", Math.round(t.troughPnl));
+        meta.put("bestPnl", Math.round(t.peakPnl));
+        ClosedTrade c = new ClosedTrade(t.id, t.strategyId, t.reference, t.legLabels(), t.entryPrices.clone(), px.clone(),
+                t.entryTime, market.now(), gross, charges, gross - charges, t.riskRupees, t.reason, reason,
+                t.syntheticEntry || t.lastMarkSynthetic, meta);
         open.remove(t.id);
         lastExitPrices.remove(t.id);
         risk.recordClose(c);
@@ -236,23 +195,21 @@ public final class TradingEngine implements StrategyContext {
             return Optional.empty();
         }
         double[] px = new double[plan.legs().size()];
-        double charges = 0;
         boolean synthetic = false;
         for (int i = 0; i < plan.legs().size(); i++) {
             Leg l = plan.legs().get(i);
-            Quote q = l.isOption() ? market.quote(l.contract()) : market.equityQuote(l.equitySymbol());
+            Quote q = market.quote(l.contract());
             if (!fills.canEnter(q)) {
                 listener.onRejected(plan, "No tradable quote for " + l.label());
                 return Optional.empty();
             }
             px[i] = fills.price(q, l.side());
-            charges += costs.orderCost(plan.product(), l.side(), px[i], l.quantity());
             synthetic |= q.synthetic();
         }
-        // Never hold more than the pledged collateral could margin: scale the lots down, or refuse.
-        double usable = com.stokr.core.risk.MarginModel.usableCollateral(risk.config());
-        double inUse = com.stokr.core.risk.MarginModel.used(open.values(), market::price, day);
-        double need = com.stokr.core.risk.MarginModel.margin(plan, px, market::price, day);
+        // Never hold more than the pledged collateral could margin: scale down by whole lots, or refuse.
+        double usable = MarginModel.usableCollateral(risk.config());
+        double inUse = MarginModel.used(open.values(), market::price, day);
+        double need = MarginModel.margin(plan.legs(), px, market::price, day);
         if (inUse + need > usable) {
             TradePlan smaller = scaleToMargin(plan, usable - inUse, need);
             if (smaller == null) {
@@ -260,60 +217,44 @@ public final class TradingEngine implements StrategyContext {
                         Math.round(need), Math.round(Math.max(0, usable - inUse)), Math.round(usable)));
                 return Optional.empty();
             }
-            listener.onNote(plan.strategyId(), String.format("%s scaled to %s units for margin (~Rs %,d free)",
+            listener.onNote(plan.strategyId(), String.format("%s scaled to %d units for margin (~Rs %,d free)",
                     plan.reference(), smaller.legs().get(0).quantity(), Math.round(usable - inUse)));
             plan = smaller;
-            charges = 0;
-            for (int i = 0; i < plan.legs().size(); i++) {
-                Leg l = plan.legs().get(i);
-                charges += costs.orderCost(plan.product(), l.side(), px[i], l.quantity());
-            }
+        }
+        double charges = 0;
+        for (int i = 0; i < plan.legs().size(); i++) {
+            Leg l = plan.legs().get(i);
+            charges += costs.orderCost(l.side(), px[i], l.quantity());
         }
         OpenTrade t = new OpenTrade(ids.get(), plan, px, market.now(), charges, synthetic);
         t.lastPnl = -charges;
         t.troughPnl = -charges;
         open.put(t.id, t);
-        if (!RiskManager.isPortfolio(plan.meta())) risk.recordEntry(day);
+        risk.recordEntry(day);
         entriesByDayKey.merge(day + "|" + plan.strategyId() + "|" + plan.reference(), 1, Integer::sum);
         listener.onOpen(t);
         return Optional.of(t);
     }
 
     /**
-     * The plan with every leg's quantity scaled by the same whole number of lots so its margin fits
-     * {@code free}; rupee limits in its exit rules and its risk scale with it. Null if not even one lot fits.
+     * The plan with every leg's quantity cut to the same whole number of lots that fits {@code free}
+     * margin; its risk and rupee exit limits scale with it. Null if not even one lot fits.
      */
-    private static Map<String, Object> withMarks(OpenTrade t) {
-        Map<String, Object> m = new LinkedHashMap<>(t.meta);
-        m.put("worstPnl", Math.round(t.troughPnl));
-        m.put("bestPnl", Math.round(t.peakPnl));
-        return m;
-    }
-
     private TradePlan scaleToMargin(TradePlan plan, double free, double need) {
         if (free <= 0 || need <= 0) return null;
-        int lot = 1;
         Leg first = plan.legs().get(0);
-        if (first.isOption()) lot = Math.max(1, market.lotSize(first.contract().underlying()));
+        int lot = Math.max(1, market.lotSize(first.contract().underlying()));
         int lots = first.quantity() / lot;
-        if (lots < 1) return null;
         int fit = (int) Math.floor(lots * free / need);
         if (fit < 1 || fit >= lots) return null;
         double f = (double) fit / lots;
         List<Leg> legs = new ArrayList<>();
-        for (Leg l : plan.legs()) {
-            int q = (int) Math.round(l.quantity() * f);
-            legs.add(l.isOption() ? Leg.option(l.contract(), l.side(), q) : Leg.equity(l.equitySymbol(), l.side(), q));
-        }
-        ExitRules r = plan.rules() == null ? new ExitRules() : plan.rules().copy();
-        if (r.maxLoss != null) r.maxLoss *= f;
-        if (r.target != null) r.target *= f;
-        if (r.hardMaxLoss != null) r.hardMaxLoss *= f;
-        if (r.trailActivate != null) r.trailActivate *= f;
+        for (Leg l : plan.legs()) legs.add(Leg.option(l.contract(), l.side(), (int) Math.round(l.quantity() * f)));
+        ExitRules rules = (plan.rules() == null ? new ExitRules() : plan.rules()).scaled(f);
         Map<String, Object> meta = new LinkedHashMap<>(plan.meta());
         if (meta.get("lots") instanceof Number) meta.put("lots", fit);
         meta.put("scaledForMargin", true);
-        return new TradePlan(plan.strategyId(), plan.reference(), plan.product(), legs, r, plan.riskRupees() * f, plan.reason(), meta);
+        return new TradePlan(plan.strategyId(), plan.reference(), legs, rules, plan.riskRupees() * f, plan.reason(), meta);
     }
 
     @Override

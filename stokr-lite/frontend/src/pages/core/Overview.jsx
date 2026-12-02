@@ -35,7 +35,6 @@ export default function Overview() {
   const todayPnl = closed.filter((t) => String(t.exited_at).startsWith(today)).reduce((a, t) => a + Number(t.pnl || 0), 0)
     + open.reduce((a, p) => a + Number(p.pnl || 0), 0);
   const weekPnl = closed.reduce((a, t) => a + Number(t.pnl || 0), 0) + open.reduce((a, p) => a + Number(p.pnl || 0), 0);
-  const unmanaged = s.unmanagedOpenPositions || [];
 
   return (
     <div>
@@ -47,18 +46,6 @@ export default function Overview() {
         {s.problem && <span> · {s.problem}</span>}
         {!s.lastStepAt && <span> · runs every minute from 09:16 to 15:30 on trading days</span>}
       </div>
-
-      {unmanaged.length > 0 && (
-        <div className="border border-rose-200 bg-rose-50 text-rose-800 rounded-xl px-4 py-3 mb-5 text-sm">
-          <div className="font-bold mb-1">{unmanaged.length} open position(s) from the old system are not managed by v10</div>
-          <div>Close them from the broker or let them expire before relying on v10. No stop or exit runs on these.</div>
-          <ul className="mt-2 list-disc ml-5">
-            {unmanaged.slice(0, 10).map((u) => (
-              <li key={`${u.strategy_type}-${u.id}`}>{u.strategy_type} · {u.instrument} · {u.broker} · since {when(u.entered_at)}</li>
-            ))}
-          </ul>
-        </div>
-      )}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
         <Stat label="Today (net)" value={inr(todayPnl)} className={pnlClass(todayPnl)} />

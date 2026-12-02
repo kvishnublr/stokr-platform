@@ -1,30 +1,22 @@
 package com.stokr.core.risk;
 
 /**
- * The one set of risk limits for the whole system. Percentages are of {@code capital}.
- * Defaults are sized for Rs 5 lakh.
+ * The one set of risk limits. Percentages are fractions of {@code capital}; defaults suit Rs 5 lakh.
  *
- * <p>{@code maxMonthlyLossPct}: once this month's trading P&L (closed plus open) reaches this loss,
- * open trades are closed and no new entries are taken until the month ends.
- * {@code collateralYieldPct}: yearly yield on the capital while it sits as pledged collateral
- * (e.g. a liquid ETF); shown next to trading P&L, never used to size or permit trades.
+ * <ul>
+ *   <li>{@code riskPerTradePct}: most a new trade may lose at its stop (also capped by the monthly room).</li>
+ *   <li>{@code maxDailyLossPct}, {@code maxWeeklyLossPct}, {@code maxMonthlyLossPct}: when reached, open
+ *       trades close and no new ones open for the rest of that day / week / month.</li>
+ *   <li>{@code collateralYieldPct}: yearly yield of the capital while pledged as a liquid ETF; shown next to
+ *       trading P&L, never used to size or permit trades.</li>
+ * </ul>
  */
 public record RiskConfig(double capital, double riskPerTradePct, double maxDailyLossPct, double maxWeeklyLossPct,
-                         int maxOpenOptions, int maxOpenEquity, int maxEntriesPerDay, int maxLotsPerTrade,
-                         boolean flattenOnDailyStop, double maxMonthlyLossPct, double collateralYieldPct) {
-
-    public static final double DEFAULT_MONTHLY_LOSS_PCT = 0.01;
-    public static final double DEFAULT_COLLATERAL_YIELD_PCT = 0.065;
-
-    public RiskConfig(double capital, double riskPerTradePct, double maxDailyLossPct, double maxWeeklyLossPct,
-                      int maxOpenOptions, int maxOpenEquity, int maxEntriesPerDay, int maxLotsPerTrade,
-                      boolean flattenOnDailyStop) {
-        this(capital, riskPerTradePct, maxDailyLossPct, maxWeeklyLossPct, maxOpenOptions, maxOpenEquity, maxEntriesPerDay,
-                maxLotsPerTrade, flattenOnDailyStop, DEFAULT_MONTHLY_LOSS_PCT, DEFAULT_COLLATERAL_YIELD_PCT);
-    }
+                         double maxMonthlyLossPct, int maxOpenTrades, int maxEntriesPerDay, boolean flattenOnDailyStop,
+                         double collateralYieldPct) {
 
     public static RiskConfig defaults() {
-        return new RiskConfig(500_000, 0.0075, 0.015, 0.03, 2, 2, 3, 4, true);
+        return new RiskConfig(500_000, 0.015, 0.015, 0.03, 0.015, 2, 3, true, 0.065);
     }
 
     public double riskPerTrade() { return capital * riskPerTradePct; }
@@ -39,7 +31,7 @@ public record RiskConfig(double capital, double riskPerTradePct, double maxDaily
     public double collateralYield(long days) { return capital * collateralYieldPct * days / 365.0; }
 
     public RiskConfig withCapital(double c) {
-        return new RiskConfig(c, riskPerTradePct, maxDailyLossPct, maxWeeklyLossPct, maxOpenOptions, maxOpenEquity,
-                maxEntriesPerDay, maxLotsPerTrade, flattenOnDailyStop, maxMonthlyLossPct, collateralYieldPct);
+        return new RiskConfig(c, riskPerTradePct, maxDailyLossPct, maxWeeklyLossPct, maxMonthlyLossPct, maxOpenTrades,
+                maxEntriesPerDay, flattenOnDailyStop, collateralYieldPct);
     }
 }

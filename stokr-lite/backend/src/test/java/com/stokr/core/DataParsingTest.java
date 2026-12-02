@@ -3,7 +3,6 @@ package com.stokr.core;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import com.stokr.core.cost.CostModel;
 import com.stokr.core.data.TestAccess;
 import com.stokr.core.engine.ExitRules;
 import com.stokr.core.engine.OpenTrade;
@@ -64,8 +63,8 @@ class DataParsingTest {
         assertEquals("NIFTY26N1725500CE",
                 NfoSymbols.of(new Contract("NIFTY", LocalDate.of(2026, 11, 17), 25500, OptionType.CE), cal));
         // Holiday-shifted monthly expiry (24 Nov is a holiday): still the monthly symbol.
-        assertEquals("BANKNIFTY26NOV61000PE",
-                NfoSymbols.of(new Contract("BANKNIFTY", LocalDate.of(2026, 11, 23), 61000, OptionType.PE), cal));
+        assertEquals("NIFTY26NOV26000PE",
+                NfoSymbols.of(new Contract("NIFTY", LocalDate.of(2026, 11, 23), 26000, OptionType.PE), cal));
         assertEquals("NFO:NIFTY26DEC26000CE",
                 NfoSymbols.instrument(new Contract("NIFTY", LocalDate.of(2026, 12, 29), 26000, OptionType.CE), cal));
     }
@@ -116,15 +115,14 @@ class DataParsingTest {
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         ExitRules r = new ExitRules();
         r.priceStopBelow = 25000.0;
-        r.exitsOnDailyClose = true;
-        r.hardMaxLoss = 9000.0;
         r.timeExit = LocalTime.of(15, 10);
         r.maxLoss = 2500.0;
         Contract c = new Contract("NIFTY", LocalDate.of(2026, 11, 17), 25500, OptionType.CE);
-        OpenTrade t = new OpenTrade("LV-1", new TradePlan("TREND_DEBIT_SPREAD", "NIFTY", CostModel.Product.OPTIONS,
+        OpenTrade t = new OpenTrade("LV-1", new TradePlan("RANGE_EXPIRY_CONDOR", "NIFTY",
                 List.of(Leg.option(c, Side.BUY, 130), Leg.option(new Contract("NIFTY", c.expiry(), 25650, OptionType.CE), Side.SELL, 130)),
                 r, 2500, "test", Map.of("lots", 2)), new double[]{120, 60}, LocalDateTime.of(2026, 11, 12, 10, 5), 55, false);
         t.peakPnl = 900;
+        t.troughPnl = -1200;
 
         OpenTrade back = om.readValue(om.writeValueAsString(TradeState.of(t)), TradeState.class).toOpenTrade();
         assertEquals("LV-1", back.id);
@@ -132,9 +130,8 @@ class DataParsingTest {
         assertEquals(Side.SELL, back.legs.get(1).side());
         assertEquals(25000.0, back.rules.priceStopBelow);
         assertEquals(LocalTime.of(15, 10), back.rules.timeExit);
-        assertTrue(back.rules.exitsOnDailyClose);
-        assertEquals(9000.0, back.rules.hardMaxLoss);
         assertEquals(900, back.peakPnl, 1e-9);
+        assertEquals(-1200, back.troughPnl, 1e-9);
         assertEquals(t.entryTime, back.entryTime);
         assertEquals(t.netEntryPremium(), back.netEntryPremium(), 1e-9);
     }

@@ -3,10 +3,9 @@ package com.stokr.core.data;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stokr.core.model.Quote;
-import com.stokr.external.ZerodhaTokenManager;
+import com.stokr.zerodha.ZerodhaSession;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -34,12 +33,9 @@ public class KiteQuoteClient {
 
     private static final int BATCH = 500;
 
-    private final ZerodhaTokenManager tokens;
+    private final ZerodhaSession zerodha;
     private final ObjectMapper mapper = new ObjectMapper();
     private final RestTemplate http = new RestTemplate();
-
-    @Value("${broker.zerodha.api-key:${ZERODHA_API_KEY:}}")
-    private String apiKey;
 
     public record Raw(double bid, double ask, double ltp, long volume, long oi, double open, double high, double low) {
         public Quote toQuote(LocalDateTime asOf) {
@@ -60,11 +56,11 @@ public class KiteQuoteClient {
     }
 
     private String get(String url) {
-        var auth = tokens.getCurrentAuth();
-        if (auth == null || apiKey == null || apiKey.isBlank()) throw new IllegalStateException("Zerodha is not connected");
+        String token = zerodha.accessToken();
+        if (token == null) throw new IllegalStateException("Zerodha is not connected");
         HttpHeaders h = new HttpHeaders();
         h.set("X-Kite-Version", "3");
-        h.set("Authorization", "token " + apiKey + ":" + auth.getAccessToken());
+        h.set("Authorization", "token " + zerodha.apiKey() + ":" + token);
         // A java.net.URI is sent as-is; a String would be treated as a template and encoded again,
         // turning NFO%3A into NFO%253A so Kite silently returns no quotes.
         return http.exchange(java.net.URI.create(url), HttpMethod.GET, new HttpEntity<>(h), String.class).getBody();

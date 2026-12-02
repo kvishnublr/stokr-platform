@@ -49,7 +49,7 @@ export default function DataPage() {
       {admin && (
         <div className="card-crystal p-5 mb-5">
           <h3 className="font-bold text-slate-800 mb-2">Load history</h3>
-          <p className="text-sm text-slate-500 mb-3">From Zerodha: NIFTY, BANKNIFTY and India VIX 1-minute and daily bars, plus NIFTY 50 stocks daily. From NSE: the F&amp;O bhavcopy (real option closing prices, used to check the pricing model).</p>
+          <p className="text-sm text-slate-500 mb-3">From Zerodha: NIFTY 50 and India VIX 1-minute and daily bars. From NSE: the F&amp;O bhavcopy (real NIFTY option closing prices, used to correct the pricing model).</p>
           <div className="flex flex-wrap items-end gap-2">
             <label className="text-sm font-semibold">From<br /><input type="date" className={input} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
             <label className="text-sm font-semibold">To<br /><input type="date" className={input} value={to} onChange={(e) => setTo(e.target.value)} /></label>
@@ -70,8 +70,7 @@ export default function DataPage() {
         <h3 className="font-bold text-slate-800 mb-1">How accurate is the pricing model?</h3>
         <p className="text-sm text-slate-500 mb-3">Compares the model used by ESTIMATED backtests with real NSE closing prices and with the live quotes recorded intraday, by days to expiry and strike distance.</p>
         <div className="flex flex-wrap items-end gap-2">
-          <select className={input} value={calRange.underlying} onChange={(e) => setCalRange({ ...calRange, underlying: e.target.value })}><option>NIFTY</option><option>BANKNIFTY</option></select>
-          <input type="date" className={input} value={calRange.from} onChange={(e) => setCalRange({ ...calRange, from: e.target.value })} />
+                    <input type="date" className={input} value={calRange.from} onChange={(e) => setCalRange({ ...calRange, from: e.target.value })} />
           <input type="date" className={input} value={calRange.to} onChange={(e) => setCalRange({ ...calRange, to: e.target.value })} />
           <button onClick={() => calibration.refetch()} className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-sm font-bold">Check</button>
         </div>

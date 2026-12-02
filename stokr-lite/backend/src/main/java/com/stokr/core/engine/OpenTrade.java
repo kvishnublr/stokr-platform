@@ -2,7 +2,6 @@ package com.stokr.core.engine;
 
 import com.stokr.core.cost.CostModel;
 import com.stokr.core.model.Leg;
-import com.stokr.core.model.Quote;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -16,7 +15,6 @@ public final class OpenTrade {
     public final String id;
     public final String strategyId;
     public final String reference;
-    public final CostModel.Product product;
     public final List<Leg> legs;
     public final double[] entryPrices;
     public final LocalDateTime entryTime;
@@ -41,7 +39,6 @@ public final class OpenTrade {
         this.id = id;
         this.strategyId = plan.strategyId();
         this.reference = plan.reference();
-        this.product = plan.product();
         this.legs = List.copyOf(plan.legs());
         this.entryPrices = entryPrices.clone();
         this.entryTime = entryTime;
@@ -60,13 +57,6 @@ public final class OpenTrade {
         return v;
     }
 
-    /** Executable exit prices for every leg given current quotes. */
-    public double[] exitPrices(List<Quote> quotes, FillModel fills) {
-        double[] px = new double[legs.size()];
-        for (int i = 0; i < legs.size(); i++) px[i] = fills.price(quotes.get(i), legs.get(i).side().opposite());
-        return px;
-    }
-
     /** Gross P&L if closed at {@code exitPrices}. */
     public double grossPnl(double[] exitPrices) {
         double v = 0;
@@ -81,7 +71,7 @@ public final class OpenTrade {
         double c = 0;
         for (int i = 0; i < legs.size(); i++) {
             Leg l = legs.get(i);
-            c += costs.orderCost(product, l.side().opposite(), exitPrices[i], l.quantity());
+            c += costs.orderCost(l.side().opposite(), exitPrices[i], l.quantity());
         }
         return c;
     }

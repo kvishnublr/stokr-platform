@@ -117,23 +117,6 @@ public class MarketDataStore implements BarSource {
         return jdbc.update("DELETE FROM option_quote_snapshots WHERE ts < ?", Timestamp.valueOf(day.atStartOfDay()));
     }
 
-    /**
-     * Bhavcopy closes as quotes. NSE publishes no closing bid/ask, so a half-spread of 0.5% of the
-     * price (at least 5 paise) is assumed around the close; the fill model adds slippage on top.
-     */
-    @Override
-    public Map<String, Quote> eodOptionQuotes(String underlying, LocalDate day) {
-        Map<String, Quote> out = new HashMap<>();
-        LocalDateTime ts = day.atTime(15, 30);
-        for (BhavRow r : bhavcopy(underlying, day)) {
-            if (r.close() <= 0 || r.volume() <= 0) continue;
-            double half = Math.max(0.05, r.close() * 0.005);
-            Contract c = new Contract(underlying, r.expiry(), (int) Math.round(r.strike()), OptionType.valueOf(r.type()));
-            out.put(c.key(), new Quote(Math.max(0.05, r.close() - half), r.close() + half, r.close(), false, ts));
-        }
-        return out;
-    }
-
     public record BhavRow(LocalDate date, String symbol, LocalDate expiry, double strike, String type, double open,
                           double high, double low, double close, double settle, long volume, long oi) {}
 

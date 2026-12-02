@@ -128,8 +128,8 @@ public final class Validation {
             c.add(new Check("Robust to parameter changes", sweep.profitableSharePct() + "% of settings profitable",
                     ">= 60%", sweep.profitableSharePct() >= 60));
         }
-        c.add(new Check("Price data", r.dataQuality(), "EXACT, EXACT_EOD or DAILY_BARS (ESTIMATED needs paper confirmation)",
-                "EXACT".equals(r.dataQuality()) || "EXACT_EOD".equals(r.dataQuality()) || "DAILY_BARS".equals(r.dataQuality())));
+        c.add(new Check("Price data", r.dataQuality(), "EXACT (ESTIMATED / MIXED need paper confirmation)",
+                "EXACT".equals(r.dataQuality())));
         boolean pass = c.stream().allMatch(Check::pass);
         return new Gate(pass, c);
     }

@@ -56,8 +56,7 @@ def date_of(s):
 def load_index_minutes(years):
     today = dt.date.today()
     frm = (today - dt.timedelta(days=int(365.25 * years))).isoformat()
-    r = call("POST", "/api/admin/core/data/load", {"from": frm, "to": today.isoformat(), "indicesMinute": True,
-                                                    "indicesDaily": True, "stocksDaily": False})
+    r = call("POST", "/api/admin/core/data/load", {"from": frm, "to": today.isoformat()})
     print("== index minute+daily load from", frm, "started:", r.get("started") if isinstance(r, dict) else r)
     status = {}
     for _ in range(360):
@@ -70,7 +69,7 @@ def load_index_minutes(years):
     for e in (status.get("errors") or [])[:5]:
         print("   ", str(e)[:160])
     for c in call("GET", "/api/core/data/coverage") or []:
-        if c.get("symbol") in ("SENSEX", "NIFTY_50"):
+        if c.get("symbol") in ("NIFTY_50", "INDIA_VIX"):
             print("  ", c.get("symbol"), c.get("timeframe"), c.get("from") or c.get("min"), c.get("to") or c.get("max"), c.get("bars") or c.get("count"))
 
 
@@ -84,8 +83,7 @@ def wait_for_history(years):
         if c.get("symbol") in ("NIFTY_50", "NIFTY_BANK", "INDIA_VIX", "RELIANCE"):
             print("  ", c.get("symbol"), c.get("timeframe"), c.get("from") or c.get("min"), c.get("to") or c.get("max"), c.get("bars") or c.get("count"))
     if status.get("state") != "RUNNING":
-        r = call("POST", "/api/admin/core/data/load", {"from": frm, "to": today.isoformat(), "indicesMinute": False,
-                                                        "indicesDaily": True, "stocksDaily": True})
+        r = call("POST", "/api/admin/core/data/load", {"from": frm, "to": today.isoformat()})
         print("== daily history load from", frm, "started:", r.get("started") if isinstance(r, dict) else r)
     for _ in range(240):
         status = call("GET", "/api/core/data/status")["history"]
@@ -256,7 +254,7 @@ def report(days=60):
         print(f"== {m.get('month')}: trading P&L {m.get('tradingPnl')} + collateral yield {m.get('collateralYield')} "
               f"= {m.get('total')} | monthly loss limit used {m.get('limitUsedPct')}% of {m.get('monthlyLossLimit')}")
     print(f"== risk: capital {cap:,.0f} | per trade {risk['riskPerTradePct']*100:.2f}% | daily {risk['maxDailyLossPct']*100:.2f}% "
-          f"| weekly {risk['maxWeeklyLossPct']*100:.2f}% | monthly {risk.get('maxMonthlyLossPct', 0)*100:.2f}% | max lots {risk['maxLotsPerTrade']}")
+          f"| weekly {risk['maxWeeklyLossPct']*100:.2f}% | monthly {risk.get('maxMonthlyLossPct', 0)*100:.2f}% | max open {risk.get('maxOpenTrades')}")
     for s_ in cfg["strategies"]:
         if s_["enabled"]:
             print(f"== enabled (paper): {s_['strategyId']} {json.dumps(s_['params'])}")

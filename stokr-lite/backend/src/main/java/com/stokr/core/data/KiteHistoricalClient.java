@@ -3,11 +3,9 @@ package com.stokr.core.data;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stokr.core.model.Bar;
-import com.stokr.external.ZerodhaCandleService;
-import com.stokr.external.ZerodhaTokenManager;
+import com.stokr.zerodha.ZerodhaSession;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -36,27 +34,21 @@ public class KiteHistoricalClient {
     static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final DateTimeFormatter PARAM = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    /** Index tokens (NSE indices; SENSEX is BSE) and the symbol each is stored under. */
+    /** Kite instrument tokens of the series stored, by stored symbol. */
     public static final Map<String, String> INDEX_TOKENS = Map.of(
             "NIFTY_50", "256265",
-            "NIFTY_BANK", "260105",
-            "INDIA_VIX", "264969",
-            "SENSEX", "265");
+            "INDIA_VIX", "264969");
 
-    private final ZerodhaTokenManager tokens;
+    private final ZerodhaSession zerodha;
     private final ObjectMapper mapper = new ObjectMapper();
     private final RestTemplate http = new RestTemplate();
 
-    @Value("${broker.zerodha.api-key:${ZERODHA_API_KEY:}}")
-    private String apiKey;
-
     public boolean ready() {
-        return apiKey != null && !apiKey.isBlank() && tokens.getCurrentAuth() != null;
+        return zerodha.ready();
     }
 
     public static String tokenFor(String symbol) {
-        String t = INDEX_TOKENS.get(symbol);
-        return t != null ? t : ZerodhaCandleService.instrumentToken(symbol);
+        return INDEX_TOKENS.get(symbol);
     }
 
     /** Bars for [from, to] (dates inclusive) at "minute" or "day" resolution. */
@@ -78,11 +70,11 @@ public class KiteHistoricalClient {
     }
 
     private String get(String url) {
-        var auth = tokens.getCurrentAuth();
-        if (auth == null) throw new IllegalStateException("Zerodha is not connected (no valid access token)");
+        String token = zerodha.accessToken();
+        if (token == null) throw new IllegalStateException("Zerodha is not connected (no valid access token)");
         HttpHeaders h = new HttpHeaders();
         h.set("X-Kite-Version", "3");
-        h.set("Authorization", "token " + apiKey + ":" + auth.getAccessToken());
+        h.set("Authorization", "token " + zerodha.apiKey() + ":" + token);
         return http.exchange(java.net.URI.create(url), HttpMethod.GET, new HttpEntity<>(h), String.class).getBody();
     }
 

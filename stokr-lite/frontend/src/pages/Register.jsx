@@ -46,13 +46,8 @@ export default function Register() {
             Algorithmic Trading<br />Made Simple
           </h2>
           <p className="text-indigo-200/70 text-lg max-w-md">
-            Deploy strategies, connect brokers, and automate your trading with institutional-grade execution.
+            NIFTY range-day condor, paper traded on live prices, with backtests on real history.
           </p>
-          <div className="mt-12 flex gap-8">
-            <div><p className="text-2xl font-bold text-white">3</p><p className="text-xs text-indigo-300/60 uppercase tracking-wide">Strategies</p></div>
-            <div><p className="text-2xl font-bold text-white">3</p><p className="text-xs text-indigo-300/60 uppercase tracking-wide">Brokers</p></div>
-            <div><p className="text-2xl font-bold text-white">30+</p><p className="text-xs text-indigo-300/60 uppercase tracking-wide">NSE Stocks</p></div>
-          </div>
         </div>
       </div>
 

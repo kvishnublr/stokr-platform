@@ -26,7 +26,6 @@ public class BacktestController {
             m.put("id", i.id());
             m.put("name", i.name());
             m.put("description", i.description());
-            m.put("frequency", i.frequency());
             m.put("defaults", StrategyRegistry.create(i.id(), Map.of()).params());
             return m;
         }).toList();

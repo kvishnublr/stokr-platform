@@ -1,22 +1,21 @@
-package com.stokr.broker;
+package com.stokr.zerodha;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-import java.nio.charset.StandardCharsets;
 
 /**
  * RFC 6238 TOTP (Time-based One-Time Password) generator.
  * Compatible with Google Authenticator and Zerodha 2FA.
  * No external dependencies — uses Java built-in HMAC-SHA1.
  */
-public final class TotpUtils {
+final class Totp {
 
-    private TotpUtils() {}
+    private Totp() {}
 
     /**
      * Generate the current 6-digit TOTP from a Base32-encoded secret.
      */
-    public static String generate(String base32Secret) {
+    static String generate(String base32Secret) {
         byte[] key  = base32Decode(base32Secret.trim().toUpperCase().replace(" ", ""));
         long   T    = System.currentTimeMillis() / 1000L / 30;
         byte[] msg  = new byte[8];

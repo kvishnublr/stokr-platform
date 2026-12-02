@@ -29,12 +29,11 @@ final class LiveMarketView implements MarketView {
     private final Function<String, Quote> fetchOne;
     private final ExpiryCalendar expiries;
     private final SyntheticOptionModel model;
-    private final Function<String, Integer> lotSizes;
     int syntheticQuotes;
 
     LiveMarketView(LocalDateTime now, Map<String, List<Bar>> todayBars, Function<String, List<Bar>> dailyHistory,
                    double vix, double vixPrevClose, Map<String, Quote> quotes, Function<String, Quote> fetchOne,
-                   ExpiryCalendar expiries, SyntheticOptionModel model, Function<String, Integer> lotSizes) {
+                   ExpiryCalendar expiries, SyntheticOptionModel model) {
         this.now = now;
         this.todayBars = todayBars;
         this.dailyHistory = dailyHistory;
@@ -44,7 +43,6 @@ final class LiveMarketView implements MarketView {
         this.fetchOne = fetchOne;
         this.expiries = expiries;
         this.model = model;
-        this.lotSizes = lotSizes;
     }
 
     @Override public LocalDateTime now() { return now; }
@@ -63,9 +61,7 @@ final class LiveMarketView implements MarketView {
     @Override
     public double price(String instrument) {
         List<Bar> b = intradayBars(instrument);
-        if (!b.isEmpty()) return b.get(b.size() - 1).close();
-        Quote q = quotes.get("EQ|" + instrument);
-        return q != null && q.ltp() > 0 ? q.ltp() : Double.NaN;
+        return b.isEmpty() ? Double.NaN : b.get(b.size() - 1).close();
     }
 
     @Override public double vix() { return vix; }
@@ -87,22 +83,10 @@ final class LiveMarketView implements MarketView {
         return model.quote(c, spot, v, now, expiries);
     }
 
-    @Override
-    public Quote equityQuote(String symbol) {
-        String key = "EQ|" + symbol;
-        Quote q = quotes.get(key);
-        if (q == null) {
-            q = fetchOne.apply(key);
-            if (q != null) quotes.put(key, q);
-        }
-        return q;
-    }
-
     @Override public ExpiryCalendar expiries() { return expiries; }
 
     @Override
     public int lotSize(String underlying) {
-        Integer l = lotSizes.apply(underlying);
-        return l != null && l > 0 ? l : Instruments.defaultLotSize(underlying);
+        return Instruments.defaultLotSize(underlying);
     }
 }

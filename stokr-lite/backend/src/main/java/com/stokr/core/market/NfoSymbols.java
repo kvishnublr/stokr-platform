@@ -29,6 +29,6 @@ public final class NfoSymbols {
 
     /** Exchange-qualified instrument for Kite's quote API. */
     public static String instrument(Contract c, ExpiryCalendar cal) {
-        return ("SENSEX".equals(c.underlying()) ? "BFO:" : "NFO:") + of(c, cal);
+        return "NFO:" + of(c, cal);
     }
 }

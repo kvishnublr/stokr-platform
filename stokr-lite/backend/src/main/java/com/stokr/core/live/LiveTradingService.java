@@ -1,6 +1,5 @@
 package com.stokr.core.live;
 
-import com.stokr.arbitrage.OptionChainService;
 import com.stokr.core.cost.CostModel;
 import com.stokr.core.data.KiteHistoricalClient;
 import com.stokr.core.data.KiteQuoteClient;
@@ -47,9 +46,9 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Runs the enabled core strategies live in PAPER mode, once a minute during market hours, through
- * the same {@link TradingEngine} the backtester uses. Fills are simulated at the real bid/ask;
- * no broker orders are placed. Records the option chain every minute for future exact backtests.
+ * Runs the enabled strategies live in PAPER mode, once a minute during market hours, through the
+ * same {@link TradingEngine} the backtester uses. Fills are simulated at the real bid/ask; no broker
+ * orders are placed. Records the NIFTY option chain every minute for exact backtests later.
  *
  * <p>If index bars or quotes go stale, new entries are blocked and an alert is logged; exits keep
  * running on the best available price.
@@ -61,17 +60,10 @@ public class LiveTradingService {
 
     static final LocalTime FIRST_STEP = LocalTime.of(9, 16);
     static final LocalTime LAST_STEP = LocalTime.of(15, 30);
-    static final LocalTime DAILY_STEP = LocalTime.of(15, 25);
     static final int CHAIN_STRIKES_EACH_SIDE = 12;
     static final long MAX_BAR_AGE_MINUTES = 3;
     static final int MAX_ON_DEMAND_FETCHES = 10;
-    static final List<String> OPTION_UNDERLYINGS = List.of("NIFTY", "BANKNIFTY", "SENSEX");
-
-    /** Broker-loaded lot size when available, otherwise the current exchange lot (never the stale legacy table). */
-    static int lotSize(String underlying) {
-        int loaded = OptionChainService.loadedLotSize(underlying);
-        return loaded > 0 ? loaded : Instruments.defaultLotSize(underlying);
-    }
+    static final String UNDERLYING = "NIFTY";
 
     private final KiteHistoricalClient history;
     private final KiteQuoteClient quoteClient;
@@ -106,7 +98,6 @@ public class LiveTradingService {
         } catch (Exception e) {
             log.warn("month summary failed: {}", e.getMessage());
         }
-        s.put("unmanagedOpenPositions", tradeStore.unmanagedOpen());
         s.put("recentEvents", tradeStore.recentEvents());
         return s;
     }
@@ -116,13 +107,10 @@ public class LiveTradingService {
         RiskConfig risk = settings.risk();
         LocalDate first = today.withDayOfMonth(1);
         // From the stored rows (not the engine) so the status page never waits on a running step.
-        double trading = 0;
-        for (String table : List.of("live_positions", "cash_positions")) {
-            Double v = jdbc.queryForObject("SELECT coalesce(sum(current_pnl), 0) FROM " + table
-                    + " WHERE engine_trade_id IS NOT NULL AND (status = 'OPEN' OR (status = 'CLOSED' AND exited_at >= ?))",
-                    Double.class, java.sql.Timestamp.valueOf(first.atStartOfDay()));
-            trading += v == null ? 0 : v;
-        }
+        Double v = jdbc.queryForObject("SELECT coalesce(sum(current_pnl), 0) FROM live_positions WHERE engine_trade_id IS NOT NULL "
+                + "AND (status = 'OPEN' OR (status = 'CLOSED' AND exited_at >= ?))", Double.class,
+                java.sql.Timestamp.valueOf(first.atStartOfDay()));
+        double trading = v == null ? 0 : v;
         double floor = risk.collateralYield(today.toEpochDay() - first.toEpochDay() + 1);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("month", first.toString().substring(0, 7));
@@ -159,37 +147,30 @@ public class LiveTradingService {
         LocalDate today = now.toLocalDate();
         ensureEngine(today);
         tradeStore.setCalendar(calendar);
+        onDemandThisStep.set(0);
 
-        // 1. Index and VIX bars (only bars that have closed).
-        Map<String, List<Bar>> todayBars = new HashMap<>();
+        // 1. NIFTY and VIX bars (only bars that have closed).
         List<String> problems = new ArrayList<>();
-        for (String u : OPTION_UNDERLYINGS) {
-            List<Bar> bars = closedBars(Instruments.barSymbol(u), today, now);
-            todayBars.put(u, bars);
-            boolean stale = bars.isEmpty() || Duration.between(bars.get(bars.size() - 1).time(), now).toMinutes() > MAX_BAR_AGE_MINUTES;
-            // Only an underlying an enabled strategy trades blocks entries; the rest are recorded when available.
-            if (stale && traded(u)) problems.add("No fresh " + u + " bars");
-            else if (stale) log.debug("no fresh {} bars (recording only)", u);
+        List<Bar> bars = closedBars(Instruments.barSymbol(UNDERLYING), today, now);
+        if (bars.isEmpty() || Duration.between(bars.get(bars.size() - 1).time(), now).toMinutes() > MAX_BAR_AGE_MINUTES) {
+            problems.add("No fresh " + UNDERLYING + " bars");
         }
         List<Bar> vixBars = closedBars(Instruments.VIX, today, now);
         double vix = vixBars.isEmpty() ? Double.NaN : vixBars.get(vixBars.size() - 1).close();
         List<Bar> vixDaily = dailyHistory(Instruments.VIX, today);
         double vixPrev = vixDaily.isEmpty() ? Double.NaN : vixDaily.get(vixDaily.size() - 1).close();
 
-        // 2. One batched quote request: option chains, legs of open trades, and the cash universe at the daily step.
-        boolean dailyStep = !now.toLocalTime().isBefore(DAILY_STEP) && now.toLocalTime().isBefore(DAILY_STEP.plusMinutes(1));
+        // 2. One batched quote request: the option chain around the money, plus legs of open trades.
         Map<String, String> instrumentToKey = new HashMap<>();
         Map<String, Contract> chain = new HashMap<>();
-        for (String u : OPTION_UNDERLYINGS) {
-            List<Bar> b = todayBars.get(u);
-            if (b.isEmpty()) continue;
-            int atm = Instruments.atmStrike(u, b.get(b.size() - 1).close());
-            int step = Instruments.strikeStep(u);
-            LocalDate e0 = calendar.nearest(u, today);
-            for (LocalDate e : new LinkedHashSet<>(List.of(e0, calendar.nearest(u, e0.plusDays(1))))) {
+        if (!bars.isEmpty()) {
+            int atm = Instruments.atmStrike(UNDERLYING, bars.get(bars.size() - 1).close());
+            int step = Instruments.strikeStep(UNDERLYING);
+            LocalDate e0 = calendar.nearest(UNDERLYING, today);
+            for (LocalDate e : new LinkedHashSet<>(List.of(e0, calendar.nearest(UNDERLYING, e0.plusDays(1))))) {
                 for (int k = -CHAIN_STRIKES_EACH_SIDE; k <= CHAIN_STRIKES_EACH_SIDE; k++) {
                     for (OptionType t : OptionType.values()) {
-                        Contract c = new Contract(u, e, atm + k * step, t);
+                        Contract c = new Contract(UNDERLYING, e, atm + k * step, t);
                         String inst = NfoSymbols.instrument(c, calendar);
                         instrumentToKey.put(inst, c.key());
                         chain.put(inst, c);
@@ -198,13 +179,7 @@ public class LiveTradingService {
             }
         }
         for (OpenTrade t : engine.openTrades()) {
-            for (Leg l : t.legs) addLeg(l, instrumentToKey);
-        }
-        List<Strategy> dailyStrategies = engine.strategies().stream().filter(s -> s.frequency() == Strategy.Frequency.DAILY).toList();
-        if (dailyStep) {
-            for (Strategy s : dailyStrategies) {
-                for (String sym : s.instruments()) instrumentToKey.put("NSE:" + sym, "EQ|" + sym);
-            }
+            for (Leg l : t.legs) instrumentToKey.put(NfoSymbols.instrument(l.contract(), calendar), l.contract().key());
         }
         Map<String, Quote> quotes = new ConcurrentHashMap<>();
         Map<String, KiteQuoteClient.Raw> raw = Map.of();
@@ -229,59 +204,29 @@ public class LiveTradingService {
         engine.blockEntries(block);
         if (dataProblem != null) log.error("CORE_DATA_UNHEALTHY at {}: {} (entries blocked, exits continue)", now, dataProblem);
 
-        Map<String, List<Bar>> stepBars = new HashMap<>(todayBars);
-        int[] onDemand = {0};
-        LiveMarketView view = new LiveMarketView(now, stepBars, i -> dailyHistory(i, today), vix, vixPrev, quotes,
-                key -> fetchOne(key, now, onDemand), calendar, model, LiveTradingService::lotSize);
-        engine.step(view, Strategy.Frequency.MINUTE);
-
-        if (dailyStep && !dailyStrategies.isEmpty()) {
-            for (Strategy s : dailyStrategies) {
-                for (String sym : s.instruments()) {
-                    KiteQuoteClient.Raw r = raw.get("NSE:" + sym);
-                    if (r != null && r.ltp() > 0) {
-                        stepBars.put(sym, List.of(new Bar(today.atStartOfDay(), r.open(), r.high(), r.low(), r.ltp(), r.volume())));
-                    }
-                }
-            }
-            // Daily strategies compare against the index's own daily bar for today.
-            List<Bar> nifty = todayBars.get("NIFTY");
-            if (!nifty.isEmpty()) stepBars.put("NIFTY", List.of(dayBar(today, nifty)));
-            engine.step(view, Strategy.Frequency.DAILY);
-        }
+        LiveMarketView view = new LiveMarketView(now, Map.of(UNDERLYING, bars), i -> dailyHistory(i, today), vix, vixPrev,
+                quotes, key -> fetchOne(key, now), calendar, model);
+        engine.step(view);
         setStatus(block == null ? "RUNNING" : "ENTRIES_BLOCKED", now, block, view);
     }
 
-    private void addLeg(Leg l, Map<String, String> instrumentToKey) {
-        if (l.isOption()) instrumentToKey.put(NfoSymbols.instrument(l.contract(), calendar), l.contract().key());
-        else instrumentToKey.put("NSE:" + l.equitySymbol(), "EQ|" + l.equitySymbol());
-    }
+    private final java.util.concurrent.atomic.AtomicInteger onDemandThisStep = new java.util.concurrent.atomic.AtomicInteger();
 
-    private Quote fetchOne(String key, LocalDateTime now, int[] budget) {
-        if (budget[0]++ >= MAX_ON_DEMAND_FETCHES) return null;
+    /** A quote missing from the prefetched chain (at most a few per step; Kite allows ~1 quote request a second). */
+    private Quote fetchOne(String key, LocalDateTime now) {
+        if (onDemandThisStep.incrementAndGet() > MAX_ON_DEMAND_FETCHES) return null;
+        String[] p = key.split("\\|");
+        String inst = NfoSymbols.instrument(new Contract(p[0], LocalDate.parse(p[1]), Integer.parseInt(p[2]), OptionType.valueOf(p[3])), calendar);
         try {
-            Thread.sleep(1000); // Kite allows ~1 quote request per second
+            Thread.sleep(1000);
+            KiteQuoteClient.Raw r = quoteClient.quotes(List.of(inst)).get(inst);
+            return r == null ? null : r.toQuote(now);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
-        }
-        String inst;
-        if (key.startsWith("EQ|")) {
-            inst = "NSE:" + key.substring(3);
-        } else {
-            String[] p = key.split("\\|");
-            inst = NfoSymbols.instrument(new Contract(p[0], LocalDate.parse(p[1]), Integer.parseInt(p[2]), OptionType.valueOf(p[3])), calendar);
-        }
-        try {
-            KiteQuoteClient.Raw r = quoteClient.quotes(List.of(inst)).get(inst);
-            return r == null ? null : r.toQuote(now);
         } catch (Exception e) {
             return null;
         }
-    }
-
-    private boolean traded(String underlying) {
-        return engine != null && engine.strategies().stream().anyMatch(st -> st.instruments().contains(underlying));
     }
 
     private List<Bar> closedBars(String symbol, LocalDate today, LocalDateTime now) {
@@ -300,17 +245,8 @@ public class LiveTradingService {
     }
 
     private List<Bar> dailyHistory(String instrument, LocalDate today) {
-        String sym = Instruments.isIndex(instrument) ? Instruments.barSymbol(instrument) : instrument;
+        String sym = Instruments.barSymbol(instrument);
         return dailyCache.computeIfAbsent(today + "|" + sym, k -> store.dailyBars(sym, today.minusDays(400), today.minusDays(1)));
-    }
-
-    private static Bar dayBar(LocalDate day, List<Bar> minutes) {
-        double h = Double.NEGATIVE_INFINITY, l = Double.POSITIVE_INFINITY;
-        for (Bar b : minutes) {
-            h = Math.max(h, b.high());
-            l = Math.min(l, b.low());
-        }
-        return new Bar(day.atStartOfDay(), minutes.get(0).open(), h, l, minutes.get(minutes.size() - 1).close(), 0);
     }
 
     private void record(LocalDateTime now, Map<String, KiteQuoteClient.Raw> raw, Map<String, Contract> chain) {
@@ -345,24 +281,18 @@ public class LiveTradingService {
         log.info("core live engine ready: {} strategies, {} open trades", strategies.size(), e.openTrades().size());
     }
 
-    /** Restores this week's realized P&L and today's entries so loss limits and once-a-day rules survive a restart. */
+    /** Restores this week's and month's realized P&L and today's entries so limits survive a restart. */
     private void seedToday(TradingEngine e, RiskManager risk, LocalDate today) {
         LocalDate monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
         LocalDate first = today.withDayOfMonth(1);
         LocalDate since = monday.isBefore(first) ? monday : first; // weekly and monthly loss limits
-        String closedSql = "SELECT exited_at::date AS d, sum(current_pnl) AS pnl FROM %s WHERE engine_trade_id IS NOT NULL "
-                + "AND status = 'CLOSED' AND exited_at >= ? GROUP BY exited_at::date";
-        for (String table : List.of("live_positions", "cash_positions")) {
-            jdbc.query(String.format(closedSql, table), rs -> {
-                risk.seedRealized(rs.getDate("d").toLocalDate(), rs.getDouble("pnl"));
-            }, java.sql.Timestamp.valueOf(since.atStartOfDay()));
-        }
-        String entriesSql = "SELECT strategy_type, %s AS ref FROM %s WHERE engine_trade_id IS NOT NULL AND entered_at >= ?";
-        for (String[] t : List.of(new String[]{"underlying", "live_positions"}, new String[]{"symbol", "cash_positions"})) {
-            jdbc.query(String.format(entriesSql, t[0], t[1]), rs -> {
-                e.seedEntry(today, rs.getString("strategy_type"), rs.getString("ref"));
-            }, java.sql.Timestamp.valueOf(today.atStartOfDay()));
-        }
+        jdbc.query("SELECT exited_at::date AS d, sum(current_pnl) AS pnl FROM live_positions WHERE engine_trade_id IS NOT NULL "
+                        + "AND status = 'CLOSED' AND exited_at >= ? GROUP BY exited_at::date",
+                rs -> { risk.seedRealized(rs.getDate("d").toLocalDate(), rs.getDouble("pnl")); },
+                java.sql.Timestamp.valueOf(since.atStartOfDay()));
+        jdbc.query("SELECT strategy_type, underlying FROM live_positions WHERE engine_trade_id IS NOT NULL AND entered_at >= ?",
+                rs -> { e.seedEntry(today, rs.getString("strategy_type"), rs.getString("underlying")); },
+                java.sql.Timestamp.valueOf(today.atStartOfDay()));
     }
 
     /** Old-retention cleanup for recorded quotes. */

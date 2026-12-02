@@ -33,8 +33,6 @@ import java.util.concurrent.Executors;
 public class BacktestService {
 
     public static final int MAX_RANGE_DAYS = 3 * 366;
-    /** Daily strategies replay one bar per day, so longer ranges stay cheap. */
-    public static final int MAX_RANGE_DAYS_DAILY = 6 * 366;
     private static final int MONTE_CARLO_RUNS = 2000;
 
     private final MarketDataStore store;
@@ -53,8 +51,7 @@ public class BacktestService {
     public record Request(String strategyId, LocalDate from, LocalDate to, Double capital, Map<String, Object> params,
                           Mode mode, Map<String, List<Object>> grid, Integer folds, Integer slippageTicks,
                           Boolean useRecordedQuotes, Double riskPerTradePct, Double maxDailyLossPct,
-                          Double maxWeeklyLossPct, Integer maxOpenPositions, Boolean correctedPricing,
-                          Double maxMonthlyLossPct) {}
+                          Double maxWeeklyLossPct, Double maxMonthlyLossPct, Boolean correctedPricing) {}
 
     /** Runs left RUNNING/QUEUED by a restart can never finish; mark them so the UI does not wait forever. */
     @PostConstruct
@@ -88,11 +85,7 @@ public class BacktestService {
     void validate(Request r) {
         if (r.strategyId() == null || !StrategyRegistry.exists(r.strategyId())) throw new IllegalArgumentException("Unknown strategy");
         if (r.from() == null || r.to() == null || r.to().isBefore(r.from())) throw new IllegalArgumentException("Invalid date range");
-        boolean daily = StrategyRegistry.create(r.strategyId(), r.params()).frequency() == com.stokr.core.strategy.Strategy.Frequency.DAILY;
-        long span = r.to().toEpochDay() - r.from().toEpochDay();
-        if (span > (daily ? MAX_RANGE_DAYS_DAILY : MAX_RANGE_DAYS)) {
-            throw new IllegalArgumentException("Range is limited to " + (daily ? 6 : 3) + " years");
-        }
+        if (r.to().toEpochDay() - r.from().toEpochDay() > MAX_RANGE_DAYS) throw new IllegalArgumentException("Range is limited to 3 years");
         if (r.capital() != null && r.capital() <= 0) throw new IllegalArgumentException("Capital must be positive");
         if (mode(r) == Mode.WALK_FORWARD && (r.folds() == null || r.folds() < 1 || r.folds() > 6)) {
             throw new IllegalArgumentException("Walk-forward needs 1 to 6 folds");
@@ -111,11 +104,8 @@ public class BacktestService {
                 r.riskPerTradePct() != null ? r.riskPerTradePct() / 100 : d.riskPerTradePct(),
                 r.maxDailyLossPct() != null ? r.maxDailyLossPct() / 100 : d.maxDailyLossPct(),
                 r.maxWeeklyLossPct() != null ? r.maxWeeklyLossPct() / 100 : d.maxWeeklyLossPct(),
-                r.maxOpenPositions() != null ? r.maxOpenPositions() : d.maxOpenOptions(),
-                r.maxOpenPositions() != null ? r.maxOpenPositions() : d.maxOpenEquity(),
-                r.maxOpenPositions() != null ? Math.max(d.maxEntriesPerDay(), r.maxOpenPositions()) : d.maxEntriesPerDay(),
-                d.maxLotsPerTrade(), d.flattenOnDailyStop(),
-                r.maxMonthlyLossPct() != null ? r.maxMonthlyLossPct() / 100 : d.maxMonthlyLossPct(), d.collateralYieldPct());
+                r.maxMonthlyLossPct() != null ? r.maxMonthlyLossPct() / 100 : d.maxMonthlyLossPct(),
+                d.maxOpenTrades(), d.maxEntriesPerDay(), d.flattenOnDailyStop(), d.collateralYieldPct());
         return new BacktestConfig(r.strategyId(), r.params() == null ? Map.of() : r.params(), r.from(), r.to(), risk,
                 r.slippageTicks() != null ? r.slippageTicks() : 1, r.useRecordedQuotes() == null || r.useRecordedQuotes());
     }
@@ -132,10 +122,6 @@ public class BacktestService {
                 if (index != null) {
                     // Model prices scaled to match NSE closes (measured over the year before and the test range).
                     correction = calibration.corrections(index, cfg.from().minusDays(365), cfg.to());
-                    // No stored bhavcopy for this index (e.g. SENSEX on BSE): NIFTY's measured corrections stand in.
-                    if (correction.isEmpty() && !"NIFTY".equals(index)) {
-                        correction = calibration.corrections("NIFTY", cfg.from().minusDays(365), cfg.to());
-                    }
                     if (!correction.isEmpty()) model = model.withCorrection(correction);
                 }
             }

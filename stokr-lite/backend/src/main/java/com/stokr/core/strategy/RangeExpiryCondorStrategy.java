@@ -1,6 +1,5 @@
 package com.stokr.core.strategy;
 
-import com.stokr.core.cost.CostModel;
 import com.stokr.core.engine.ExitRules;
 import com.stokr.core.engine.TradePlan;
 import com.stokr.core.market.Instruments;
@@ -58,8 +57,8 @@ public final class RangeExpiryCondorStrategy implements Strategy {
         this.minBufferPct = r.num("minBufferPct", 0.25);
         this.wingSteps = r.integer("wingSteps", 3);
         this.minCreditToWidth = r.num("minCreditToWidth", 0.12);
-        this.stopCreditMultiple = r.num("stopCreditMultiple", 1.5);
-        this.targetCreditFraction = r.num("targetCreditFraction", 0.55);
+        this.stopCreditMultiple = r.num("stopCreditMultiple", 1.0);
+        this.targetCreditFraction = r.num("targetCreditFraction", 0.7);
         this.strikeStopTolerancePct = r.num("strikeStopTolerancePct", 0.05);
         this.maxLots = r.integer("maxLots", 4);
         DayTypeClassifier.Params d = DayTypeClassifier.Params.defaults();
@@ -94,7 +93,6 @@ public final class RangeExpiryCondorStrategy implements Strategy {
 
     @Override public String id() { return ID; }
 
-    @Override public Frequency frequency() { return Frequency.MINUTE; }
 
     @Override public List<String> instruments() { return underlyings; }
 
@@ -173,7 +171,7 @@ public final class RangeExpiryCondorStrategy implements Strategy {
         meta.put("daysToExpiry", dte);
         meta.put("lots", lots);
         meta.put("expiry", expiry.toString());
-        TradePlan plan = new TradePlan(ID, u, CostModel.Product.OPTIONS, List.of(
+        TradePlan plan = new TradePlan(ID, u, List.of(
                 Leg.option(sc, Side.SELL, qty), Leg.option(lc, Side.BUY, qty),
                 Leg.option(sp, Side.SELL, qty), Leg.option(lp, Side.BUY, qty)),
                 rules, rules.maxLoss, "Iron condor " + shortPut + "/" + shortCall + " on a RANGE day, " + dte + " DTE", meta);

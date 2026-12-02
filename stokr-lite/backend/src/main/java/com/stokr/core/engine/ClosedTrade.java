@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 /** A finished trade, with every rupee of charges already deducted from {@code netPnl}. */
-public record ClosedTrade(String id, String strategyId, String reference, String product, List<String> legs,
+public record ClosedTrade(String id, String strategyId, String reference, List<String> legs,
                           double[] entryPrices, double[] exitPrices, LocalDateTime entryTime, LocalDateTime exitTime,
                           double grossPnl, double charges, double netPnl, double riskRupees, String entryReason,
                           String exitReason, boolean estimated, Map<String, Object> meta) {

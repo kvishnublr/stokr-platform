@@ -62,7 +62,7 @@ export default function History() {
               <thead><tr><th>Exit</th><th>Entry</th><th>Strategy</th><th>Instrument</th><th>Broker</th><th>Exit reason</th><th className="text-right">Net P&amp;L</th></tr></thead>
               <tbody>
                 {data.map((r) => (
-                  <tr key={`${r.product}-${r.id}`}>
+                  <tr key={r.id}>
                     <td className="whitespace-nowrap">{when(r.exited_at)}</td>
                     <td className="whitespace-nowrap">{when(r.entered_at)}</td>
                     <td className="font-semibold">{r.strategy}{!r.engine && <span className="ml-1 text-slate-400">(old)</span>}</td>

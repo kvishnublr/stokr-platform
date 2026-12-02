@@ -77,48 +77,6 @@ public final class FakeMarket implements BarSource {
         return this;
     }
 
-    /** A stock that drifts sideways in a tight base, then breaks out on volume on {@code breakout}. */
-    public FakeMarket stock(String symbol, double start, List<LocalDate> days, LocalDate breakout, double afterDrift, long seed) {
-        Random rnd = new Random(seed);
-        List<Bar> ds = daily.computeIfAbsent(symbol, k -> new ArrayList<>());
-        double p = start;
-        for (LocalDate d : days) {
-            double o = p, c;
-            long vol = 100_000 + rnd.nextInt(20_000);
-            if (d.isBefore(breakout)) {
-                c = start * (1 + 0.03 * Math.sin(ds.size() / 4.0));
-            } else if (d.equals(breakout)) {
-                c = start * 1.06;
-                vol = 400_000;
-            } else {
-                c = p * (1 + afterDrift);
-            }
-            double h = Math.max(o, c) * 1.004, l = Math.min(o, c) * 0.996;
-            ds.add(new Bar(d.atStartOfDay(), o, h, l, c, vol));
-            p = c;
-        }
-        return this;
-    }
-
-    /** Adds daily bars as given. */
-    public FakeMarket bars(String symbol, List<Bar> bars) {
-        daily.computeIfAbsent(symbol, k -> new ArrayList<>()).addAll(bars);
-        return this;
-    }
-
-    /** Daily bars whose close is {@code close(i)} for the i-th day; open = previous close, range ±0.5%. */
-    public FakeMarket dailyPath(String symbol, List<LocalDate> days, java.util.function.IntToDoubleFunction close) {
-        List<Bar> ds = daily.computeIfAbsent(symbol, k -> new ArrayList<>());
-        double prev = close.applyAsDouble(0);
-        for (int i = 0; i < days.size(); i++) {
-            double c = close.applyAsDouble(i);
-            double h = Math.max(prev, c) * 1.005, l = Math.min(prev, c) * 0.995;
-            ds.add(new Bar(days.get(i).atStartOfDay(), prev, h, l, c, 100_000));
-            prev = c;
-        }
-        return this;
-    }
-
     @Override
     public List<Bar> minuteBars(String symbol, LocalDateTime from, LocalDateTime to) {
         List<Bar> out = new ArrayList<>();

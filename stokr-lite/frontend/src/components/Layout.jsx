@@ -1,6 +1,6 @@
 import ErrorBoundary from './ErrorBoundary';
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import client from '../api/client';
 import { ToastContainer } from 'react-toastify';
 import 'react-toastify/dist/ReactToastify.css';
@@ -11,136 +11,38 @@ const traderLinks = [
   { to: '/history', label: 'Trade History', icon: '📒' },
   { to: '/strategies', label: 'Strategies & Risk', icon: '🎯' },
   { to: '/data', label: 'Market Data', icon: '🗄️' },
-  { to: '/brokers', label: 'Brokers', icon: '🏦' },
+  { to: '/brokers', label: 'Zerodha', icon: '🔌' },
 ];
 
 const adminLinks = [
   { to: '/admin/users', label: 'Users', icon: '👥' },
   { to: '/admin/kill-switch', label: 'Kill Switch', icon: '🛑' },
-  { to: '/admin/brokers', label: 'Broker Health', icon: '💓' },
-  { to: '/admin/errors', label: 'Error Logs', icon: '🐛' },
-  { to: '/admin/orders', label: 'Orders', icon: '📋' },
-  { to: '/admin/audit-log', label: 'Audit Log', icon: '📋' },
 ];
 
-const POLL_INTERVAL_MS  = 2 * 60 * 1000;  // check every 2 min
-const SNOOZE_MS         = 10 * 60 * 1000; // hide popup for 10 min after dismiss
+const POLL_INTERVAL_MS = 2 * 60 * 1000;
 
-function isMarketHours() {
-  const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-  const h = now.getHours(), m = now.getMinutes(), total = h * 60 + m;
-  return total >= 9 * 60 && total <= 15 * 60 + 30;
-}
-
-function BrokerAlert() {
-  const [health, setHealth]     = useState(null); // null = loading, {ok,status,message}
-  const [visible, setVisible]   = useState(false);
-  const snoozeUntil             = useRef(0);
-  const navigate                = useNavigate();
-
-  const check = async () => {
-    try {
-      const r = await client.get('/brokers/health');
-      const h = r.data;
-      setHealth(h);
-      if (!h.ok && Date.now() > snoozeUntil.current) {
-        setVisible(true);
-      } else if (h.ok) {
-        setVisible(false);
-      }
-    } catch {
-      // silently skip if unauthenticated
-    }
-  };
+/** Admins see a banner while Zerodha (the market data source) is not connected. */
+function ZerodhaAlert() {
+  const [connected, setConnected] = useState(true);
+  const [dismissed, setDismissed] = useState(false);
+  const navigate = useNavigate();
 
   useEffect(() => {
+    if (getUserRole() !== 'ADMIN') return undefined;
+    const check = () => client.get('/zerodha/status').then((r) => setConnected(!!r.data.connected)).catch(() => {});
     check();
     const t = setInterval(check, POLL_INTERVAL_MS);
     return () => clearInterval(t);
   }, []);
 
-  const dismiss = () => {
-    snoozeUntil.current = Date.now() + SNOOZE_MS;
-    setVisible(false);
-  };
-
-  if (!visible || !health || health.ok) return null;
-
-  const urgent    = isMarketHours();
-  const isExpired = health.status === 'TOKEN_EXPIRED';
-
+  if (connected || dismissed) return null;
   return (
-    <>
-      <style>{`
-        @keyframes slideDown { from { transform: translateY(-120%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
-        @keyframes pulse-border { 0%,100% { box-shadow: 0 0 0 0 rgba(239,68,68,0.5); } 50% { box-shadow: 0 0 0 8px rgba(239,68,68,0); } }
-        .broker-alert-bar { animation: slideDown .4s cubic-bezier(.175,.885,.32,1.275); }
-        ${urgent ? '.broker-alert-bar { animation: slideDown .4s cubic-bezier(.175,.885,.32,1.275), pulse-border 2s ease infinite; }' : ''}
-      `}</style>
-
-      {/* Full-width top banner */}
-      <div className="broker-alert-bar" style={{
-        position: 'fixed', top: 0, left: 0, right: 0, zIndex: 9999,
-        background: urgent
-          ? 'linear-gradient(135deg, #dc2626, #991b1b)'
-          : 'linear-gradient(135deg, #b45309, #92400e)',
-        color: 'white',
-        padding: '0 24px',
-        display: 'flex', alignItems: 'center', gap: '16px',
-        minHeight: '52px',
-        boxShadow: '0 4px 24px rgba(0,0,0,0.35)',
-      }}>
-        {/* Pulsing icon */}
-        <div style={{ fontSize: '22px', flexShrink: 0 }}>
-          {urgent ? '🚨' : '⚠️'}
-        </div>
-
-        {/* Text */}
-        <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <span style={{ fontWeight: 800, fontSize: '14px', letterSpacing: '0.02em' }}>
-            {isExpired ? 'ZERODHA SESSION EXPIRED' : 'ZERODHA NOT CONNECTED'}
-          </span>
-          <span style={{ fontSize: '13px', opacity: 0.85 }}>
-            {isExpired
-              ? '— Token expired. Live trading, SL/target monitoring and order placement are PAUSED.'
-              : '— No broker connected. Live trading, SL/target monitoring and order placement are PAUSED.'}
-          </span>
-          {urgent && (
-            <span style={{ background: 'rgba(255,255,255,0.2)', padding: '2px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: 700, letterSpacing: '0.05em' }}>
-              MARKET HOURS — ACTION NEEDED NOW
-            </span>
-          )}
-        </div>
-
-        {/* Connect button */}
-        <button
-          onClick={() => { navigate('/brokers'); dismiss(); }}
-          style={{
-            padding: '7px 20px', background: 'white', color: urgent ? '#dc2626' : '#92400e',
-            border: 'none', borderRadius: '8px', fontWeight: 800, fontSize: '13px',
-            cursor: 'pointer', flexShrink: 0, whiteSpace: 'nowrap',
-            boxShadow: '0 2px 8px rgba(0,0,0,0.2)',
-          }}
-        >
-          {isExpired ? 'Reconnect Now' : 'Connect Zerodha'}
-        </button>
-
-        {/* Dismiss */}
-        <button
-          onClick={dismiss}
-          title="Dismiss for 10 minutes"
-          style={{
-            background: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.3)',
-            color: 'white', borderRadius: '6px', padding: '4px 10px',
-            cursor: 'pointer', fontSize: '11.5px', fontWeight: 700, flexShrink: 0,
-          }}
-        >
-          ✕
-        </button>
-      </div>
-
-      {/* Spacer handled by grid children via paddingTop, not here */}
-    </>
+    <div className="flex items-center gap-3 px-4 py-2 text-sm text-white bg-rose-600">
+      <span className="font-bold">Zerodha not connected:</span>
+      <span className="flex-1">no market data, so paper trading and data loads are paused.</span>
+      <button onClick={() => navigate('/brokers')} className="px-3 py-1 rounded bg-white text-rose-700 font-bold">Connect</button>
+      <button onClick={() => setDismissed(true)} className="opacity-80">✕</button>
+    </div>
   );
 }
 
@@ -190,7 +92,7 @@ export default function Layout() {
   return (
     <>
       {/* Global broker health alert — outside grid so it doesn't shift columns */}
-      <BrokerAlert />
+      <ZerodhaAlert />
 
     
     {/* Hamburger menu for mobile */}

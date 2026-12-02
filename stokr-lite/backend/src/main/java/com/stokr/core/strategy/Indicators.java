@@ -40,47 +40,9 @@ public final class Indicators {
         return sum / period;
     }
 
-    public static double smaClose(List<Bar> bars, int period) {
-        if (bars.size() < period) return Double.NaN;
-        double s = 0;
-        for (int i = bars.size() - period; i < bars.size(); i++) s += bars.get(i).close();
-        return s / period;
-    }
 
-    /** Exponential moving average of closes over the whole list (seeded with the first close). */
-    public static double emaClose(List<Bar> bars, int period) {
-        if (bars.size() < period) return Double.NaN;
-        double k = 2.0 / (period + 1), ema = bars.get(0).close();
-        for (int i = 1; i < bars.size(); i++) ema = bars.get(i).close() * k + ema * (1 - k);
-        return ema;
-    }
 
-    /** Wilder RSI of closes over the last bars; NaN without enough history. */
-    public static double rsi(List<Bar> bars, int period) {
-        if (bars.size() < period + 1) return Double.NaN;
-        double gain = 0, loss = 0;
-        int start = Math.max(1, bars.size() - period * 5);
-        for (int i = start; i < bars.size(); i++) {
-            double ch = bars.get(i).close() - bars.get(i - 1).close();
-            double g = Math.max(0, ch), l = Math.max(0, -ch);
-            if (i < start + period) {
-                gain += g / period;
-                loss += l / period;
-            } else {
-                gain = (gain * (period - 1) + g) / period;
-                loss = (loss * (period - 1) + l) / period;
-            }
-        }
-        if (loss == 0) return 100;
-        return 100 - 100 / (1 + gain / loss);
-    }
 
-    public static double avgVolume(List<Bar> bars, int period) {
-        if (bars.size() < period) return Double.NaN;
-        double s = 0;
-        for (int i = bars.size() - period; i < bars.size(); i++) s += bars.get(i).volume();
-        return s / period;
-    }
 
     public static double highestHigh(List<Bar> bars, int from, int toExclusive) {
         double h = Double.NEGATIVE_INFINITY;

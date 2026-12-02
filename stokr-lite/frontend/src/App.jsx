@@ -7,20 +7,15 @@ import AdminRoute from './components/AdminRoute';
 // Eager load auth pages (small, needed immediately)
 import Login from './pages/Login';
 import Register from './pages/Register';
-import BrokerCallback from './pages/BrokerCallback';
 
 const Overview = lazy(() => import('./pages/core/Overview'));
 const Backtest = lazy(() => import('./pages/core/Backtest'));
 const History = lazy(() => import('./pages/core/History'));
 const StrategySettings = lazy(() => import('./pages/core/StrategySettings'));
 const DataPage = lazy(() => import('./pages/core/Data'));
-const Brokers = lazy(() => import('./pages/Brokers'));
+const Zerodha = lazy(() => import('./pages/Zerodha'));
 const AdminUsers = lazy(() => import('./pages/admin/AdminUsers'));
-const AdminBrokerHealth = lazy(() => import('./pages/admin/AdminBrokerHealth'));
 const AdminKillSwitch = lazy(() => import('./pages/admin/AdminKillSwitch'));
-const AdminErrorLogs = lazy(() => import('./pages/admin/AdminErrorLogs'));
-const AdminOrders = lazy(() => import('./pages/admin/AdminOrders'));
-const AdminAuditLog = lazy(() => import('./pages/admin/AdminAuditLog'));
 
 function PageLoader() {
   return (
@@ -37,7 +32,6 @@ export default function App() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/register" element={<Register />} />
-        <Route path="/brokers/callback" element={<BrokerCallback />} />
         <Route element={<ProtectedRoute />}>
           <Route element={<Layout />}>
             <Route path="/" element={<Overview />} />
@@ -45,14 +39,10 @@ export default function App() {
             <Route path="/history" element={<History />} />
             <Route path="/strategies" element={<StrategySettings />} />
             <Route path="/data" element={<DataPage />} />
-            <Route path="/brokers" element={<Brokers />} />
+            <Route path="/brokers" element={<Zerodha />} />
             <Route element={<AdminRoute />}>
               <Route path="/admin/users" element={<AdminUsers />} />
-              <Route path="/admin/brokers" element={<AdminBrokerHealth />} />
               <Route path="/admin/kill-switch" element={<AdminKillSwitch />} />
-              <Route path="/admin/errors" element={<AdminErrorLogs />} />
-              <Route path="/admin/orders" element={<AdminOrders />} />
-              <Route path="/admin/audit-log" element={<AdminAuditLog />} />
             </Route>
           </Route>
         </Route>

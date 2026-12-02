@@ -1,7 +1,6 @@
 package com.stokr.core.data;
 
 import com.stokr.core.model.Bar;
-import com.stokr.core.market.Universe;
 import com.stokr.marketdata.MarketCalendar;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
@@ -9,6 +8,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -19,16 +20,19 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Loads history from Zerodha into market_bars: index and India VIX minute + daily bars for the
- * option strategies, daily bars for the cash universe. One job at a time; a small top-up runs
- * automatically after every close so backtests and the live cash strategy stay current.
+ * Loads NIFTY 50 and India VIX minute + daily bars from Zerodha into market_bars. One load at a
+ * time; a year is back-filled automatically once Zerodha is connected, and the last week is topped
+ * up after every close.
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class HistoryLoader {
 
-    public static final List<String> INDEX_SYMBOLS = List.of("NIFTY_50", "NIFTY_BANK", "INDIA_VIX", "SENSEX");
+    public static final List<String> SYMBOLS = List.of("NIFTY_50", "INDIA_VIX");
+    /** How much history backtests need; the auto-backfill fills up to this. */
+    public static final int TARGET_DAYS = 365;
+    private static final Duration RETRY_AFTER = Duration.ofHours(6);
 
     private final KiteHistoricalClient kite;
     private final MarketDataStore store;
@@ -39,6 +43,7 @@ public class HistoryLoader {
     });
 
     private volatile Map<String, Object> status = Map.of("state", "IDLE");
+    private volatile Instant lastAutoAttempt = Instant.EPOCH;
 
     public Map<String, Object> status() {
         return status;
@@ -53,16 +58,14 @@ public class HistoryLoader {
         }
     }
 
-    /** Starts a load; false when one is already running. */
-    public synchronized boolean start(LocalDate from, LocalDate to, boolean indicesMinute, boolean indicesDaily,
-                                      List<String> stocksDaily) {
+    /** Starts a load of minute and daily bars for [from, to]; false when one is already running. */
+    public synchronized boolean start(LocalDate from, LocalDate to) {
         if ("RUNNING".equals(status.get("state"))) return false;
         List<String[]> jobs = new ArrayList<>();
-        for (String s : INDEX_SYMBOLS) {
-            if (indicesDaily) jobs.add(new String[]{s, MarketDataStore.DAY});
-            if (indicesMinute) jobs.add(new String[]{s, MarketDataStore.MINUTE});
+        for (String s : SYMBOLS) {
+            jobs.add(new String[]{s, MarketDataStore.DAY});
+            jobs.add(new String[]{s, MarketDataStore.MINUTE});
         }
-        for (String s : stocksDaily) jobs.add(new String[]{s, MarketDataStore.DAY});
         setStatus("RUNNING", jobs.size(), 0, 0, null, from, to);
         worker.submit(() -> run(jobs, from, to));
         return true;
@@ -104,35 +107,17 @@ public class HistoryLoader {
         status = m;
     }
 
-    /** How much history backtests need; the auto-backfill fills up to this. */
-    public static final int TARGET_DAYS = 365;
-    /** Daily bars (indices, VIX, NIFTY 50 stocks) are cheap; keep ~5 years so positional strategies can be validated. */
-    public static final int DAILY_TARGET_DAYS = 5 * 365 + 30;
-    private static final java.time.Duration RETRY_AFTER = java.time.Duration.ofHours(6);
-    private volatile java.time.Instant lastAutoAttempt = java.time.Instant.EPOCH;
-
-    /**
-     * Every 10 minutes: if Zerodha is connected and less than a year of NIFTY minute history is
-     * stored, load the missing year in the background (no button needed). Retries at most every 6 hours.
-     */
+    /** Every 10 minutes: once Zerodha is connected, fill a year of history if it is missing (retry every 6 hours). */
     @Scheduled(fixedDelay = 600_000, initialDelay = 120_000)
     public void autoBackfill() {
         if ("RUNNING".equals(status.get("state")) || !kite.ready()) return;
-        if (java.time.Instant.now().isBefore(lastAutoAttempt.plus(RETRY_AFTER))) return;
+        if (Instant.now().isBefore(lastAutoAttempt.plus(RETRY_AFTER))) return;
         LocalDate today = LocalDate.now(MarketCalendar.IST);
         LocalDate earliest = store.earliestBar("NIFTY_50", MarketDataStore.MINUTE);
-        if (earliest != null && !earliest.isAfter(today.minusDays(TARGET_DAYS - 10))) {
-            // Minute history is complete; daily strategies need several years of daily bars to be judged.
-            LocalDate earliestDaily = store.earliestBar("NIFTY_50", MarketDataStore.DAY);
-            if (earliestDaily != null && !earliestDaily.isAfter(today.minusDays(DAILY_TARGET_DAYS - 10))) return;
-            lastAutoAttempt = java.time.Instant.now();
-            log.info("history auto-backfill: daily history starts {}, loading {} days of daily bars", earliestDaily, DAILY_TARGET_DAYS);
-            start(today.minusDays(DAILY_TARGET_DAYS), today, false, true, Universe.NIFTY_50);
-            return;
-        }
-        lastAutoAttempt = java.time.Instant.now();
-        log.info("history auto-backfill: stored minute history starts {}, loading the last {} days", earliest, TARGET_DAYS);
-        start(today.minusDays(TARGET_DAYS), today, true, true, Universe.NIFTY_50);
+        if (earliest != null && !earliest.isAfter(today.minusDays(TARGET_DAYS - 10))) return;
+        lastAutoAttempt = Instant.now();
+        log.info("history auto-backfill: minute history starts {}, loading the last {} days", earliest, TARGET_DAYS);
+        start(today.minusDays(TARGET_DAYS), today);
     }
 
     /** After each close: top up the last week so data never goes stale. */
@@ -144,7 +129,7 @@ public class HistoryLoader {
             log.warn("history top-up skipped: Zerodha not connected");
             return;
         }
-        start(today.minusDays(7), today, true, true, Universe.NIFTY_50);
+        start(today.minusDays(7), today);
     }
 
     @PreDestroy

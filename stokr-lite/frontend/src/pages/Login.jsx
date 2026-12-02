@@ -50,22 +50,8 @@ export default function Login() {
             Algorithmic Trading<br />Made Simple
           </h2>
           <p style={{ fontSize: '16px', color: '#64748b', maxWidth: '420px', lineHeight: 1.6 }}>
-            Deploy strategies, connect brokers, and automate your trading with institutional-grade execution.
+            NIFTY range-day condor, paper traded on live prices, with backtests on real history.
           </p>
-          <div style={{ marginTop: '48px', display: 'flex', gap: '40px' }}>
-            <div>
-              <div style={{ fontSize: '28px', fontWeight: 900, color: '#4f46e5' }}>3+</div>
-              <div style={{ fontSize: '11px', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '1px', marginTop: '4px' }}>Strategies</div>
-            </div>
-            <div>
-              <div style={{ fontSize: '28px', fontWeight: 900, color: '#4f46e5' }}>3</div>
-              <div style={{ fontSize: '11px', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '1px', marginTop: '4px' }}>Brokers</div>
-            </div>
-            <div>
-              <div style={{ fontSize: '28px', fontWeight: 900, color: '#4f46e5' }}>30+</div>
-              <div style={{ fontSize: '11px', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '1px', marginTop: '4px' }}>NSE Stocks</div>
-            </div>
-          </div>
         </div>
       </div>
 

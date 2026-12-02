@@ -29,8 +29,8 @@ import java.util.concurrent.Executors;
 import java.util.zip.ZipInputStream;
 
 /**
- * Downloads NSE's daily F&O bhavcopy and keeps the NIFTY / BANKNIFTY option rows that traded and
- * expire within {@link #MAX_EXPIRY_DAYS} days: real end-of-day option prices for daily backtests.
+ * Downloads NSE's daily F&O bhavcopy and keeps the NIFTY option rows that traded and
+ * expire within {@link #MAX_EXPIRY_DAYS} days: real closing prices used to correct the pricing model.
  * Both formats are read: UDiFF (since July 2024) and the older "fo...bhav.csv" archive. Days already
  * stored are skipped. NSE sometimes refuses automated downloads; failures are reported per day.
  */
@@ -42,7 +42,7 @@ public class BhavcopyLoader {
     static final String URL = "https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_%s_F_0000.csv.zip";
     static final String LEGACY_URL = "https://nsearchives.nseindia.com/content/historical/DERIVATIVES/%d/%s/fo%sbhav.csv.zip";
     static final LocalDate UDIFF_FROM = LocalDate.of(2024, 7, 8);
-    static final Set<String> SYMBOLS = Set.of("NIFTY", "BANKNIFTY");
+    static final Set<String> SYMBOLS = Set.of("NIFTY");
     static final int MAX_EXPIRY_DAYS = 60;
     private static final DateTimeFormatter LEGACY_DATE = new java.time.format.DateTimeFormatterBuilder()
             .parseCaseInsensitive().appendPattern("dd-MMM-yyyy").toFormatter(java.util.Locale.ENGLISH);

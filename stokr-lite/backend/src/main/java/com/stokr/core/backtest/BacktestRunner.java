@@ -20,7 +20,6 @@ import com.stokr.marketdata.MarketCalendar;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -32,14 +31,13 @@ import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Replays history through the same {@link TradingEngine} and strategy code used live.
- * Intraday strategies step once per 1-minute bar; daily strategies once per day near the close.
+ * Replays history through the same {@link TradingEngine} and strategy code used live, one step per
+ * 1-minute bar. Option prices come from recorded quotes where stored, otherwise the pricing model.
  */
 public final class BacktestRunner {
 
-    /** Daily history loaded before the test window so indicators (ATR, 50-day average) are warm. */
-    private static final int WARMUP_CALENDAR_DAYS = 330;
-    private static final LocalTime DAILY_DECISION = LocalTime.of(15, 25);
+    /** Daily history loaded before the test window so daily indicators (ATR) are warm. */
+    private static final int WARMUP_CALENDAR_DAYS = 120;
     private static final int MAX_NOTES = 300;
 
     private final BarSource data;
@@ -54,7 +52,6 @@ public final class BacktestRunner {
 
     public BacktestResult run(BacktestConfig cfg) {
         Strategy strategy = StrategyRegistry.create(cfg.strategyId(), cfg.params());
-        boolean minute = strategy.frequency() == Strategy.Frequency.MINUTE;
 
         Collector collector = new Collector();
         RiskManager risk = new RiskManager(cfg.risk());
@@ -63,13 +60,13 @@ public final class BacktestRunner {
                 new FillModel(cfg.slippageTicks(), 0.05, true), collector, () -> "BT-" + seq.incrementAndGet());
 
         Set<String> instruments = new LinkedHashSet<>(strategy.instruments());
-        instruments.add("NIFTY"); // regime / reference index
+        instruments.add("NIFTY"); // benchmark
         Map<String, List<Bar>> daily = new HashMap<>();
         LocalDate warmFrom = cfg.from().minusDays(WARMUP_CALENDAR_DAYS);
         for (String i : instruments) daily.put(i, data.dailyBars(Instruments.barSymbol(i), warmFrom, cfg.to()));
         List<Bar> vixDaily = data.dailyBars(Instruments.VIX, warmFrom, cfg.to());
 
-        String reference = minute ? strategy.instruments().get(0) : "NIFTY";
+        String reference = strategy.instruments().get(0);
         TreeSet<LocalDate> days = new TreeSet<>();
         for (Bar b : daily.get(reference)) {
             LocalDate d = b.time().toLocalDate();
@@ -92,49 +89,24 @@ public final class BacktestRunner {
         for (LocalDate day : days) {
             Map<String, List<Bar>> history = new HashMap<>();
             for (String i : instruments) history.put(i, before(daily.get(i), day));
-            history.put(Instruments.VIX, before(vixDaily, day)); // India VIX daily history for strategies
             double vixPrev = lastClose(before(vixDaily, day));
 
-            HistoricalMarketView view;
-            if (minute) {
-                Map<String, List<Bar>> today = new HashMap<>();
-                LocalDateTime open = day.atTime(9, 15), close = day.atTime(15, 30);
-                for (String u : strategy.instruments()) today.put(u, data.minuteBars(Instruments.barSymbol(u), open, close));
-                List<Bar> vixToday = data.minuteBars(Instruments.VIX, open, close);
-                Map<LocalDateTime, Map<String, Quote>> rec = new HashMap<>();
-                if (cfg.useRecordedQuotes()) {
-                    for (String u : strategy.instruments()) {
-                        data.recordedQuotes(u, day).forEach((t, q) -> rec.computeIfAbsent(t, k -> new HashMap<>()).putAll(q));
-                    }
+            Map<String, List<Bar>> today = new HashMap<>();
+            LocalDateTime open = day.atTime(9, 15), close = day.atTime(15, 30);
+            for (String u : strategy.instruments()) today.put(u, data.minuteBars(Instruments.barSymbol(u), open, close));
+            List<Bar> vixToday = data.minuteBars(Instruments.VIX, open, close);
+            Map<LocalDateTime, Map<String, Quote>> rec = new HashMap<>();
+            if (cfg.useRecordedQuotes()) {
+                for (String u : strategy.instruments()) {
+                    data.recordedQuotes(u, day).forEach((t, q) -> rec.computeIfAbsent(t, k -> new HashMap<>()).putAll(q));
                 }
-                List<Bar> timeline = today.getOrDefault(reference, List.of());
-                if (timeline.isEmpty()) continue;
-                view = new HistoricalMarketView(day, today, history, vixToday, vixPrev, rec, cal, model, Map.of(),
-                        false, 0.0005);
-                for (Bar b : timeline) {
-                    view.advanceTo(b.time().plusMinutes(1));
-                    engine.step(view, Strategy.Frequency.MINUTE);
-                }
-            } else {
-                Map<String, List<Bar>> today = new HashMap<>();
-                for (String i : instruments) {
-                    Bar b = on(daily.get(i), day);
-                    today.put(i, b == null ? List.of() : List.of(b));
-                }
-                Bar vixBar = on(vixDaily, day);
-                // Real end-of-day option prices (bhavcopy) when stored; the model fills any gaps.
-                Map<LocalDateTime, Map<String, Quote>> eod = new HashMap<>();
-                if (cfg.useRecordedQuotes()) {
-                    Map<String, Quote> q = new HashMap<>();
-                    for (String u : strategy.instruments()) {
-                        if (Instruments.isIndex(u)) q.putAll(data.eodOptionQuotes(u, day));
-                    }
-                    if (!q.isEmpty()) eod.put(day.atTime(DAILY_DECISION), q);
-                }
-                view = new HistoricalMarketView(day, today, history, vixBar == null ? List.of() : List.of(vixBar),
-                        vixPrev, eod, cal, model, Map.of(), true, 0.0005);
-                view.advanceTo(day.atTime(DAILY_DECISION));
-                engine.step(view, Strategy.Frequency.DAILY);
+            }
+            List<Bar> timeline = today.getOrDefault(reference, List.of());
+            if (timeline.isEmpty()) continue;
+            HistoricalMarketView view = new HistoricalMarketView(day, today, history, vixToday, vixPrev, rec, cal, model);
+            for (Bar b : timeline) {
+                view.advanceTo(b.time().plusMinutes(1));
+                engine.step(view);
             }
             daysRun++;
             synthetic += view.syntheticQuotes;
@@ -158,9 +130,6 @@ public final class BacktestRunner {
 
         String quality;
         if (daysRun == 0) quality = "NO_DATA";
-        else if (!minute && synthetic == 0 && recorded == 0) quality = "DAILY_BARS";
-        else if (!minute && recorded > 0 && synthetic <= 0.05 * (synthetic + recorded)) quality = "EXACT_EOD";
-        else if (!minute && recorded == 0) quality = "ESTIMATED";
         else if (synthetic == 0 && recorded > 0) quality = "EXACT";
         else if (recorded > 0) quality = "MIXED";
         else quality = "ESTIMATED";
@@ -175,7 +144,7 @@ public final class BacktestRunner {
         String bench = benchmark(daily.get("NIFTY"), cfg.from(), cfg.to());
         if (bench != null) notes.add(0, bench);
         if (recorded + synthetic > 0) {
-            notes.add(0, "Option prices: " + recorded + " real (recorded/bhavcopy), " + synthetic + " model-estimated");
+            notes.add(0, "Option prices: " + recorded + " recorded, " + synthetic + " model-estimated");
         }
         if (daysRun == 0) notes.add(0, "No market data in this range for " + reference
                 + ". Load history first (Data tab).");
@@ -191,14 +160,6 @@ public final class BacktestRunner {
             if (bars.get(mid).time().toLocalDate().isBefore(day)) lo = mid + 1; else hi = mid;
         }
         return bars.subList(0, lo);
-    }
-
-    private static Bar on(List<Bar> bars, LocalDate day) {
-        if (bars == null) return null;
-        List<Bar> b = before(bars, day.plusDays(1));
-        if (b.isEmpty()) return null;
-        Bar last = b.get(b.size() - 1);
-        return last.time().toLocalDate().equals(day) ? last : null;
     }
 
     private static double lastClose(List<Bar> bars) {

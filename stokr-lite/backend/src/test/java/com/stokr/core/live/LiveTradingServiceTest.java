@@ -64,7 +64,7 @@ class LiveTradingServiceTest {
         });
         live.step(now);
         assertEquals("RUNNING", live.status().get("state"));
-        verify(store).saveSnapshots(argThat(rows -> rows.size() > 100 && rows.stream().allMatch(r -> r.ts().equals(now))));
+        verify(store).saveSnapshots(argThat(rows -> rows.size() == 100 && rows.stream().allMatch(r -> r.ts().equals(now))));
     }
 
     @Test

@@ -23,14 +23,6 @@ public interface BarSource {
         return Map.of();
     }
 
-    /**
-     * End-of-day option prices (NSE bhavcopy) for one underlying on one day, keyed by contract key.
-     * Used by daily backtests in place of model prices. Empty if none.
-     */
-    default Map<String, Quote> eodOptionQuotes(String underlying, LocalDate day) {
-        return Map.of();
-    }
-
     /** Contract key helper for {@link #recordedQuotes}. */
     static String key(Contract c) {
         return c.key();

@@ -48,53 +48,19 @@ jwt:
   expiration: 86400000        # 24 hours in ms
   refresh-expiration: 604800000  # 7 days in ms
 
-# Broker Configuration
+# Zerodha (Kite Connect) for market data
 broker:
   zerodha:
     api-key: ${ZERODHA_API_KEY:}
     api-secret: ${ZERODHA_API_SECRET:}
-    redirect-uri: ${ZERODHA_REDIRECT_URI:http://localhost:8080/api/brokers/zerodha/callback}
-  dhan:
-    api-key: ${DHAN_API_KEY:}
-    redirect-uri: ${DHAN_REDIRECT_URI:http://localhost:8080/api/brokers/dhan/callback}
-  fyers:
-    api-key: ${FYERS_API_KEY:}
-    redirect-uri: ${FYERS_REDIRECT_URI:http://localhost:8080/api/brokers/fyers/callback}
-  navia:
-    api-key: ${NAVIA_API_KEY:}
-    api-secret: ${NAVIA_API_SECRET:}
-    redirect-uri: ${NAVIA_REDIRECT_URI:http://localhost:8080/api/brokers/navia/callback}
 
-# Stokr UI base URL (used for OAuth callback redirects)
 stokr:
-  ui:
-    base-url: ${STOKR_UI_BASE_URL:http://localhost:5173}
   auth:
     # Self-service sign-up. Off by default; the first account on an empty database can always register.
     registration-enabled: ${STOKR_REGISTRATION_ENABLED:false}
   market:
-    # NSE trading holidays (yyyy-MM-dd, comma-separated). Weekends are always closed.
-    # Scanners show LTP-based previews and auto-entry/execution stay off on these days.
+    # Extra NSE trading holidays (yyyy-MM-dd, comma-separated). Weekends are always closed.
     holidays: ${STOKR_MARKET_HOLIDAYS:}
-
-# Trading Configuration
-trading:
-  market-open-time: "09:15"
-  market-close-time: "15:30"
-  eod-squareoff-time: "15:15"
-  scan-interval-seconds: 60
-  default-cooldown-minutes: 5
-  min-trade-gap-minutes: 2
-  max-consecutive-losses: 3
-
-# Chartink Execution Configuration
-chartink:
-  execution:
-    enabled: true
-    max-positions: 3
-    capital: 15000
-    default-user-id: 1
-    mode: PAPER
 
 # Server
 server:

@@ -1,7 +1,5 @@
 package com.stokr.auth;
 
-import com.stokr.user.UserProfile;
-import com.stokr.user.UserProfileRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -13,7 +11,6 @@ import org.springframework.transaction.annotation.Transactional;
 public class AuthService {
 
     private final AuthRepository authRepository;
-    private final UserProfileRepository userProfileRepository;
     private final JwtService jwtService;
     private final PasswordEncoder passwordEncoder;
 
@@ -38,13 +35,6 @@ public class AuthService {
                 .enabled(true)
                 .build();
         authRepository.save(user);
-
-        // Create default profile
-        UserProfile profile = UserProfile.builder()
-                .userId(user.getId())
-                .name(request.name())
-                .build();
-        userProfileRepository.save(profile);
 
         return buildAuthResponse(user);
     }

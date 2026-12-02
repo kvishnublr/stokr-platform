@@ -78,7 +78,7 @@ public final class SyntheticOptionModel {
     }
 
     public double vol(Contract c, double spot, double vixLevel, double years) {
-        double base = Math.max(0.05, vixLevel / 100.0 * Instruments.ivMultiplier(c.underlying()));
+        double base = Math.max(0.05, vixLevel / 100.0);
         double sd = base * Math.sqrt(Math.max(years, 1e-6));
         double moneynessSd = Math.log(c.strike() / spot) / sd;
         double skew = moneynessSd < 0

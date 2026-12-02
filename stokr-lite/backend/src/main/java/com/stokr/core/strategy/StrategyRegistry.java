@@ -8,16 +8,17 @@ import java.util.function.Function;
 /** The strategies the core can run, by id. */
 public final class StrategyRegistry {
 
-    public record Info(String id, String name, String description, Strategy.Frequency frequency) {}
+    public record Info(String id, String name, String description) {}
 
     private static final Map<String, Function<Map<String, Object>, Strategy>> FACTORIES = new LinkedHashMap<>();
     private static final Map<String, Info> INFO = new LinkedHashMap<>();
 
     static {
         register(new Info(RangeExpiryCondorStrategy.ID, "Range-day expiry iron condor",
-                "On expiry day (or the day before), only on a RANGE day: sells strikes outside the opening "
-                        + "range plus a straddle-based buffer, with wings. Stop: index crosses a short strike.",
-                Strategy.Frequency.MINUTE), RangeExpiryCondorStrategy::new);
+                "NIFTY, on expiry day or the day before, only on a quiet RANGE day: sells strikes outside the "
+                        + "opening range plus a straddle-based buffer, with wings. Takes profit at 70% of the credit; "
+                        + "stops when the credit is lost or the index reaches a short strike; out the same day."),
+                RangeExpiryCondorStrategy::new);
     }
 
     private StrategyRegistry() {}

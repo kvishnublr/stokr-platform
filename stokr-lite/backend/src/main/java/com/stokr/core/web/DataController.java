@@ -4,7 +4,6 @@ import com.stokr.core.data.BhavcopyLoader;
 import com.stokr.core.data.HistoryLoader;
 import com.stokr.core.data.MarketDataStore;
 import com.stokr.core.data.ModelCalibration;
-import com.stokr.core.market.Universe;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -39,28 +38,19 @@ public class DataController {
         return calibration.report(underlying, from, to);
     }
 
-    public record LoadRequest(LocalDate from, LocalDate to, Boolean indicesMinute, Boolean indicesDaily, Boolean stocksDaily) {}
-
-    @PostMapping("/api/admin/core/data/load")
-    public Map<String, Object> load(@RequestBody LoadRequest r) {
-        // Minute bars are heavy (one request per 60 days); daily-only loads may go back further.
-        validate(r.from(), r.to(), Boolean.FALSE.equals(r.indicesMinute()) ? 6 : 3);
-        boolean started = history.start(r.from(), r.to(), !Boolean.FALSE.equals(r.indicesMinute()),
-                !Boolean.FALSE.equals(r.indicesDaily()),
-                Boolean.FALSE.equals(r.stocksDaily()) ? List.of() : Universe.NIFTY_50);
-        return Map.of("started", started, "status", history.status());
-    }
-
     public record RangeRequest(LocalDate from, LocalDate to) {}
+
+    /** NIFTY 50 and India VIX minute + daily bars for the range. */
+    @PostMapping("/api/admin/core/data/load")
+    public Map<String, Object> load(@RequestBody RangeRequest r) {
+        validate(r.from(), r.to(), 3);
+        return Map.of("started", history.start(r.from(), r.to()), "status", history.status());
+    }
 
     @PostMapping("/api/admin/core/data/bhavcopy")
     public Map<String, Object> loadBhavcopy(@RequestBody RangeRequest r) {
         validate(r.from(), r.to(), 6); // one file per day; days already stored are skipped
         return Map.of("started", bhavcopy.start(r.from(), r.to()), "status", bhavcopy.status());
-    }
-
-    private static void validate(LocalDate from, LocalDate to) {
-        validate(from, to, 3);
     }
 
     private static void validate(LocalDate from, LocalDate to, int maxYears) {

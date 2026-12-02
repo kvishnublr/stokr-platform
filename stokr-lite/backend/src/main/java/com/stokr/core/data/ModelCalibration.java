@@ -109,7 +109,7 @@ public class ModelCalibration {
                 LocalDateTime at = d.atTime(15, 29);
                 String key = SyntheticOptionModel.bucket(c, s, cal.tradingDaysTo(d, c.expiry()));
                 if (key == null) continue;
-                double fair = model.fair(c, s, v * Instruments.ivMultiplier(underlying), SyntheticOptionModel.yearsToExpiry(at, c, cal));
+                double fair = model.fair(c, s, v, SyntheticOptionModel.yearsToExpiry(at, c, cal));
                 if (fair <= 0) continue;
                 double[] a = sums.computeIfAbsent(key, k -> new double[3]);
                 a[0]++;
@@ -147,7 +147,7 @@ public class ModelCalibration {
         void add(Contract c, LocalDateTime at, double spot, double vix, double market, SyntheticOptionModel model, ExpiryCalendar cal) {
             String key = SyntheticOptionModel.bucket(c, spot, cal.tradingDaysTo(at.toLocalDate(), c.expiry()));
             if (key == null) return;
-            double fair = model.fair(c, spot, vix * Instruments.ivMultiplier(c.underlying()),
+            double fair = model.fair(c, spot, vix,
                     SyntheticOptionModel.yearsToExpiry(at, c, cal));
             double err = (fair - market) / market * 100;
             double[] a = cells.computeIfAbsent(key, k -> new double[3]);

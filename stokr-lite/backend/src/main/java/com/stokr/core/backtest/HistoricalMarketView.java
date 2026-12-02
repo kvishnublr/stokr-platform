@@ -22,16 +22,13 @@ import java.util.Map;
 final class HistoricalMarketView implements MarketView {
 
     private final LocalDate day;
-    private final Map<String, List<Bar>> todayBars;      // instrument -> today's bars (minute or one daily bar)
+    private final Map<String, List<Bar>> todayBars;      // instrument -> today's 1-minute bars
     private final Map<String, List<Bar>> dailyHistory;   // instrument -> completed daily bars before today
     private final List<Bar> vixToday;
     private final double vixPrevClose;
     private final Map<LocalDateTime, Map<String, Quote>> recorded;
     private final ExpiryCalendar expiries;
     private final SyntheticOptionModel model;
-    private final Map<String, Integer> lotSizes;
-    private final boolean dailyMode;
-    private final double equityHalfSpreadPct;
 
     private LocalDateTime now;
     int syntheticQuotes;
@@ -39,8 +36,7 @@ final class HistoricalMarketView implements MarketView {
 
     HistoricalMarketView(LocalDate day, Map<String, List<Bar>> todayBars, Map<String, List<Bar>> dailyHistory,
                          List<Bar> vixToday, double vixPrevClose, Map<LocalDateTime, Map<String, Quote>> recorded,
-                         ExpiryCalendar expiries, SyntheticOptionModel model, Map<String, Integer> lotSizes,
-                         boolean dailyMode, double equityHalfSpreadPct) {
+                         ExpiryCalendar expiries, SyntheticOptionModel model) {
         this.day = day;
         this.todayBars = todayBars;
         this.dailyHistory = dailyHistory;
@@ -49,14 +45,11 @@ final class HistoricalMarketView implements MarketView {
         this.recorded = recorded == null ? Map.of() : recorded;
         this.expiries = expiries;
         this.model = model;
-        this.lotSizes = lotSizes;
-        this.dailyMode = dailyMode;
-        this.equityHalfSpreadPct = equityHalfSpreadPct;
     }
 
     /**
      * Moves the clock to {@code time}: the moment a bar has just closed (a 1-minute bar starting
-     * 09:15 is visible from 09:16). In daily mode this is the decision time near the close.
+     * 09:15 is visible from 09:16).
      */
     void advanceTo(LocalDateTime time) {
         this.now = time;
@@ -69,7 +62,6 @@ final class HistoricalMarketView implements MarketView {
     @Override
     public List<Bar> intradayBars(String instrument) {
         List<Bar> bars = todayBars.getOrDefault(instrument, List.of());
-        if (dailyMode) return bars;
         int n = countUpTo(bars);
         return n == 0 ? List.of() : Collections.unmodifiableList(bars.subList(0, n));
     }
@@ -112,20 +104,11 @@ final class HistoricalMarketView implements MarketView {
         return model.quote(c, spot, v, now, expiries);
     }
 
-    @Override
-    public Quote equityQuote(String symbol) {
-        double p = price(symbol);
-        if (Double.isNaN(p)) return null;
-        // Index futures trade with a far tighter spread than single stocks (~1-3 points on NIFTY).
-        double half = Instruments.isIndex(symbol) ? p * 0.0001 : p * equityHalfSpreadPct;
-        return Quote.synthetic(p, half, now);
-    }
-
     @Override public ExpiryCalendar expiries() { return expiries; }
 
     @Override
     public int lotSize(String underlying) {
-        return lotSizes.getOrDefault(underlying, Instruments.defaultLotSize(underlying));
+        return Instruments.defaultLotSize(underlying);
     }
 
     /** Number of 1-minute bars that have closed by now (bar start strictly before now). */

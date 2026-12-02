@@ -56,9 +56,9 @@ function RiskCard({ risk, admin }) {
   const save = useMutation({
     mutationFn: () => client.put('/admin/core/risk', {
       ...r, capital: Number(r.capital), riskPerTradePct: Number(r.riskPerTradePct), maxDailyLossPct: Number(r.maxDailyLossPct),
-      maxWeeklyLossPct: Number(r.maxWeeklyLossPct), maxOpenOptions: Number(r.maxOpenOptions), maxOpenEquity: Number(r.maxOpenEquity),
-      maxEntriesPerDay: Number(r.maxEntriesPerDay), maxLotsPerTrade: Number(r.maxLotsPerTrade),
-      maxMonthlyLossPct: Number(r.maxMonthlyLossPct), collateralYieldPct: Number(r.collateralYieldPct),
+      maxWeeklyLossPct: Number(r.maxWeeklyLossPct), maxMonthlyLossPct: Number(r.maxMonthlyLossPct),
+      maxOpenTrades: Number(r.maxOpenTrades), maxEntriesPerDay: Number(r.maxEntriesPerDay),
+      collateralYieldPct: Number(r.collateralYieldPct),
     }),
     onSuccess: () => { setMsg('Saved.'); qc.invalidateQueries({ queryKey: ['core-settings'] }); },
     onError: (e) => setMsg(errorText(e)),
@@ -82,11 +82,9 @@ function RiskCard({ risk, admin }) {
         {field('riskPerTradePct', 'Risk per trade %', 0.05, true)}
         {field('maxDailyLossPct', 'Daily loss stop %', 0.1, true)}
         {field('maxWeeklyLossPct', 'Weekly loss stop %', 0.1, true)}
-        {field('maxOpenOptions', 'Max open option positions')}
-        {field('maxOpenEquity', 'Max open cash positions')}
-        {field('maxEntriesPerDay', 'Max entries per day')}
-        {field('maxLotsPerTrade', 'Max lots per trade')}
         {field('maxMonthlyLossPct', 'Monthly loss stop %', 0.1, true)}
+        {field('maxOpenTrades', 'Max open trades')}
+        {field('maxEntriesPerDay', 'Max entries per day')}
         {field('collateralYieldPct', 'Collateral yield %/yr', 0.1, true)}
       </div>
       {admin && (

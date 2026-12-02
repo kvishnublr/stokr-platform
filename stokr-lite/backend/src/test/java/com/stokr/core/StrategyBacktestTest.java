@@ -89,21 +89,6 @@ class StrategyBacktestTest {
     }
 
     @Test
-    void condorTradesSensexOnItsOwnExpiryDays() {
-        FakeMarket fm = new FakeMarket()
-                .index("SENSEX", 85000, DAYS, d -> d.getDayOfWeek().getValue() >= 3 && d.getDayOfWeek().getValue() <= 4
-                        ? FakeMarket.Shape.RANGE : (d.getDayOfMonth() % 2 == 0 ? FakeMarket.Shape.TREND_UP : FakeMarket.Shape.TREND_DOWN), 5)
-                .flatVix(DAYS, 13);
-        BacktestResult r = runner(fm).run(cfg(RangeExpiryCondorStrategy.ID, Map.of("underlyings", "SENSEX")));
-        assertTrue(r.metrics().trades() > 5, "trades: " + r.metrics().trades() + " notes " + r.notes());
-        for (ClosedTrade t : r.trades()) {
-            DayOfWeek dow = t.entryTime().getDayOfWeek();
-            assertTrue(dow == DayOfWeek.THURSDAY || dow == DayOfWeek.WEDNESDAY, "SENSEX expiry (Thursday) or the day before: " + dow);
-            assertTrue(t.legs().get(0).contains(" SENSEX "), t.legs().toString());
-        }
-    }
-
-    @Test
     void condorSkipsTrendDays() {
         FakeMarket fm = new FakeMarket()
                 .index("NIFTY_50", 25000, DAYS, d -> FakeMarket.Shape.TREND_DOWN, 5)

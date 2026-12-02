@@ -51,7 +51,6 @@ class TradingEngineTest {
         @Override public double vix() { return 14; }
         @Override public double vixPrevClose() { return 14; }
         @Override public Quote quote(Contract c) { return quotes.get(c.key()); }
-        @Override public Quote equityQuote(String s) { return quotes.get("EQ|" + s); }
         @Override public ExpiryCalendar expiries() { return new ExpiryCalendar(d -> true); }
         @Override public int lotSize(String u) { return 65; }
 
@@ -81,8 +80,8 @@ class TradingEngineTest {
 
     OpenTrade openLongCall(ExitRules rules) {
         m.price(CALL, 99.5, 100);
-        engine.step(m, Strategy.Frequency.MINUTE);
-        return engine.open(new TradePlan("TEST", "NIFTY", CostModel.Product.OPTIONS,
+        engine.step(m);
+        return engine.open(new TradePlan("TEST", "NIFTY",
                 List.of(Leg.option(CALL, Side.BUY, 65)), rules, 2000, "test", null)).orElseThrow();
     }
 
@@ -96,8 +95,8 @@ class TradingEngineTest {
     @Test
     void entryRefusedWithoutTradableQuote() {
         m.quotes.clear();
-        engine.step(m, Strategy.Frequency.MINUTE);
-        var r = engine.open(new TradePlan("TEST", "NIFTY", CostModel.Product.OPTIONS,
+        engine.step(m);
+        var r = engine.open(new TradePlan("TEST", "NIFTY",
                 List.of(Leg.option(CALL, Side.BUY, 65)), new ExitRules(), 3000, "test", null));
         assertTrue(r.isEmpty());
         assertTrue(rejected.get(0).startsWith("No tradable quote"));
@@ -110,7 +109,7 @@ class TradingEngineTest {
         openLongCall(r);
         m.quotes.clear(); // data outage
         m.now = DAY.atTime(14, 0);
-        engine.step(m, Strategy.Frequency.MINUTE);
+        engine.step(m);
         assertEquals(1, closed.size(), "the old system skipped exits without quotes; this one must not");
         assertEquals("TIME_EXIT", closed.get(0).exitReason());
         assertTrue(closed.get(0).estimated());
@@ -124,7 +123,7 @@ class TradingEngineTest {
         m.quotes.clear();
         m.now = m.now.plusMinutes(1);
         m.spot = 24940;
-        engine.step(m, Strategy.Frequency.MINUTE);
+        engine.step(m);
         assertEquals("STOP_PRICE", closed.get(0).exitReason());
     }
 
@@ -135,11 +134,11 @@ class TradingEngineTest {
         openLongCall(r);
         m.now = m.now.plusMinutes(1);
         m.price(CALL, 86, 86.5); // -14 x 65 = -910 gross, ~-970 after charges: not yet
-        engine.step(m, Strategy.Frequency.MINUTE);
+        engine.step(m);
         assertTrue(closed.isEmpty());
         m.now = m.now.plusMinutes(1);
         m.price(CALL, 85, 85.5);
-        engine.step(m, Strategy.Frequency.MINUTE);
+        engine.step(m);
         assertEquals("MAX_LOSS", closed.get(0).exitReason());
         assertTrue(closed.get(0).netPnl() <= -1000);
     }
@@ -152,11 +151,11 @@ class TradingEngineTest {
         openLongCall(r);
         m.now = m.now.plusMinutes(1);
         m.price(CALL, 140, 140.5); // ~ +2,550 net
-        engine.step(m, Strategy.Frequency.MINUTE);
+        engine.step(m);
         assertTrue(closed.isEmpty());
         m.now = m.now.plusMinutes(1);
         m.price(CALL, 118, 118.5); // ~ +1,120 < half of peak
-        engine.step(m, Strategy.Frequency.MINUTE);
+        engine.step(m);
         assertEquals("TRAIL_STOP", closed.get(0).exitReason());
         assertTrue(closed.get(0).netPnl() > 0);
     }
@@ -165,25 +164,25 @@ class TradingEngineTest {
     void optionsAreClosedBeforeExpirySettlement() {
         openLongCall(new ExitRules());
         m.now = LocalDate.of(2026, 11, 17).atTime(15, 15);
-        engine.step(m, Strategy.Frequency.MINUTE);
+        engine.step(m);
         assertEquals("EXPIRY_DAY_CLOSE", closed.get(0).exitReason());
     }
 
     @Test
     void oneTradePerInstrumentAndDailyLossLimitFlattens() {
-        RiskConfig cfg = new RiskConfig(500_000, 0.0075, 0.002, 0.03, 2, 2, 3, 4, true); // daily stop Rs 1,000
+        RiskConfig cfg = new RiskConfig(500_000, 0.0075, 0.002, 0.03, 0.05, 2, 3, true, 0.065); // daily stop Rs 1,000
         engine = engine(cfg);
         openLongCall(new ExitRules());
-        var second = engine.open(new TradePlan("TEST", "NIFTY", CostModel.Product.OPTIONS,
+        var second = engine.open(new TradePlan("TEST", "NIFTY",
                 List.of(Leg.option(CALL, Side.BUY, 65)), new ExitRules(), 3000, "again", null));
         assertTrue(second.isEmpty());
         assertTrue(rejected.get(0).startsWith("Already have a position"));
 
         m.now = m.now.plusMinutes(1);
         m.price(CALL, 80, 80.5); // ~ -1,350
-        engine.step(m, Strategy.Frequency.MINUTE);
+        engine.step(m);
         assertEquals("LOSS_LIMIT_STOP", closed.get(0).exitReason());
-        var after = engine.open(new TradePlan("TEST", "BANKNIFTY", CostModel.Product.OPTIONS,
+        var after = engine.open(new TradePlan("TEST", "NIFTY-2",
                 List.of(Leg.option(CALL, Side.BUY, 65)), new ExitRules(), 3000, "after stop", null));
         assertTrue(after.isEmpty(), "no new entries after the daily stop");
     }
@@ -191,8 +190,8 @@ class TradingEngineTest {
     @Test
     void riskBudgetRejectsOversizedTrades() {
         m.price(CALL, 99.5, 100);
-        engine.step(m, Strategy.Frequency.MINUTE);
-        var r = engine.open(new TradePlan("TEST", "NIFTY", CostModel.Product.OPTIONS,
+        engine.step(m);
+        var r = engine.open(new TradePlan("TEST", "NIFTY",
                 List.of(Leg.option(CALL, Side.BUY, 65)), new ExitRules(), 50_000, "huge", null));
         assertTrue(r.isEmpty());
         assertTrue(rejected.get(0).contains("exceeds per-trade budget"));
@@ -201,17 +200,17 @@ class TradingEngineTest {
     @Test
     void monthlyLossLimitBlocksEntriesForTheRestOfTheMonth() {
         // Daily/weekly stops wide; monthly stop Rs 2,500 (0.5% of 5 lakh).
-        RiskConfig cfg = new RiskConfig(500_000, 0.0075, 0.05, 0.05, 2, 2, 3, 4, true, 0.005, 0.065);
+        RiskConfig cfg = new RiskConfig(500_000, 0.0075, 0.05, 0.05, 0.005, 2, 3, true, 0.065);
         engine = engine(cfg);
         openLongCall(new ExitRules());
         m.now = m.now.plusMinutes(1);
         m.price(CALL, 55, 55.5); // ~ -2,950
-        engine.step(m, Strategy.Frequency.MINUTE);
+        engine.step(m);
         assertEquals("LOSS_LIMIT_STOP", closed.get(0).exitReason());
 
         m.now = m.now.plusDays(1);
-        engine.step(m, Strategy.Frequency.MINUTE);
-        var nextDay = engine.open(new TradePlan("TEST", "NIFTY", CostModel.Product.OPTIONS,
+        engine.step(m);
+        var nextDay = engine.open(new TradePlan("TEST", "NIFTY",
                 List.of(Leg.option(CALL, Side.BUY, 65)), new ExitRules(), 3000, "next day", null));
         assertTrue(nextDay.isEmpty(), "still blocked later in the month");
         assertTrue(rejected.get(rejected.size() - 1).contains("Monthly loss limit"), rejected.toString());
@@ -221,20 +220,20 @@ class TradingEngineTest {
     @Test
     void tradeSizeShrinksToTheMonthlyRoomLeft() {
         // 1.5% per trade (Rs 7,500) but a 1% monthly limit (Rs 5,000).
-        RiskConfig cfg = new RiskConfig(500_000, 0.015, 0.05, 0.05, 2, 2, 3, 4, true, 0.01, 0.065);
+        RiskConfig cfg = new RiskConfig(500_000, 0.015, 0.05, 0.05, 0.01, 2, 3, true, 0.065);
         RiskManager risk = new RiskManager(cfg);
         LocalDate day = LocalDate.of(2026, 11, 10);
         risk.checkStops(day, List.of());
         assertEquals(5_000, risk.tradeBudget(), 1e-6, "first trade of the month: capped by the monthly limit");
         assertEquals(2, risk.sizeFor(2_400, 4));
 
-        risk.recordClose(new ClosedTrade("x", "TEST", "NIFTY", "OPTIONS", List.of(), new double[0], new double[0],
+        risk.recordClose(new ClosedTrade("x", "TEST", "NIFTY", List.of(), new double[0], new double[0],
                 day.atTime(10, 0), day.atTime(11, 0), -3000, 0, -3000, 2400, "", "STOP", false, java.util.Map.of()));
         risk.checkStops(day, List.of());
         assertEquals(2_000, risk.tradeBudget(), 1e-6, "after a Rs 3,000 loss only Rs 2,000 of room is left");
         assertEquals(0, risk.sizeFor(2_400, 4));
 
-        risk.recordClose(new ClosedTrade("y", "TEST", "NIFTY", "OPTIONS", List.of(), new double[0], new double[0],
+        risk.recordClose(new ClosedTrade("y", "TEST", "NIFTY", List.of(), new double[0], new double[0],
                 day.atTime(12, 0), day.atTime(13, 0), 9000, 0, 9000, 2400, "", "TARGET", false, java.util.Map.of()));
         risk.checkStops(day, List.of());
         assertEquals(8_000, risk.monthlyRoom(day, List.of()), 1e-6, "limit 5,000 + half of the month's net profit 6,000");
