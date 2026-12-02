@@ -13,7 +13,7 @@ public record RiskConfig(double capital, double riskPerTradePct, double maxDaily
                          int maxOpenOptions, int maxOpenEquity, int maxEntriesPerDay, int maxLotsPerTrade,
                          boolean flattenOnDailyStop, double maxMonthlyLossPct, double collateralYieldPct) {
 
-    public static final double DEFAULT_MONTHLY_LOSS_PCT = 0.005;
+    public static final double DEFAULT_MONTHLY_LOSS_PCT = 0.01;
     public static final double DEFAULT_COLLATERAL_YIELD_PCT = 0.065;
 
     public RiskConfig(double capital, double riskPerTradePct, double maxDailyLossPct, double maxWeeklyLossPct,

@@ -1,22 +1,8 @@
 {
-  "_comment": "NIFTY range condor with the monthly loss stop, at 1 lot and at larger size.",
+  "_comment": "Condor size vs monthly loss room (trade size capped by the room left this month).",
   "runs": [
     {
-      "label": "Condor 1 lot, monthly stop 0.5%",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-1y",
-        "to": "today",
-        "mode": "SINGLE",
-        "params": {
-          "targetCreditFraction": 0.7,
-          "stopCreditMultiple": 1.0,
-          "underlyings": "NIFTY"
-        }
-      }
-    },
-    {
-      "label": "Condor ~2 lots, monthly stop 0.5%",
+      "label": "Condor risk 0.75%/trade, monthly 1.0%",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
         "from": "-1y",
@@ -27,11 +13,28 @@
           "stopCreditMultiple": 1.0,
           "underlyings": "NIFTY"
         },
-        "riskPerTradePct": 1.5
+        "riskPerTradePct": 0.75,
+        "maxMonthlyLossPct": 1.0
       }
     },
     {
-      "label": "Condor ~2 lots, monthly stop 1%",
+      "label": "Condor risk 1.0%/trade, monthly 1.0%",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-1y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "targetCreditFraction": 0.7,
+          "stopCreditMultiple": 1.0,
+          "underlyings": "NIFTY"
+        },
+        "riskPerTradePct": 1.0,
+        "maxMonthlyLossPct": 1.0
+      }
+    },
+    {
+      "label": "Condor risk 1.5%/trade, monthly 1.0%",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
         "from": "-1y",
@@ -44,6 +47,38 @@
         },
         "riskPerTradePct": 1.5,
         "maxMonthlyLossPct": 1.0
+      }
+    },
+    {
+      "label": "Condor risk 1.5%/trade, monthly 1.5%",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-1y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "targetCreditFraction": 0.7,
+          "stopCreditMultiple": 1.0,
+          "underlyings": "NIFTY"
+        },
+        "riskPerTradePct": 1.5,
+        "maxMonthlyLossPct": 1.5
+      }
+    },
+    {
+      "label": "Condor risk 2.0%/trade, monthly 2.0%",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-1y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "targetCreditFraction": 0.7,
+          "stopCreditMultiple": 1.0,
+          "underlyings": "NIFTY"
+        },
+        "riskPerTradePct": 2.0,
+        "maxMonthlyLossPct": 2.0
       }
     }
   ]

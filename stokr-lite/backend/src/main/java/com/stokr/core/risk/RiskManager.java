@@ -22,6 +22,11 @@ public final class RiskManager {
     private final Map<LocalDate, Double> realizedByDay = new HashMap<>();
     private final Map<LocalDate, Integer> entriesByDay = new HashMap<>();
     private LocalDate haltedDay;
+    /** Loss room left this month, refreshed at every engine step (see {@link #checkStops}). */
+    private double monthRoom = Double.POSITIVE_INFINITY;
+
+    /** Share of this month's realized profit that may be put back at risk ("house money"). */
+    public static final double PROFIT_CUSHION_SHARE = 0.5;
     private String haltReason;
 
     public RiskManager(RiskConfig config) {
@@ -91,6 +96,7 @@ public final class RiskManager {
      * the limit while no new trades are taken.
      */
     public boolean checkStops(LocalDate day, Collection<OpenTrade> open) {
+        monthRoom = monthlyRoom(day, open);
         if (day.equals(haltedDay)) return true;
         double d = dayPnl(day, open);
         if (d <= -config.maxDailyLoss()) return halt(day, "Daily loss limit hit (" + Math.round(d) + ")");
@@ -101,6 +107,29 @@ public final class RiskManager {
             if (m <= -config.maxMonthlyLoss()) return halt(day, "Monthly loss limit hit (" + Math.round(m) + "): no entries until next month");
         }
         return false;
+    }
+
+    /**
+     * How much more may be put at risk this month without the monthly limit being breached if every
+     * open trade hits its stop: the limit, minus realized losses (plus half of realized profit), minus
+     * the stop risk of trades already open. Unlimited when no monthly limit is set.
+     */
+    public double monthlyRoom(LocalDate day, Collection<OpenTrade> open) {
+        if (config.maxMonthlyLossPct() <= 0) return Double.POSITIVE_INFINITY;
+        LocalDate first = day.withDayOfMonth(1);
+        double realized = 0;
+        for (var e : realizedByDay.entrySet()) {
+            if (!e.getKey().isBefore(first) && !e.getKey().isAfter(day)) realized += e.getValue();
+        }
+        double reserved = 0;
+        for (OpenTrade t : open) if (!isPortfolio(t.meta)) reserved += Math.max(0, t.riskRupees);
+        double cushion = realized > 0 ? PROFIT_CUSHION_SHARE * realized : realized;
+        return Math.max(0, config.maxMonthlyLoss() + cushion - reserved);
+    }
+
+    /** Risk a new trade may take now: the per-trade budget, capped by the monthly room left. */
+    public double tradeBudget() {
+        return Math.min(config.riskPerTrade(), monthRoom);
     }
 
     private boolean halt(LocalDate day, String why) {
@@ -130,6 +159,9 @@ public final class RiskManager {
         if (plan.riskRupees() > config.riskPerTrade() * 1.5) {
             return "Risk " + Math.round(plan.riskRupees()) + " exceeds per-trade budget " + Math.round(config.riskPerTrade());
         }
+        if (plan.riskRupees() > monthRoom * 1.05) {
+            return "Risk " + Math.round(plan.riskRupees()) + " exceeds this month's remaining loss room " + Math.round(monthRoom);
+        }
         return null;
     }
 
@@ -157,10 +189,10 @@ public final class RiskManager {
         return s;
     }
 
-    /** Units that fit the per-trade risk budget, capped at {@code max}; 0 when even one unit is too risky. */
+    /** Units that fit the trade budget (per-trade risk, capped by the monthly room), at most {@code max}; 0 if none. */
     public int sizeFor(double riskPerUnit, int max) {
         if (riskPerUnit <= 0) return 0;
-        int n = (int) Math.floor(config.riskPerTrade() / riskPerUnit);
+        int n = (int) Math.floor(tradeBudget() / riskPerUnit);
         return Math.max(0, Math.min(n, max));
     }
 }

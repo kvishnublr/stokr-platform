@@ -83,7 +83,7 @@ class TradingEngineTest {
         m.price(CALL, 99.5, 100);
         engine.step(m, Strategy.Frequency.MINUTE);
         return engine.open(new TradePlan("TEST", "NIFTY", CostModel.Product.OPTIONS,
-                List.of(Leg.option(CALL, Side.BUY, 65)), rules, 3000, "test", null)).orElseThrow();
+                List.of(Leg.option(CALL, Side.BUY, 65)), rules, 2000, "test", null)).orElseThrow();
     }
 
     @Test
@@ -200,12 +200,12 @@ class TradingEngineTest {
 
     @Test
     void monthlyLossLimitBlocksEntriesForTheRestOfTheMonth() {
-        // Daily/weekly stops wide; monthly stop Rs 1,000 (0.2% of 5 lakh).
-        RiskConfig cfg = new RiskConfig(500_000, 0.0075, 0.05, 0.05, 2, 2, 3, 4, true, 0.002, 0.065);
+        // Daily/weekly stops wide; monthly stop Rs 2,500 (0.5% of 5 lakh).
+        RiskConfig cfg = new RiskConfig(500_000, 0.0075, 0.05, 0.05, 2, 2, 3, 4, true, 0.005, 0.065);
         engine = engine(cfg);
         openLongCall(new ExitRules());
         m.now = m.now.plusMinutes(1);
-        m.price(CALL, 80, 80.5); // ~ -1,350
+        m.price(CALL, 55, 55.5); // ~ -2,950
         engine.step(m, Strategy.Frequency.MINUTE);
         assertEquals("LOSS_LIMIT_STOP", closed.get(0).exitReason());
 
@@ -214,7 +214,30 @@ class TradingEngineTest {
         var nextDay = engine.open(new TradePlan("TEST", "NIFTY", CostModel.Product.OPTIONS,
                 List.of(Leg.option(CALL, Side.BUY, 65)), new ExitRules(), 3000, "next day", null));
         assertTrue(nextDay.isEmpty(), "still blocked later in the month");
-        assertTrue(rejected.get(rejected.size() - 1).contains("Monthly loss limit"));
+        assertTrue(rejected.get(rejected.size() - 1).contains("Monthly loss limit"), rejected.toString());
         assertEquals(500_000 * 0.065 * 30 / 365, cfg.collateralYield(30), 1e-6);
+    }
+
+    @Test
+    void tradeSizeShrinksToTheMonthlyRoomLeft() {
+        // 1.5% per trade (Rs 7,500) but a 1% monthly limit (Rs 5,000).
+        RiskConfig cfg = new RiskConfig(500_000, 0.015, 0.05, 0.05, 2, 2, 3, 4, true, 0.01, 0.065);
+        RiskManager risk = new RiskManager(cfg);
+        LocalDate day = LocalDate.of(2026, 11, 10);
+        risk.checkStops(day, List.of());
+        assertEquals(5_000, risk.tradeBudget(), 1e-6, "first trade of the month: capped by the monthly limit");
+        assertEquals(2, risk.sizeFor(2_400, 4));
+
+        risk.recordClose(new ClosedTrade("x", "TEST", "NIFTY", "OPTIONS", List.of(), new double[0], new double[0],
+                day.atTime(10, 0), day.atTime(11, 0), -3000, 0, -3000, 2400, "", "STOP", false, java.util.Map.of()));
+        risk.checkStops(day, List.of());
+        assertEquals(2_000, risk.tradeBudget(), 1e-6, "after a Rs 3,000 loss only Rs 2,000 of room is left");
+        assertEquals(0, risk.sizeFor(2_400, 4));
+
+        risk.recordClose(new ClosedTrade("y", "TEST", "NIFTY", "OPTIONS", List.of(), new double[0], new double[0],
+                day.atTime(12, 0), day.atTime(13, 0), 9000, 0, 9000, 2400, "", "TARGET", false, java.util.Map.of()));
+        risk.checkStops(day, List.of());
+        assertEquals(8_000, risk.monthlyRoom(day, List.of()), 1e-6, "limit 5,000 + half of the month's net profit 6,000");
+        assertEquals(7_500, risk.tradeBudget(), 1e-6, "then the per-trade budget is the cap again");
     }
 }
