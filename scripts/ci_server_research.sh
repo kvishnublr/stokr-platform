@@ -9,7 +9,11 @@ SSH="ssh -i $SSH_KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChec
 REMOTE_DIR=/tmp/stokr-research
 $SSH "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p $REMOTE_DIR"
 scp -i "$SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
-  scripts/research.py scripts/research_plan.json "${DEPLOY_USER}@${DEPLOY_HOST}:$REMOTE_DIR/"
+  scripts/research.py scripts/research_plan.json scripts/re_study.py "${DEPLOY_USER}@${DEPLOY_HOST}:$REMOTE_DIR/"
+if [ "${RESEARCH_MODE:-research}" = "study" ]; then
+  $SSH "${DEPLOY_USER}@${DEPLOY_HOST}" "python3 -u $REMOTE_DIR/re_study.py 3"
+  exit $?
+fi
 ARGS="$REMOTE_DIR/research_plan.json"
 if [ "${RESEARCH_MODE:-research}" = "report" ]; then
   ARGS="--report 90"
