@@ -57,10 +57,10 @@ public class CoreController {
                                             @RequestParam(defaultValue = "false") boolean coreOnly) {
         String filter = coreOnly ? " AND engine_trade_id IS NOT NULL" : "";
         String sql = "SELECT 'OPTIONS' AS product, id, strategy_type AS strategy, underlying AS instrument, broker, entered_at, "
-                + "exited_at, exit_reason, current_pnl AS pnl, legs_json AS detail, engine_trade_id IS NOT NULL AS engine "
+                + "exited_at, exit_reason, current_pnl AS pnl, legs_json AS detail, engine_trade_id IS NOT NULL AS engine, engine_state AS state "
                 + "FROM live_positions WHERE status IN ('CLOSED', 'EXITED') AND exited_at >= ? AND exited_at < ?" + filter
                 + " UNION ALL SELECT 'CASH', id, strategy_type, symbol, broker, entered_at, exited_at, error_message, "
-                + "current_pnl, CONCAT(quantity, ' @ ', entry_price, ' -> ', exit_price), engine_trade_id IS NOT NULL "
+                + "current_pnl, CONCAT(quantity, ' @ ', entry_price, ' -> ', exit_price), engine_trade_id IS NOT NULL, engine_state "
                 + "FROM cash_positions WHERE status IN ('CLOSED', 'EXITED') AND exited_at >= ? AND exited_at < ?" + filter
                 + " ORDER BY exited_at DESC LIMIT 2000";
         var f = java.sql.Timestamp.valueOf(from.atStartOfDay());

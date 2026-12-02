@@ -1,43 +1,9 @@
 {
-  "_comment": "Monthly return feasibility: can the condor make 2-2.5% a month within a 1.5% monthly loss stop?",
+  "_comment": "Condor with the margin cap (Rs 4.5L usable collateral on Rs 5L).",
   "monthly": true,
   "runs": [
     {
-      "label": "risk 1.0%/trade, monthly stop 1.0%",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-1y",
-        "to": "today",
-        "mode": "SINGLE",
-        "params": {
-          "targetCreditFraction": 0.7,
-          "stopCreditMultiple": 1.0,
-          "underlyings": "NIFTY",
-          "maxLots": 8
-        },
-        "riskPerTradePct": 1.0,
-        "maxMonthlyLossPct": 1.0
-      }
-    },
-    {
-      "label": "risk 1.5%/trade, monthly stop 1.0%",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-1y",
-        "to": "today",
-        "mode": "SINGLE",
-        "params": {
-          "targetCreditFraction": 0.7,
-          "stopCreditMultiple": 1.0,
-          "underlyings": "NIFTY",
-          "maxLots": 8
-        },
-        "riskPerTradePct": 1.5,
-        "maxMonthlyLossPct": 1.0
-      }
-    },
-    {
-      "label": "risk 1.5%/trade, monthly stop 1.5%",
+      "label": "risk 1.5%/trade, monthly 1.5%, margin-capped",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
         "from": "-1y",
@@ -54,7 +20,7 @@
       }
     },
     {
-      "label": "risk 2.0%/trade, monthly stop 1.5%",
+      "label": "risk 2.0%/trade, monthly 1.5%, margin-capped",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
         "from": "-1y",
@@ -71,41 +37,7 @@
       }
     },
     {
-      "label": "risk 2.5%/trade, monthly stop 1.5%",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-1y",
-        "to": "today",
-        "mode": "SINGLE",
-        "params": {
-          "targetCreditFraction": 0.7,
-          "stopCreditMultiple": 1.0,
-          "underlyings": "NIFTY",
-          "maxLots": 8
-        },
-        "riskPerTradePct": 2.5,
-        "maxMonthlyLossPct": 1.5
-      }
-    },
-    {
-      "label": "risk 3.0%/trade, monthly stop 1.5%",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-1y",
-        "to": "today",
-        "mode": "SINGLE",
-        "params": {
-          "targetCreditFraction": 0.7,
-          "stopCreditMultiple": 1.0,
-          "underlyings": "NIFTY",
-          "maxLots": 8
-        },
-        "riskPerTradePct": 3.0,
-        "maxMonthlyLossPct": 1.5
-      }
-    },
-    {
-      "label": "risk 2.5%/trade, monthly stop 2.5%",
+      "label": "risk 2.5%/trade, monthly 2.5%, margin-capped",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
         "from": "-1y",

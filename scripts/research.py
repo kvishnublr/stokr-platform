@@ -225,6 +225,14 @@ def enable(ids):
             k, _, v = pair.partition("=")
             overrides.setdefault(sid, {})[k] = float(v) if v.replace(".", "", 1).isdigit() else v
     cur = call("GET", "/api/core/settings")
+    if "_RISK_" in want:
+        want.discard("_RISK_")
+        risk = dict(cur["risk"])
+        risk.update(overrides.get("_RISK_", {}))
+        saved = call("PUT", "/api/admin/core/risk", risk)
+        print("risk settings:", json.dumps(saved))
+        if not want:
+            return
     known = {s["strategyId"]: s for s in cur["strategies"]}
     for sid in sorted(set(known) | want):
         params = dict((known.get(sid) or {}).get("params") or {})
@@ -235,9 +243,68 @@ def enable(ids):
     print("mode:", call("GET", "/api/core/settings").get("mode"))
 
 
+def report(days=60):
+    """Everything the paper engine did: status, settings, open positions, closed trades with risk, events."""
+    today = dt.date.today()
+    st = call("GET", "/api/core/status")
+    cfg = call("GET", "/api/core/settings")
+    risk = cfg["risk"]
+    cap = risk["capital"]
+    print(f"== status: {st.get('state')} | last step {st.get('lastStepAt')} | {st.get('problem') or 'no problem'}")
+    m = st.get("month") or {}
+    if m:
+        print(f"== {m.get('month')}: trading P&L {m.get('tradingPnl')} + collateral yield {m.get('collateralYield')} "
+              f"= {m.get('total')} | monthly loss limit used {m.get('limitUsedPct')}% of {m.get('monthlyLossLimit')}")
+    print(f"== risk: capital {cap:,.0f} | per trade {risk['riskPerTradePct']*100:.2f}% | daily {risk['maxDailyLossPct']*100:.2f}% "
+          f"| weekly {risk['maxWeeklyLossPct']*100:.2f}% | monthly {risk.get('maxMonthlyLossPct', 0)*100:.2f}% | max lots {risk['maxLotsPerTrade']}")
+    for s_ in cfg["strategies"]:
+        if s_["enabled"]:
+            print(f"== enabled (paper): {s_['strategyId']} {json.dumps(s_['params'])}")
+    pos = call("GET", "/api/core/positions") or []
+    print(f"\n== open positions: {len(pos)}")
+    for p_ in pos:
+        print(f"   {p_['strategy']} {p_['instrument']} since {p_['entryTime']} pnl {p_['pnl']} (best {p_['peakPnl']}) legs {p_['legs']}")
+    trades = call("GET", f"/api/core/trades?from={(today - dt.timedelta(days=days)).isoformat()}&to={today.isoformat()}&coreOnly=true") or []
+    print(f"\n== closed paper trades, last {days} days: {len(trades)}")
+    print("exit time | strategy | instr | entry | lots | credit | planned risk | worst mark | best mark | net | exit reason")
+    rows = []
+    for t in sorted(trades, key=lambda x: str(x.get("exited_at"))):
+        state = {}
+        try:
+            state = json.loads(t.get("state") or "{}")
+        except (TypeError, ValueError):
+            pass
+        meta = state.get("meta") or {}
+        risk_r = state.get("riskRupees")
+        worst = state.get("troughPnl")
+        best = state.get("peakPnl")
+        net = float(t.get("pnl") or 0)
+        rows.append((net, risk_r, worst))
+        print(f"{str(t.get('exited_at'))[:16]} | {t.get('strategy')} | {t.get('instrument')} | {str(t.get('entered_at'))[:16]} | "
+              f"{meta.get('lots', '-')} | {meta.get('credit', '-')} | {fmt(risk_r)} | {fmt(worst)} | {fmt(best)} | {fmt(net)} | {t.get('exit_reason')}")
+    if rows:
+        nets = [r[0] for r in rows]
+        risks = [r[1] for r in rows if r[1] is not None]
+        worsts = [r[2] for r in rows if r[2] is not None]
+        wins = sum(n > 0 for n in nets)
+        print(f"\n== summary: {len(nets)} trades, {wins} won ({wins * 100 // len(nets)}%), net {sum(nets):,.0f} "
+              f"({sum(nets) / cap * 100:+.2f}% of capital)")
+        print(f"   largest loss {min(nets):,.0f} ({min(nets) / cap * 100:.2f}%), largest win {max(nets):,.0f}")
+        if risks:
+            print(f"   max planned risk on one trade {max(risks):,.0f} ({max(risks) / cap * 100:.2f}% of capital)")
+        if worsts:
+            print(f"   deepest open loss reached {min(worsts):,.0f} ({min(worsts) / cap * 100:.2f}% of capital)")
+    ev = st.get("recentEvents") or []
+    print(f"\n== recent engine events ({len(ev)}):")
+    for e in ev[:40]:
+        print("   " + " | ".join(str(e.get(k, "")) for k in ("at", "created_at", "type", "event_type", "strategy", "message") if e.get(k) is not None)[:220])
+
+
 if __name__ == "__main__":
     TOKEN = token()
-    if len(sys.argv) >= 3 and sys.argv[1] == "--enable":
+    if len(sys.argv) >= 2 and sys.argv[1] == "--report":
+        report(int(sys.argv[2]) if len(sys.argv) >= 3 else 60)
+    elif len(sys.argv) >= 3 and sys.argv[1] == "--enable":
         enable(sys.argv[2])
     else:
         run_plan(sys.argv[1])

@@ -194,6 +194,7 @@ public final class TradingEngine implements StrategyContext {
         double pnl = t.grossPnl(px) - t.entryCharges - t.exitCharges(px, costs);
         t.lastPnl = pnl;
         t.peakPnl = Math.max(t.peakPnl, pnl);
+        t.troughPnl = Math.min(t.troughPnl, pnl);
         t.lastMarkSynthetic = synthetic;
         t.lastMarkTime = market.now();
         listener.onMark(t);
@@ -207,7 +208,7 @@ public final class TradingEngine implements StrategyContext {
         double charges = t.entryCharges + t.exitCharges(px, costs);
         ClosedTrade c = new ClosedTrade(t.id, t.strategyId, t.reference, t.product.name(), t.legLabels(),
                 t.entryPrices.clone(), px.clone(), t.entryTime, market.now(), gross, charges, gross - charges,
-                t.riskRupees, t.reason, reason, t.syntheticEntry || t.lastMarkSynthetic, new LinkedHashMap<>(t.meta));
+                t.riskRupees, t.reason, reason, t.syntheticEntry || t.lastMarkSynthetic, withMarks(t));
         open.remove(t.id);
         lastExitPrices.remove(t.id);
         risk.recordClose(c);
@@ -248,13 +249,71 @@ public final class TradingEngine implements StrategyContext {
             charges += costs.orderCost(plan.product(), l.side(), px[i], l.quantity());
             synthetic |= q.synthetic();
         }
+        // Never hold more than the pledged collateral could margin: scale the lots down, or refuse.
+        double usable = com.stokr.core.risk.MarginModel.usableCollateral(risk.config());
+        double inUse = com.stokr.core.risk.MarginModel.used(open.values(), market::price, day);
+        double need = com.stokr.core.risk.MarginModel.margin(plan, px, market::price, day);
+        if (inUse + need > usable) {
+            TradePlan smaller = scaleToMargin(plan, usable - inUse, need);
+            if (smaller == null) {
+                listener.onRejected(plan, String.format("Margin: needs ~Rs %,d, free ~Rs %,d of Rs %,d collateral",
+                        Math.round(need), Math.round(Math.max(0, usable - inUse)), Math.round(usable)));
+                return Optional.empty();
+            }
+            listener.onNote(plan.strategyId(), String.format("%s scaled to %s units for margin (~Rs %,d free)",
+                    plan.reference(), smaller.legs().get(0).quantity(), Math.round(usable - inUse)));
+            plan = smaller;
+            charges = 0;
+            for (int i = 0; i < plan.legs().size(); i++) {
+                Leg l = plan.legs().get(i);
+                charges += costs.orderCost(plan.product(), l.side(), px[i], l.quantity());
+            }
+        }
         OpenTrade t = new OpenTrade(ids.get(), plan, px, market.now(), charges, synthetic);
         t.lastPnl = -charges;
+        t.troughPnl = -charges;
         open.put(t.id, t);
         if (!RiskManager.isPortfolio(plan.meta())) risk.recordEntry(day);
         entriesByDayKey.merge(day + "|" + plan.strategyId() + "|" + plan.reference(), 1, Integer::sum);
         listener.onOpen(t);
         return Optional.of(t);
+    }
+
+    /**
+     * The plan with every leg's quantity scaled by the same whole number of lots so its margin fits
+     * {@code free}; rupee limits in its exit rules and its risk scale with it. Null if not even one lot fits.
+     */
+    private static Map<String, Object> withMarks(OpenTrade t) {
+        Map<String, Object> m = new LinkedHashMap<>(t.meta);
+        m.put("worstPnl", Math.round(t.troughPnl));
+        m.put("bestPnl", Math.round(t.peakPnl));
+        return m;
+    }
+
+    private TradePlan scaleToMargin(TradePlan plan, double free, double need) {
+        if (free <= 0 || need <= 0) return null;
+        int lot = 1;
+        Leg first = plan.legs().get(0);
+        if (first.isOption()) lot = Math.max(1, market.lotSize(first.contract().underlying()));
+        int lots = first.quantity() / lot;
+        if (lots < 1) return null;
+        int fit = (int) Math.floor(lots * free / need);
+        if (fit < 1 || fit >= lots) return null;
+        double f = (double) fit / lots;
+        List<Leg> legs = new ArrayList<>();
+        for (Leg l : plan.legs()) {
+            int q = (int) Math.round(l.quantity() * f);
+            legs.add(l.isOption() ? Leg.option(l.contract(), l.side(), q) : Leg.equity(l.equitySymbol(), l.side(), q));
+        }
+        ExitRules r = plan.rules() == null ? new ExitRules() : plan.rules().copy();
+        if (r.maxLoss != null) r.maxLoss *= f;
+        if (r.target != null) r.target *= f;
+        if (r.hardMaxLoss != null) r.hardMaxLoss *= f;
+        if (r.trailActivate != null) r.trailActivate *= f;
+        Map<String, Object> meta = new LinkedHashMap<>(plan.meta());
+        if (meta.get("lots") instanceof Number) meta.put("lots", fit);
+        meta.put("scaledForMargin", true);
+        return new TradePlan(plan.strategyId(), plan.reference(), plan.product(), legs, r, plan.riskRupees() * f, plan.reason(), meta);
     }
 
     @Override

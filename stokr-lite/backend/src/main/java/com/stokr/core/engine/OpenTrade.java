@@ -28,6 +28,8 @@ public final class OpenTrade {
     public boolean syntheticEntry;
 
     public double peakPnl;
+    /** Worst mark seen while open (most negative net P&L). */
+    public double troughPnl;
     public double lastPnl;
     public boolean lastMarkSynthetic;
     public LocalDateTime lastMarkTime;

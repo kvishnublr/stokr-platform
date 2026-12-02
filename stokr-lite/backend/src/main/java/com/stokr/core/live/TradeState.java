@@ -19,7 +19,8 @@ import java.util.Map;
 /** What is stored for an open trade so the engine can resume it after a restart. */
 public record TradeState(String id, String strategyId, String reference, String product, List<LegState> legs,
                          double[] entryPrices, LocalDateTime entryTime, double entryCharges, double riskRupees,
-                         String reason, Map<String, Object> meta, Rules rules, double peakPnl, boolean syntheticEntry) {
+                         String reason, Map<String, Object> meta, Rules rules, double peakPnl, boolean syntheticEntry,
+                         Double troughPnl) {
 
     public record LegState(String underlying, LocalDate expiry, Integer strike, String optionType, String equitySymbol,
                            String side, int quantity) {}
@@ -41,7 +42,7 @@ public record TradeState(String id, String strategyId, String reference, String 
                 t.entryCharges, t.riskRupees, t.reason, t.meta,
                 new Rules(r.priceStopAbove, r.priceStopBelow, r.maxLoss, r.target, r.trailActivate, r.trailLockFraction,
                         r.timeExit, r.timeExitDate, r.maxHoldDays, r.exitsOnDailyClose, r.hardMaxLoss),
-                t.peakPnl, t.syntheticEntry);
+                t.peakPnl, t.syntheticEntry, t.troughPnl);
     }
 
     public OpenTrade toOpenTrade() {
@@ -69,6 +70,7 @@ public record TradeState(String id, String strategyId, String reference, String 
         TradePlan plan = new TradePlan(strategyId, reference, CostModel.Product.valueOf(product), ls, er, riskRupees, reason, meta);
         OpenTrade t = new OpenTrade(id, plan, entryPrices, entryTime, entryCharges, syntheticEntry);
         t.peakPnl = peakPnl;
+        t.troughPnl = troughPnl == null ? Math.min(0, -entryCharges) : troughPnl;
         return t;
     }
 }
