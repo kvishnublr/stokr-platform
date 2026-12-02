@@ -183,6 +183,14 @@ def run_plan(path):
         print(f"   [{label}] id={rid} charges={fmt(m.get('charges'))} gross={fmt(m.get('grossPnl'))} "
               f"maxDD={fmt(m.get('maxDrawdown'))} worstWeek={fmt(m.get('worstWeek'))} mcP95DD={fmt(mc.get('p95MaxDrawdown'))} "
               f"avgHoldMin={fmt(m.get('avgHoldMinutes'))} sharpe={fmt(m.get('sharpe'), 2)}")
+    if plan.get("printTrades"):
+        for label, rid in ids:
+            r = call("GET", f"/api/backtest/runs/{rid}")
+            res = r.get("result") or {}
+            print(f"== TRADES-JSON-BEGIN {label}")
+            for t in res.get("trades") or []:
+                print("TRADE " + json.dumps(t, separators=(",", ":")))
+            print(f"== TRADES-JSON-END {label}")
     if plan.get("monthly"):
         print()
         print("== month by month (trading P&L only; collateral yield adds ~0.54%/month on top)")

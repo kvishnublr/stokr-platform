@@ -1,9 +1,10 @@
 {
-  "_comment": "Range condor sanity run after the cleanup (defaults = paper settings).",
+  "_comment": "Range condor, paper settings: every trade.",
   "monthly": true,
+  "printTrades": true,
   "runs": [
     {
-      "label": "Range condor 1y (defaults)",
+      "label": "Range condor 1y (paper settings)",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
         "from": "-1y",
