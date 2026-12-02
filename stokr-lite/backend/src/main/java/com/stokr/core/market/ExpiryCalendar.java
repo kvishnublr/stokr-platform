@@ -14,12 +14,15 @@ import java.util.function.Predicate;
  *   <li>BANKNIFTY weekly: Wednesday, discontinued after 2024-11-13; monthly only since.</li>
  *   <li>Monthly: last Thursday (BANKNIFTY: last Wednesday until 2024-12-31) until 2025-08-31,
  *       last Tuesday from 2025-09-01.</li>
+ *   <li>SENSEX (BSE) weekly and monthly: Friday until 2024-12-31, Tuesday from 2025-01-01,
+ *       Thursday from 2025-09-01.</li>
  * </ul>
  * An expiry that falls on a holiday moves to the previous trading day.
  */
 public final class ExpiryCalendar {
 
     static final LocalDate TUESDAY_REGIME = LocalDate.of(2025, 9, 1);
+    static final LocalDate SENSEX_TUESDAY_FROM = LocalDate.of(2025, 1, 1);
     static final LocalDate BANKNIFTY_WEEKLY_END = LocalDate.of(2024, 11, 13);
     static final LocalDate BANKNIFTY_WEDNESDAY_MONTHLY_END = LocalDate.of(2024, 12, 31);
 
@@ -71,17 +74,22 @@ public final class ExpiryCalendar {
 
     DayOfWeek weeklyDay(String underlying, LocalDate day) {
         return switch (underlying) {
-            case "SENSEX" -> DayOfWeek.THURSDAY; // BSE; only the current rule is modelled
+            case "SENSEX" -> sensexDay(day);
             case "BANKNIFTY" -> DayOfWeek.WEDNESDAY;
             default -> day.isBefore(TUESDAY_REGIME) ? DayOfWeek.THURSDAY : DayOfWeek.TUESDAY;
         };
     }
 
     DayOfWeek monthlyDay(String underlying, LocalDate monthDay) {
-        if ("SENSEX".equals(underlying)) return DayOfWeek.THURSDAY;
+        if ("SENSEX".equals(underlying)) return sensexDay(monthDay);
         if (!monthDay.isBefore(TUESDAY_REGIME)) return DayOfWeek.TUESDAY;
         if ("BANKNIFTY".equals(underlying) && !monthDay.isAfter(BANKNIFTY_WEDNESDAY_MONTHLY_END)) return DayOfWeek.WEDNESDAY;
         return DayOfWeek.THURSDAY;
+    }
+
+    static DayOfWeek sensexDay(LocalDate day) {
+        if (day.isBefore(SENSEX_TUESDAY_FROM)) return DayOfWeek.FRIDAY;
+        return day.isBefore(TUESDAY_REGIME) ? DayOfWeek.TUESDAY : DayOfWeek.THURSDAY;
     }
 
     private LocalDate weeklyOnOrAfter(String underlying, LocalDate day) {

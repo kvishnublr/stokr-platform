@@ -49,4 +49,12 @@ class ExpiryCalendarTest {
         assertEquals(1, cal.tradingDaysTo(d("2026-11-16"), d("2026-11-17")));
         assertEquals(3, cal.tradingDaysTo(d("2026-11-12"), d("2026-11-17")), "Fri, Mon, Tue");
     }
+
+    @Test
+    void sensexExpiryFollowsBseRuleChanges() {
+        assertEquals(java.time.DayOfWeek.FRIDAY, cal.nearest("SENSEX", LocalDate.of(2024, 10, 7)).getDayOfWeek());
+        assertEquals(java.time.DayOfWeek.TUESDAY, cal.nearest("SENSEX", LocalDate.of(2025, 3, 3)).getDayOfWeek());
+        assertEquals(LocalDate.of(2026, 12, 3), cal.nearest("SENSEX", LocalDate.of(2026, 12, 1)));
+        assertEquals(LocalDate.of(2026, 12, 1), cal.nearest("NIFTY", LocalDate.of(2026, 12, 1)));
+    }
 }

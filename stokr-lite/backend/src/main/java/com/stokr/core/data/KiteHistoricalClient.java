@@ -36,11 +36,12 @@ public class KiteHistoricalClient {
     static final ZoneId IST = ZoneId.of("Asia/Kolkata");
     private static final DateTimeFormatter PARAM = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    /** Index tokens (NSE indices segment) and the symbol each is stored under. */
+    /** Index tokens (NSE indices; SENSEX is BSE) and the symbol each is stored under. */
     public static final Map<String, String> INDEX_TOKENS = Map.of(
             "NIFTY_50", "256265",
             "NIFTY_BANK", "260105",
-            "INDIA_VIX", "264969");
+            "INDIA_VIX", "264969",
+            "SENSEX", "265");
 
     private final ZerodhaTokenManager tokens;
     private final ObjectMapper mapper = new ObjectMapper();

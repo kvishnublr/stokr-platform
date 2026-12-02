@@ -28,7 +28,7 @@ import java.util.concurrent.Executors;
 @RequiredArgsConstructor
 public class HistoryLoader {
 
-    public static final List<String> INDEX_SYMBOLS = List.of("NIFTY_50", "NIFTY_BANK", "INDIA_VIX");
+    public static final List<String> INDEX_SYMBOLS = List.of("NIFTY_50", "NIFTY_BANK", "INDIA_VIX", "SENSEX");
 
     private final KiteHistoricalClient kite;
     private final MarketDataStore store;

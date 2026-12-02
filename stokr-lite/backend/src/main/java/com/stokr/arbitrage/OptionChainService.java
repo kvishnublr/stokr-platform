@@ -198,6 +198,12 @@ public class OptionChainService {
         if (fresh != null && !fresh.isEmpty()) DYNAMIC_LOT_SIZES.putAll(fresh);
     }
 
+    /** Lot size loaded from the broker's instrument list, or 0 when not loaded. */
+    public static int loadedLotSize(String underlying) {
+        Integer v = DYNAMIC_LOT_SIZES.get(underlying.toUpperCase());
+        return v == null ? 0 : v;
+    }
+
     public static int getLotSize(String underlying) {
         String key = underlying.toUpperCase();
         Integer dynamic = DYNAMIC_LOT_SIZES.get(key);

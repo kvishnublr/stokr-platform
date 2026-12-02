@@ -64,7 +64,13 @@ public class LiveTradingService {
     static final int CHAIN_STRIKES_EACH_SIDE = 12;
     static final long MAX_BAR_AGE_MINUTES = 3;
     static final int MAX_ON_DEMAND_FETCHES = 10;
-    static final List<String> OPTION_UNDERLYINGS = List.of("NIFTY", "BANKNIFTY");
+    static final List<String> OPTION_UNDERLYINGS = List.of("NIFTY", "BANKNIFTY", "SENSEX");
+
+    /** Broker-loaded lot size when available, otherwise the current exchange lot (never the stale legacy table). */
+    static int lotSize(String underlying) {
+        int loaded = OptionChainService.loadedLotSize(underlying);
+        return loaded > 0 ? loaded : Instruments.defaultLotSize(underlying);
+    }
 
     private final KiteHistoricalClient history;
     private final KiteQuoteClient quoteClient;
@@ -129,9 +135,10 @@ public class LiveTradingService {
         for (String u : OPTION_UNDERLYINGS) {
             List<Bar> bars = closedBars(Instruments.barSymbol(u), today, now);
             todayBars.put(u, bars);
-            if (bars.isEmpty() || Duration.between(bars.get(bars.size() - 1).time(), now).toMinutes() > MAX_BAR_AGE_MINUTES) {
-                problems.add("No fresh " + u + " bars");
-            }
+            boolean stale = bars.isEmpty() || Duration.between(bars.get(bars.size() - 1).time(), now).toMinutes() > MAX_BAR_AGE_MINUTES;
+            // Only an underlying an enabled strategy trades blocks entries; the rest are recorded when available.
+            if (stale && traded(u)) problems.add("No fresh " + u + " bars");
+            else if (stale) log.debug("no fresh {} bars (recording only)", u);
         }
         List<Bar> vixBars = closedBars(Instruments.VIX, today, now);
         double vix = vixBars.isEmpty() ? Double.NaN : vixBars.get(vixBars.size() - 1).close();
@@ -194,7 +201,7 @@ public class LiveTradingService {
         Map<String, List<Bar>> stepBars = new HashMap<>(todayBars);
         int[] onDemand = {0};
         LiveMarketView view = new LiveMarketView(now, stepBars, i -> dailyHistory(i, today), vix, vixPrev, quotes,
-                key -> fetchOne(key, now, onDemand), calendar, model, OptionChainService::getLotSize);
+                key -> fetchOne(key, now, onDemand), calendar, model, LiveTradingService::lotSize);
         engine.step(view, Strategy.Frequency.MINUTE);
 
         if (dailyStep && !dailyStrategies.isEmpty()) {
@@ -240,6 +247,10 @@ public class LiveTradingService {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    private boolean traded(String underlying) {
+        return engine != null && engine.strategies().stream().anyMatch(st -> st.instruments().contains(underlying));
     }
 
     private List<Bar> closedBars(String symbol, LocalDate today, LocalDateTime now) {

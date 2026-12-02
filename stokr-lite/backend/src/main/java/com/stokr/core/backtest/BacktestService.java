@@ -130,6 +130,10 @@ public class BacktestService {
                 if (index != null) {
                     // Model prices scaled to match NSE closes (measured over the year before and the test range).
                     correction = calibration.corrections(index, cfg.from().minusDays(365), cfg.to());
+                    // No stored bhavcopy for this index (e.g. SENSEX on BSE): NIFTY's measured corrections stand in.
+                    if (correction.isEmpty() && !"NIFTY".equals(index)) {
+                        correction = calibration.corrections("NIFTY", cfg.from().minusDays(365), cfg.to());
+                    }
                     if (!correction.isEmpty()) model = model.withCorrection(correction);
                 }
             }

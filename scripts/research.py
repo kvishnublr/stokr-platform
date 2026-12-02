@@ -53,6 +53,27 @@ def date_of(s):
     return s
 
 
+def load_index_minutes(years):
+    today = dt.date.today()
+    frm = (today - dt.timedelta(days=int(365.25 * years))).isoformat()
+    r = call("POST", "/api/admin/core/data/load", {"from": frm, "to": today.isoformat(), "indicesMinute": True,
+                                                    "indicesDaily": True, "stocksDaily": False})
+    print("== index minute+daily load from", frm, "started:", r.get("started") if isinstance(r, dict) else r)
+    status = {}
+    for _ in range(360):
+        status = call("GET", "/api/core/data/status")["history"]
+        if status.get("state") != "RUNNING":
+            break
+        time.sleep(10)
+    print("== index load:", status.get("state"), "jobs", status.get("done"), "/", status.get("jobs"),
+          "bars", status.get("bars"), "errors", len(status.get("errors") or []))
+    for e in (status.get("errors") or [])[:5]:
+        print("   ", str(e)[:160])
+    for c in call("GET", "/api/core/data/coverage") or []:
+        if c.get("symbol") in ("SENSEX", "NIFTY_50"):
+            print("  ", c.get("symbol"), c.get("timeframe"), c.get("from") or c.get("min"), c.get("to") or c.get("max"), c.get("bars") or c.get("count"))
+
+
 def wait_for_history(years):
     status = call("GET", "/api/core/data/status")["history"]
     today = dt.date.today()
@@ -109,6 +130,8 @@ def fmt(v, nd=0):
 
 def run_plan(path):
     plan = json.load(open(path))
+    if plan.get("loadIndexMinuteYears"):
+        load_index_minutes(plan["loadIndexMinuteYears"])
     if plan.get("loadDailyYears"):
         wait_for_history(plan["loadDailyYears"])
     if plan.get("loadBhavcopyYears"):
