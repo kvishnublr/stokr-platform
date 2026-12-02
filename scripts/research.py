@@ -300,6 +300,19 @@ def report(days=60):
             print(f"   max planned risk on one trade {max(risks):,.0f} ({max(risks) / cap * 100:.2f}% of capital)")
         if worsts:
             print(f"   deepest open loss reached {min(worsts):,.0f} ({min(worsts) / cap * 100:.2f}% of capital)")
+    try:
+        arb = call("GET", "/api/arbitrage/status")
+        sc, tt = arb.get("scan") or {}, arb.get("totals") or {}
+        print(f"\n== arbitrage (paper): scan {sc.get('state')} {sc.get('at')} | priced {sc.get('priced')} | above threshold "
+              f"{sc.get('aboveThreshold')} (fit capital {sc.get('affordableAboveThreshold')}) | open {len(arb.get('open') or [])} "
+              f"| closed {tt.get('closed')} realized {tt.get('realized')} | capital in use {tt.get('capital_in_use')}")
+        for o in (sc.get("top") or [])[:10]:
+            print(f"   {o['symbol']:12} {o['futSymbol']:22} {o['daysToExpiry']:>3}d basis {o['basisPct']:>5}% net {o['netPct']:>5}% "
+                  f"= {o['annualPct']:>6}%/yr lots {o['lots']} capital {o['capital']:,.0f}{'' if o['affordable'] else ' (over capital)'}")
+        for p in arb.get("closed") or []:
+            print(f"   closed {p['symbol']} {p['entered_at']} -> {p['exited_at']} net {p['net_pnl']} {p['exit_reason']}")
+    except Exception as e:
+        print("== arbitrage: unavailable", e)
     ev = st.get("recentEvents") or []
     print(f"\n== recent engine events ({len(ev)}):")
     for e in ev[:40]:

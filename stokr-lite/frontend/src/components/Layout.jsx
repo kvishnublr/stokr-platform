@@ -10,6 +10,7 @@ const traderLinks = [
   { to: '/backtest', label: 'Backtest', icon: '📈' },
   { to: '/history', label: 'Trade History', icon: '📒' },
   { to: '/strategies', label: 'Strategies & Risk', icon: '🎯' },
+  { to: '/arbitrage', label: 'Arbitrage', icon: '⚖️' },
   { to: '/data', label: 'Market Data', icon: '🗄️' },
   { to: '/brokers', label: 'Zerodha', icon: '🔌' },
 ];

@@ -13,6 +13,7 @@ const Backtest = lazy(() => import('./pages/core/Backtest'));
 const History = lazy(() => import('./pages/core/History'));
 const StrategySettings = lazy(() => import('./pages/core/StrategySettings'));
 const DataPage = lazy(() => import('./pages/core/Data'));
+const Arbitrage = lazy(() => import('./pages/core/Arbitrage'));
 const Zerodha = lazy(() => import('./pages/Zerodha'));
 const AdminUsers = lazy(() => import('./pages/admin/AdminUsers'));
 const AdminKillSwitch = lazy(() => import('./pages/admin/AdminKillSwitch'));
@@ -39,6 +40,7 @@ export default function App() {
             <Route path="/history" element={<History />} />
             <Route path="/strategies" element={<StrategySettings />} />
             <Route path="/data" element={<DataPage />} />
+            <Route path="/arbitrage" element={<Arbitrage />} />
             <Route path="/brokers" element={<Zerodha />} />
             <Route element={<AdminRoute />}>
               <Route path="/admin/users" element={<AdminUsers />} />

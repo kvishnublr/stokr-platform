@@ -19,6 +19,7 @@ the same day. Everything runs in **PAPER** mode: live prices, simulated fills at
 | `core/backtest` | Minute replay, metrics, sweeps, walk-forward, Monte Carlo, pass/fail gate |
 | `core/data` | Zerodha history and quotes, NSE bhavcopy, pricing-model calibration |
 | `core/live` | Runs every minute in market hours, records the NIFTY option chain, stores trades |
+| `arbitrage` | Cash-futures arbitrage scanner (paper): every 5 minutes, opens only above the net yield threshold |
 | `zerodha` | Kite login (browser or 08:30 auto-login with TOTP) for market data |
 | `auth`, `config`, `admin`, `risk` | Sign-in, security, users, kill switch |
 
