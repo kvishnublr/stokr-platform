@@ -1,15 +1,73 @@
 {
-  "_comment": "Range condor, paper settings: every trade.",
+  "_comment": "Range condor after the pricing fix, with the two filter ideas.",
   "monthly": true,
   "printTrades": true,
   "runs": [
     {
-      "label": "Range condor 1y (paper settings)",
+      "label": "Baseline (fixed pricing)",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
         "from": "-1y",
         "to": "today",
-        "mode": "SINGLE"
+        "mode": "SINGLE",
+        "params": {}
+      }
+    },
+    {
+      "label": "VIX rise limit 1.5%",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-1y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "rangeMaxVixRisePct": 1.5
+        }
+      }
+    },
+    {
+      "label": "Skip day-before long breaks",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-1y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "skipBeforeLongBreak": true
+        }
+      }
+    },
+    {
+      "label": "Both filters",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-1y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "rangeMaxVixRisePct": 1.5,
+          "skipBeforeLongBreak": true
+        }
+      }
+    },
+    {
+      "label": "Baseline walk-forward",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-1y",
+        "to": "today",
+        "mode": "WALK_FORWARD",
+        "folds": 2,
+        "grid": {
+          "rangeMaxVixRisePct": [
+            1.5,
+            3.0
+          ],
+          "skipBeforeLongBreak": [
+            false,
+            true
+          ]
+        }
       }
     }
   ]

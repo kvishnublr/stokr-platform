@@ -95,12 +95,47 @@ public final class SyntheticOptionModel {
         double years = yearsToExpiry(now, c, cal);
         double mid = fair(c, spot, vixLevel, years);
         if (!correction.isEmpty()) {
-            String b = bucket(c, spot, cal.tradingDaysTo(now.toLocalDate(), c.expiry()));
-            if (b != null) mid *= correction.getOrDefault(b, 1.0);
+            int dte = cal.tradingDaysTo(now.toLocalDate(), c.expiry());
+            mid *= multiplier(otmFraction(c, spot), dte);
+            // A further-out-of-the-money option can never be worth more than its neighbour one strike nearer.
+            int step = Instruments.strikeStep(c.underlying());
+            int nearer = c.type() == com.stokr.core.model.OptionType.CE ? c.strike() - step : c.strike() + step;
+            Contract n = new Contract(c.underlying(), c.expiry(), nearer, c.type());
+            double otmNearer = otmFraction(n, spot);
+            if (otmNearer > 0) mid = Math.min(mid, fair(n, spot, vixLevel, years) * multiplier(otmNearer, dte));
         }
         mid = Math.max(0.05, mid);
         double half = Math.max(minHalfSpread, mid * spreadPct / 2 + (mid < 10 ? 0.1 : 0));
         return Quote.synthetic(round05(mid), half, now);
+    }
+
+    /** Midpoints of the moneyness buckets, as fractions out of the money. */
+    private static final double[] BUCKET_CENTRES = {0.0015, 0.0065, 0.015, 0.03, 0.05};
+
+    /**
+     * Price multiplier for an option {@code otm} out of the money: interpolated linearly between the
+     * measured buckets (flat beyond the outermost ones), so the price never jumps as the index moves.
+     */
+    double multiplier(double otm, int tradingDaysToExpiry) {
+        String dteKey = tradingDaysToExpiry <= 0 ? DTE.get(0) : tradingDaysToExpiry == 1 ? DTE.get(1)
+                : tradingDaysToExpiry <= 3 ? DTE.get(2) : DTE.get(3);
+        double x = Math.max(BUCKET_CENTRES[0], otm);
+        double prevX = Double.NaN, prevY = Double.NaN;
+        for (int i = 0; i < BUCKET_CENTRES.length; i++) {
+            Double y = correction.get(dteKey + " | " + MONEYNESS.get(i));
+            if (y == null) continue;
+            if (x <= BUCKET_CENTRES[i]) {
+                if (Double.isNaN(prevX)) return y;
+                return prevY + (y - prevY) * (x - prevX) / (BUCKET_CENTRES[i] - prevX);
+            }
+            prevX = BUCKET_CENTRES[i];
+            prevY = y;
+        }
+        return Double.isNaN(prevY) ? 1.0 : prevY;
+    }
+
+    private static double otmFraction(Contract c, double spot) {
+        return c.type() == com.stokr.core.model.OptionType.CE ? c.strike() / spot - 1 : 1 - c.strike() / spot;
     }
 
     public static double round05(double p) {
