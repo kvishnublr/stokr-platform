@@ -34,6 +34,8 @@ public final class RangeExpiryCondorStrategy implements Strategy {
     private final LocalTime expiryDayExit;
     private final LocalTime dayBeforeExit;
     private final boolean tradeDayBefore;
+    /** Trades only when expiry is at most this many trading days away (1 = expiry day and the day before). */
+    private final int maxDaysToExpiry;
     /** Skip day-before trades when a holiday sits between today and expiry (risk builds up over the break). */
     private final boolean skipBeforeLongBreak;
     private final double straddleBufferFraction;
@@ -55,6 +57,7 @@ public final class RangeExpiryCondorStrategy implements Strategy {
         this.expiryDayExit = r.time("expiryDayExit", LocalTime.of(14, 15));
         this.dayBeforeExit = r.time("dayBeforeExit", LocalTime.of(15, 10));
         this.tradeDayBefore = r.bool("tradeDayBefore", true);
+        this.maxDaysToExpiry = r.integer("maxDaysToExpiry", 1);
         this.skipBeforeLongBreak = r.bool("skipBeforeLongBreak", false);
         this.straddleBufferFraction = r.num("straddleBufferFraction", 0.6);
         this.minBufferPct = r.num("minBufferPct", 0.25);
@@ -78,6 +81,7 @@ public final class RangeExpiryCondorStrategy implements Strategy {
         p.put("expiryDayExit", expiryDayExit.toString());
         p.put("dayBeforeExit", dayBeforeExit.toString());
         p.put("tradeDayBefore", tradeDayBefore);
+        p.put("maxDaysToExpiry", maxDaysToExpiry);
         p.put("skipBeforeLongBreak", skipBeforeLongBreak);
         p.put("straddleBufferFraction", straddleBufferFraction);
         p.put("minBufferPct", minBufferPct);
@@ -116,7 +120,7 @@ public final class RangeExpiryCondorStrategy implements Strategy {
         LocalDate today = m.today();
         LocalDate expiry = m.expiries().nearest(u, today);
         int dte = m.expiries().tradingDaysTo(today, expiry);
-        if (dte > 1 || (dte == 1 && !tradeDayBefore)) return;
+        if (dte > maxDaysToExpiry || (dte == 1 && !tradeDayBefore)) return;
         if (dte == 1 && skipBeforeLongBreak && expiry.toEpochDay() - today.toEpochDay() > 1
                 && !(today.getDayOfWeek() == java.time.DayOfWeek.FRIDAY && expiry.toEpochDay() - today.toEpochDay() == 3)) return;
 
