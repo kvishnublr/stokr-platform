@@ -2,7 +2,7 @@
 
 One strategy, run the same way in backtests and live (paper): the **NIFTY range-day expiry iron condor**.
 
-On NIFTY expiry day (or the day before), only when the session is a quiet RANGE day, it sells strikes
+On NIFTY expiry day only, when the session is a quiet RANGE day, it sells strikes
 outside the opening range plus a straddle-based buffer, with wings that cap the loss. It takes profit at
 70% of the credit, stops when the credit is lost or the index reaches a short strike, and is always out
 the same day. Everything runs in **PAPER** mode: live prices, simulated fills at bid/ask, no broker orders.

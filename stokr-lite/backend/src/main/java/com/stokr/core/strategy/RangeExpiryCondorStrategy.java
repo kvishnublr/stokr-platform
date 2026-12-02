@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Range-day expiry iron condor. Only on expiry day (and optionally the day before), only when the
+ * Range-day expiry iron condor. Only on expiry day (optionally also the day before), only when the
  * classifier calls the session RANGE. Short strikes sit outside the opening range plus a buffer
  * sized from the at-the-money straddle (the market's own estimate of the remaining move); long
  * wings cap the loss. The stop is on the index itself crossing a short strike, so a bad option
@@ -56,7 +56,7 @@ public final class RangeExpiryCondorStrategy implements Strategy {
         this.entryEnd = r.time("entryEnd", LocalTime.of(10, 45));
         this.expiryDayExit = r.time("expiryDayExit", LocalTime.of(14, 15));
         this.dayBeforeExit = r.time("dayBeforeExit", LocalTime.of(15, 10));
-        this.tradeDayBefore = r.bool("tradeDayBefore", true);
+        this.tradeDayBefore = r.bool("tradeDayBefore", false);
         this.maxDaysToExpiry = r.integer("maxDaysToExpiry", 1);
         this.skipBeforeLongBreak = r.bool("skipBeforeLongBreak", false);
         this.straddleBufferFraction = r.num("straddleBufferFraction", 0.6);

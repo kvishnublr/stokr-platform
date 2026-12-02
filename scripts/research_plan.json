@@ -1,58 +1,19 @@
 {
-  "_comment": "Range condor on more days of the expiry week (idle-capital use).",
+  "_comment": "Range condor, expiry day only (paper settings).",
   "monthly": true,
   "printTrades": true,
   "runs": [
     {
-      "label": "Trade up to 1 days before expiry",
+      "label": "Condor expiry day only",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
         "from": "-1y",
         "to": "today",
-        "mode": "SINGLE",
-        "params": {
-          "maxDaysToExpiry": 1
-        }
+        "mode": "SINGLE"
       }
     },
     {
-      "label": "Trade up to 2 days before expiry",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-1y",
-        "to": "today",
-        "mode": "SINGLE",
-        "params": {
-          "maxDaysToExpiry": 2
-        }
-      }
-    },
-    {
-      "label": "Trade up to 3 days before expiry",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-1y",
-        "to": "today",
-        "mode": "SINGLE",
-        "params": {
-          "maxDaysToExpiry": 3
-        }
-      }
-    },
-    {
-      "label": "Trade up to 4 days before expiry",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-1y",
-        "to": "today",
-        "mode": "SINGLE",
-        "params": {
-          "maxDaysToExpiry": 4
-        }
-      }
-    },
-    {
-      "label": "Walk-forward over days before expiry",
+      "label": "Condor expiry day only, walk-forward",
       "req": {
         "strategyId": "RANGE_EXPIRY_CONDOR",
         "from": "-1y",
@@ -60,11 +21,13 @@
         "mode": "WALK_FORWARD",
         "folds": 2,
         "grid": {
-          "maxDaysToExpiry": [
-            1,
-            2,
-            3,
-            4
+          "targetCreditFraction": [
+            0.55,
+            0.7
+          ],
+          "stopCreditMultiple": [
+            1.0,
+            1.5
           ]
         }
       }

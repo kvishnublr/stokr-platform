@@ -15,7 +15,7 @@ public final class StrategyRegistry {
 
     static {
         register(new Info(RangeExpiryCondorStrategy.ID, "Range-day expiry iron condor",
-                "NIFTY, on expiry day or the day before, only on a quiet RANGE day: sells strikes outside the "
+                "NIFTY, on expiry day only, on a quiet RANGE day: sells strikes outside the "
                         + "opening range plus a straddle-based buffer, with wings. Takes profit at 70% of the credit; "
                         + "stops when the credit is lost or the index reaches a short strike; out the same day."),
                 RangeExpiryCondorStrategy::new);
