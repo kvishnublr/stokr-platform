@@ -153,6 +153,7 @@ public final class TradingEngine implements StrategyContext {
         t.troughPnl = Math.min(t.troughPnl, pnl);
         t.lastMarkSynthetic = synthetic;
         t.lastMarkTime = market.now();
+        t.lastMarks = px.clone();
         listener.onMark(t);
         return px;
     }

@@ -31,6 +31,8 @@ public final class OpenTrade {
     public double lastPnl;
     public boolean lastMarkSynthetic;
     public LocalDateTime lastMarkTime;
+    /** Each leg's latest exit price (what closing it now would get). */
+    public double[] lastMarks;
     /** Database id once persisted by the live store. */
     public Long storeId;
 

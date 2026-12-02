@@ -72,6 +72,7 @@ public class LiveTradingService {
     private final CoreSettings settings;
     private final KillSwitchService killSwitch;
     private final JdbcTemplate jdbc;
+    private final com.fasterxml.jackson.databind.ObjectMapper json;
 
     @Value("${stokr.core.live.enabled:true}")
     private boolean liveEnabled;
@@ -90,6 +91,10 @@ public class LiveTradingService {
     private long engineVersion = -1;
     private LocalDate engineDay;
     private volatile Map<String, Object> status = Map.of("state", "NOT_STARTED");
+    /** Today's closed NIFTY / VIX minute bars and the strategies' latest decisions, for the cockpit. */
+    private volatile List<Bar> lastNiftyBars = List.of();
+    private volatile double[] lastVix = {Double.NaN, Double.NaN};
+    private volatile Map<String, Map<String, Object>> lastDecisions = Map.of();
 
     public Map<String, Object> status() {
         Map<String, Object> s = new LinkedHashMap<>(status);
@@ -122,6 +127,35 @@ public class LiveTradingService {
         m.put("limitUsedPct", trading >= 0 ? 0 : Math.round(-trading / risk.maxMonthlyLoss() * 100));
         m.put("collateralYieldPctPerYear", risk.collateralYieldPct() * 100);
         return m;
+    }
+
+    public List<Bar> lastNiftyBars() { return lastNiftyBars; }
+
+    public double[] lastVix() { return lastVix.clone(); }
+
+    public Map<String, Map<String, Object>> lastDecisions() { return lastDecisions; }
+
+    public ExpiryCalendar calendar() { return calendar; }
+
+    /** Keeps the latest decision per underlying and stores one row per day (the last state of the day wins). */
+    private void recordDecisions(LocalDate today) {
+        Map<String, Map<String, Object>> all = new LinkedHashMap<>();
+        for (Strategy s : engine.strategies()) {
+            if (s instanceof com.stokr.core.strategy.Explainable x) all.putAll(x.decisions());
+        }
+        lastDecisions = all;
+        for (var e : all.entrySet()) {
+            Map<String, Object> d = e.getValue();
+            if ("NOT_TODAY".equals(d.get("status"))) continue;
+            try {
+                jdbc.update("INSERT INTO condor_decisions (day, underlying, status, reason, info, updated_at) VALUES (?, ?, ?, ?, ?, now()) "
+                                + "ON CONFLICT (day, underlying) DO UPDATE SET status = EXCLUDED.status, reason = EXCLUDED.reason, "
+                                + "info = EXCLUDED.info, updated_at = now()",
+                        java.sql.Date.valueOf(today), e.getKey(), d.get("status"), d.get("reason"), json.writeValueAsString(d));
+            } catch (Exception ex) {
+                log.warn("could not store the condor decision: {}", ex.getMessage());
+            }
+        }
     }
 
     public synchronized List<OpenTrade> openTrades() {
@@ -207,6 +241,9 @@ public class LiveTradingService {
         LiveMarketView view = new LiveMarketView(now, Map.of(UNDERLYING, bars), i -> dailyHistory(i, today), vix, vixPrev,
                 quotes, key -> fetchOne(key, now), calendar, model);
         engine.step(view);
+        lastNiftyBars = List.copyOf(bars);
+        lastVix = new double[]{vix, vixPrev};
+        recordDecisions(today);
         setStatus(block == null ? "RUNNING" : "ENTRIES_BLOCKED", now, block, view);
     }
 

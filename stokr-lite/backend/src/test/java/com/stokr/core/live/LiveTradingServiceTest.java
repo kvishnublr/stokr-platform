@@ -44,7 +44,8 @@ class LiveTradingServiceTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        live = new LiveTradingService(history, quotes, store, trades, settings, kill, jdbc);
+        live = new LiveTradingService(history, quotes, store, trades, settings, kill, jdbc,
+                new com.fasterxml.jackson.databind.ObjectMapper());
         ReflectionTestUtils.setField(live, "recorderEnabled", true);
         when(settings.version()).thenReturn(1L);
         when(settings.strategies()).thenReturn(List.of(new CoreSettings.StrategySetting("RANGE_EXPIRY_CONDOR", true, Map.of())));
@@ -64,6 +65,12 @@ class LiveTradingServiceTest {
         });
         live.step(now);
         assertEquals("RUNNING", live.status().get("state"));
+        Map<String, Object> d = live.lastDecisions().get("NIFTY");
+        assertNotNull(d, "the condor explains its decision every step");
+        assertNotNull(d.get("status"));
+        assertNotNull(d.get("reason"));
+        assertEquals(DAY.toString(), d.get("day"));
+        assertFalse(live.lastNiftyBars().isEmpty());
         verify(store).saveSnapshots(argThat(rows -> rows.size() == 100 && rows.stream().allMatch(r -> r.ts().equals(now))));
     }
 
