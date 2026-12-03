@@ -19,10 +19,32 @@ public final class Detectors {
     private Detectors() {
     }
 
+    // ------------------------------------------------------------------ tickets
+
+    /** Builds a sized ticket; null when no edge before charges or no size at the quoted prices. */
+    static Detection ticket(String detector, String key, String desc, double constant, double fixedPerLot, List<Detection.LegSpec> legs,
+                            int lot, int maxLots, Map<String, Object> details, OptionCosts k) {
+        double pts = Ticket.points(constant, legs, Detection.LegSpec::price);
+        if (pts <= 0) return null;
+        int lots = Ticket.lots(legs, lot, maxLots);
+        if (lots < 1) return null;
+        double perLot = Ticket.net(constant, fixedPerLot, legs, Detection.LegSpec::price, lot, 1, k);
+        double total = Ticket.net(constant, fixedPerLot, legs, Detection.LegSpec::price, lot, lots, k);
+        return new Detection(detector, key, desc, round(pts), round(perLot), lots, details, legs, constant, fixedPerLot, round(total));
+    }
+
+    static Detection.LegSpec buy(Chain.Leg l, boolean future, double w) {
+        return new Detection.LegSpec(l.symbol(), true, future, w, l.ask(), l.askQty());
+    }
+
+    static Detection.LegSpec sell(Chain.Leg l, boolean future, double w) {
+        return new Detection.LegSpec(l.symbol(), false, future, w, l.bid(), l.bidQty());
+    }
+
     // ------------------------------------------------------------------ boxes
 
-    /** Boxes on every strike pair up to {@code maxWidth} apart, both directions; only those with a positive net. */
-    public static List<Detection> boxes(Chain c, Chain.Expiry e, OptionCosts k, double rate, double maxWidth) {
+    /** Boxes on every strike pair up to {@code maxWidth} apart, both directions, with an edge before charges. */
+    public static List<Detection> boxes(Chain c, Chain.Expiry e, OptionCosts k, double rate, double maxWidth, int maxLots) {
         List<Detection> out = new ArrayList<>();
         List<Chain.Strike> s = new ArrayList<>(e.strikes().values());
         double df = Math.exp(-rate * e.years());
@@ -32,93 +54,50 @@ public final class Detectors {
                 double w = b.strike() - a.strike();
                 if (w > maxWidth) break;
                 if (!a.call().ok() || !a.put().ok() || !b.call().ok() || !b.put().ok()) continue;
-                Box buy = buyBox(a, b, df, c.lot(), k), sell = sellBox(a, b, df, c.lot(), k);
-                for (Box x : List.of(buy, sell)) {
-                    if (x.net <= 0 || x.lots < 1) continue;
-                    Map<String, Object> d = new LinkedHashMap<>();
-                    d.put("expiry", e.date().toString());
-                    d.put("k1", a.strike());
-                    d.put("k2", b.strike());
-                    d.put("price", round(x.price));
-                    d.put("fair", round(w * df));
-                    d.put("charges", round(x.charges));
-                    d.put("legs", x.legs);
-                    out.add(new Detection(Detection.BOX, "BOX " + x.side + " " + e.date() + " " + (int) a.strike() + "/" + (int) b.strike(),
-                            x.side + " box " + (int) a.strike() + "/" + (int) b.strike() + " " + e.date(), round(x.edge), round(x.net), x.lots, d));
-                }
+                String pair = (int) a.strike() + "/" + (int) b.strike();
+                Map<String, Object> d = new LinkedHashMap<>();
+                d.put("expiry", e.date().toString());
+                d.put("width", w);
+                d.put("fair", round(w * df));
+                // buy box: buy K1 call, sell K2 call, buy K2 put, sell K1 put -> receives K2-K1 at expiry
+                Detection buyBox = ticket(Detection.BOX, "BOX BUY " + e.date() + " " + pair, "Buy box " + pair, w * df,
+                        k.exercise(w, c.lot()), List.of(buy(a.call(), false, 1), sell(b.call(), false, 1), buy(b.put(), false, 1), sell(a.put(), false, 1)),
+                        c.lot(), maxLots, d, k);
+                // sell box: the reverse -> owes K2-K1 at expiry
+                Detection sellBox = ticket(Detection.BOX, "BOX SELL " + e.date() + " " + pair, "Sell box " + pair, -w * df, 0,
+                        List.of(sell(a.call(), false, 1), buy(b.call(), false, 1), sell(b.put(), false, 1), buy(a.put(), false, 1)),
+                        c.lot(), maxLots, d, k);
+                if (buyBox != null) out.add(buyBox);
+                if (sellBox != null) out.add(sellBox);
             }
         }
         return out;
     }
 
-    record Box(String side, double price, double edge, double charges, double net, int lots, List<String> legs) {
-    }
-
-    /** Buy box: buy K1 call, sell K2 call, buy K2 put, sell K1 put; pays K2-K1 at expiry. */
-    static Box buyBox(Chain.Strike a, Chain.Strike b, double df, int lot, OptionCosts k) {
-        double w = b.strike() - a.strike();
-        double cost = a.call().ask() - b.call().bid() + b.put().ask() - a.put().bid();
-        double charges = k.option(true, a.call().ask(), lot) + k.option(false, b.call().bid(), lot)
-                + k.option(true, b.put().ask(), lot) + k.option(false, a.put().bid(), lot) + k.exercise(w, lot);
-        double edge = w * df - cost;
-        long q = Math.min(Math.min(a.call().askQty(), b.call().bidQty()), Math.min(b.put().askQty(), a.put().bidQty()));
-        return new Box("BUY", cost, edge, charges, edge * lot - charges, (int) (q / lot),
-                List.of("buy " + a.call().symbol() + " @" + a.call().ask(), "sell " + b.call().symbol() + " @" + b.call().bid(),
-                        "buy " + b.put().symbol() + " @" + b.put().ask(), "sell " + a.put().symbol() + " @" + a.put().bid()));
-    }
-
-    /** Sell box: the reverse; receives the price now, owes K2-K1 at expiry. */
-    static Box sellBox(Chain.Strike a, Chain.Strike b, double df, int lot, OptionCosts k) {
-        double w = b.strike() - a.strike();
-        double got = a.call().bid() - b.call().ask() + b.put().bid() - a.put().ask();
-        double charges = k.option(false, a.call().bid(), lot) + k.option(true, b.call().ask(), lot)
-                + k.option(false, b.put().bid(), lot) + k.option(true, a.put().ask(), lot);
-        double edge = got - w * df;
-        long q = Math.min(Math.min(a.call().bidQty(), b.call().askQty()), Math.min(b.put().bidQty(), a.put().askQty()));
-        return new Box("SELL", got, edge, charges, edge * lot - charges, (int) (q / lot),
-                List.of("sell " + a.call().symbol() + " @" + a.call().bid(), "buy " + b.call().symbol() + " @" + b.call().ask(),
-                        "sell " + b.put().symbol() + " @" + b.put().bid(), "buy " + a.put().symbol() + " @" + a.put().ask()));
-    }
-
     // ------------------------------------------------------------------ conversions / reversals
 
     /** Option-built future vs the real future, for options expiring with the future. */
-    public static List<Detection> conversions(Chain c, Chain.Expiry e, OptionCosts k, double rate) {
+    public static List<Detection> conversions(Chain c, Chain.Expiry e, OptionCosts k, double rate, int maxLots) {
         List<Detection> out = new ArrayList<>();
         Chain.Leg f = c.future();
         if (f == null || !f.ok() || !e.date().equals(c.futureExpiry())) return out;
-        double growth = Math.exp(rate * e.years()), df = 1 / growth;
-        int lot = c.lot();
+        double df = Math.exp(-rate * e.years());
         for (Chain.Strike s : e.strikes().values()) {
             if (!s.call().ok() || !s.put().ok()) continue;
             double K = s.strike();
-            // conversion: sell future, buy call, sell put
-            double conv = ((f.bid() - K) - (s.call().ask() - s.put().bid()) * growth) * df;
-            double convCh = k.future(false, f.bid(), lot) + k.option(true, s.call().ask(), lot) + k.option(false, s.put().bid(), lot)
-                    + k.exercise(f.bid() - K, lot);
-            long convQ = Math.min(f.bidQty(), Math.min(s.call().askQty(), s.put().bidQty()));
-            // reversal: buy future, sell call, buy put
-            double rev = ((s.call().bid() - s.put().ask()) * growth - (f.ask() - K)) * df;
-            double revCh = k.future(true, f.ask(), lot) + k.option(false, s.call().bid(), lot) + k.option(true, s.put().ask(), lot)
-                    + k.exercise(K - f.ask(), lot);
-            long revQ = Math.min(f.askQty(), Math.min(s.call().bidQty(), s.put().askQty()));
-            add(out, "CONVERSION", K, e, conv, convCh, convQ, lot, f, s, "sell fut @" + f.bid() + ", buy CE @" + s.call().ask() + ", sell PE @" + s.put().bid());
-            add(out, "REVERSAL", K, e, rev, revCh, revQ, lot, f, s, "buy fut @" + f.ask() + ", sell CE @" + s.call().bid() + ", buy PE @" + s.put().ask());
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("expiry", e.date().toString());
+            d.put("strike", K);
+            // conversion: sell future, buy call, sell put; value = df*F - df*K - C + P
+            Detection conv = ticket(Detection.CONVERSION, "CONVERSION " + e.date() + " " + (int) K, "Conversion " + (int) K, -K * df,
+                    k.exercise(f.bid() - K, c.lot()), List.of(sell(f, true, df), buy(s.call(), false, 1), sell(s.put(), false, 1)), c.lot(), maxLots, d, k);
+            // reversal: buy future, sell call, buy put; value = df*K - df*F + C - P
+            Detection rev = ticket(Detection.CONVERSION, "REVERSAL " + e.date() + " " + (int) K, "Reversal " + (int) K, K * df,
+                    k.exercise(K - f.ask(), c.lot()), List.of(buy(f, true, df), sell(s.call(), false, 1), buy(s.put(), false, 1)), c.lot(), maxLots, d, k);
+            if (conv != null) out.add(conv);
+            if (rev != null) out.add(rev);
         }
         return out;
-    }
-
-    private static void add(List<Detection> out, String side, double K, Chain.Expiry e, double edge, double charges, long qty, int lot,
-                            Chain.Leg f, Chain.Strike s, String legs) {
-        double net = edge * lot - charges;
-        if (net <= 0 || qty < lot) return;
-        Map<String, Object> d = new LinkedHashMap<>();
-        d.put("expiry", e.date().toString());
-        d.put("strike", K);
-        d.put("charges", round(charges));
-        d.put("legs", legs);
-        out.add(new Detection(Detection.CONVERSION, side + " " + e.date() + " " + (int) K, side.toLowerCase() + " " + (int) K + " " + e.date(),
-                round(edge), round(net), (int) (qty / lot), d));
     }
 
     // ------------------------------------------------------------------ expiry-day settlement gap
@@ -147,39 +126,28 @@ public final class Detectors {
         return diff * cdf(d) + sd * pdf(d);
     }
 
-    public static List<Detection> settlementGaps(Chain c, Chain.Expiry e, Settlement st, OptionCosts k) {
+    public static List<Detection> settlementGaps(Chain c, Chain.Expiry e, Settlement st, OptionCosts k, int maxLots) {
         List<Detection> out = new ArrayList<>();
-        int lot = c.lot();
         for (Chain.Strike s : e.strikes().values()) {
             for (OptionType t : OptionType.values()) {
                 Chain.Leg l = t == OptionType.CE ? s.call() : s.put();
                 if (!l.ok()) continue;
                 double fair = expectedPayoff(st.expected(), st.sd(), s.strike(), t);
-                double live = BlackScholes.intrinsic(c.spot(), s.strike(), t);
-                double buyEdge = fair - l.ask(), sellEdge = l.bid() - fair;
-                double buyNet = buyEdge * lot - k.option(true, l.ask(), lot) - k.exercise(fair, lot);
-                double sellNet = sellEdge * lot - k.option(false, l.bid(), lot);
-                if (buyNet > 0 && l.askQty() >= lot) out.add(settle("BUY", s, t, e, l.ask(), fair, live, st, buyEdge, buyNet, l.askQty() / lot, l));
-                if (sellNet > 0 && l.bidQty() >= lot) out.add(settle("SELL", s, t, e, l.bid(), fair, live, st, sellEdge, sellNet, l.bidQty() / lot, l));
+                Map<String, Object> d = new LinkedHashMap<>();
+                d.put("fair", round(fair));
+                d.put("intrinsicAtLiveIndex", round(BlackScholes.intrinsic(c.spot(), s.strike(), t)));
+                d.put("expectedSettlement", round(st.expected()));
+                d.put("settlementSd", round(st.sd()));
+                String name = (int) s.strike() + " " + t;
+                Detection b = ticket(Detection.SETTLEMENT, "SETTLE BUY " + l.symbol(), "Buy " + name + " (settles ~" + round(fair) + ")", fair,
+                        k.exercise(fair, c.lot()), List.of(buy(l, false, 1)), c.lot(), maxLots, d, k);
+                Detection sl = ticket(Detection.SETTLEMENT, "SETTLE SELL " + l.symbol(), "Sell " + name + " (settles ~" + round(fair) + ")", -fair,
+                        0, List.of(sell(l, false, 1)), c.lot(), maxLots, d, k);
+                if (b != null) out.add(b);
+                if (sl != null) out.add(sl);
             }
         }
         return out;
-    }
-
-    private static Detection settle(String side, Chain.Strike s, OptionType t, Chain.Expiry e, double px, double fair, double live,
-                                    Settlement st, double edge, double net, long lots, Chain.Leg l) {
-        Map<String, Object> d = new LinkedHashMap<>();
-        d.put("symbol", l.symbol());
-        d.put("price", px);
-        d.put("fair", round(fair));
-        d.put("intrinsicAtLiveIndex", round(live));
-        d.put("expectedSettlement", round(st.expected()));
-        d.put("settlementSd", round(st.sd()));
-        d.put("runningAverage", round(st.average()));
-        d.put("fractionDone", round(st.fractionDone()));
-        d.put("edgeInSd", st.sd() > 0 ? round(edge / st.sd()) : null);
-        return new Detection(Detection.SETTLEMENT, "SETTLE " + side + " " + l.symbol(), side.toLowerCase() + " " + (int) s.strike() + t,
-                round(edge), round(net), (int) lots, d);
     }
 
     // ------------------------------------------------------------------ IV smile outliers
@@ -188,7 +156,7 @@ public final class Detectors {
      * Fits a quadratic smile (implied vol vs log-moneyness) to out-of-the-money mids, then flags strikes whose bid is
      * richer than the curve, or whose ask is cheaper, by at least {@code minVolPts}. Relative value, not risk-free.
      */
-    public static List<Detection> ivOutliers(Chain c, Chain.Expiry e, double rate, double minVolPts, OptionCosts k) {
+    public static List<Detection> ivOutliers(Chain c, Chain.Expiry e, double rate, double minVolPts, OptionCosts k, int maxLots) {
         List<Detection> out = new ArrayList<>();
         double t = e.years();
         if (t < 1.0 / 365) return out;
@@ -223,29 +191,22 @@ public final class Detectors {
             double model = BlackScholes.price(s0, p[2], t, rate, fv, ty);
             double ivBid = BlackScholes.impliedVol(l.bid(), s0, p[2], t, rate, ty);
             double ivAsk = BlackScholes.impliedVol(l.ask(), s0, p[2], t, rate, ty);
-            if (!Double.isNaN(ivBid) && (ivBid - fv) * 100 >= minVolPts && l.bidQty() >= lot) {
-                double edge = l.bid() - model;
-                out.add(iv("RICH", s, ty, e, l, fv, ivBid, edge, edge * lot - k.option(false, l.bid(), lot), l.bidQty() / lot));
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("expiry", e.date().toString());
+            d.put("fitVolPct", round(fv * 100));
+            d.put("bidVolPct", Double.isNaN(ivBid) ? null : round(ivBid * 100));
+            d.put("askVolPct", Double.isNaN(ivAsk) ? null : round(ivAsk * 100));
+            String name = (int) p[2] + " " + ty + " " + e.date();
+            if (!Double.isNaN(ivBid) && (ivBid - fv) * 100 >= minVolPts) {
+                Detection x = ticket(Detection.IV_OUTLIER, "IV RICH " + l.symbol(), "Rich " + name, -model, 0, List.of(sell(l, false, 1)), lot, maxLots, d, k);
+                if (x != null) out.add(x);
             }
-            if (!Double.isNaN(ivAsk) && (fv - ivAsk) * 100 >= minVolPts && l.askQty() >= lot) {
-                double edge = model - l.ask();
-                out.add(iv("CHEAP", s, ty, e, l, fv, ivAsk, edge, edge * lot - k.option(true, l.ask(), lot), l.askQty() / lot));
+            if (!Double.isNaN(ivAsk) && (fv - ivAsk) * 100 >= minVolPts) {
+                Detection x = ticket(Detection.IV_OUTLIER, "IV CHEAP " + l.symbol(), "Cheap " + name, model, 0, List.of(buy(l, false, 1)), lot, maxLots, d, k);
+                if (x != null) out.add(x);
             }
         }
         return out;
-    }
-
-    private static Detection iv(String side, Chain.Strike s, OptionType ty, Chain.Expiry e, Chain.Leg l, double fitVol, double quoteVol,
-                                double edge, double net, long lots) {
-        Map<String, Object> d = new LinkedHashMap<>();
-        d.put("symbol", l.symbol());
-        d.put("expiry", e.date().toString());
-        d.put("fitVolPct", round(fitVol * 100));
-        d.put("quoteVolPct", round(quoteVol * 100));
-        d.put("bid", l.bid());
-        d.put("ask", l.ask());
-        return new Detection(Detection.IV_OUTLIER, "IV " + side + " " + l.symbol(), side.toLowerCase() + " " + (int) s.strike() + ty + " " + e.date(),
-                round(edge), round(net), (int) lots, d);
     }
 
     /** Forward from put-call parity at the strike nearest the spot. */

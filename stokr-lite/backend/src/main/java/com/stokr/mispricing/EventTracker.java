@@ -48,7 +48,7 @@ public class EventTracker {
                 e.lastAt = at;
                 e.last = d;
                 e.snapshots++;
-                if (d.netPerLot() > e.best.netPerLot()) e.best = d;
+                if (d.netTotal() > e.best.netTotal()) e.best = d;
             }
         }
         List<Event> ended = new ArrayList<>();
@@ -67,6 +67,15 @@ public class EventTracker {
         List<Event> all = new ArrayList<>(open.values());
         open.clear();
         return all;
+    }
+
+    public boolean isOpen(String key) {
+        return open.containsKey(key);
+    }
+
+    public LocalDateTime openedAt(String key) {
+        Event e = open.get(key);
+        return e == null ? null : e.firstAt;
     }
 
     public int openCount() {

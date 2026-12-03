@@ -22,6 +22,7 @@ class IndexInstrumentsTest {
         assertEquals("CE", d.get(0).type());
         assertEquals(26000, d.get(0).strike());
         assertEquals(65, d.get(0).lotSize());
+        assertEquals(1, d.get(0).token());
         assertEquals("FUT", d.get(2).type());
         assertEquals("NIFTY", d.get(2).name());
     }

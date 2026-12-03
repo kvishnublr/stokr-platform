@@ -1,132 +1,306 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { ResponsiveContainer, ScatterChart, Scatter, XAxis, YAxis, ZAxis, Tooltip, CartesianGrid, ReferenceLine, Cell } from 'recharts';
 import client from '../../api/client';
-import { Empty, Money, Panel, Pill, Stat } from '../../components/ui';
-import { errorText, inr, num } from '../../lib/format';
+import { Empty, Money, Panel, Pill, Progress, Stat } from '../../components/ui';
+import { errorText, inr, num, pnlClass } from '../../lib/format';
 
 const NAMES = {
-  BOX: 'Box spread (taker)',
-  CONVERSION: 'Conversion / reversal vs future',
+  BOX: 'Box spread',
+  CONVERSION: 'Conversion / reversal',
   SETTLEMENT: 'Expiry settlement gap',
-  IV_OUTLIER: 'Strike off the vol smile',
-  MAKER_BOX: 'Box with a resting limit (maker)',
+  IV_OUTLIER: 'Off the vol smile',
+  MAKER_BOX: 'Box via resting limit',
 };
 const HOW = {
-  BOX: 'Buy or sell a 4-leg box at prices you could hit right now. Locks K2−K1 at expiry; valued against the liquid-fund rate.',
-  CONVERSION: 'Option-built future (call − put) vs the real future, same expiry. Locked at expiry.',
-  SETTLEMENT: 'Expiry day after 15:00: options priced off the live index while settlement is the 15:00–15:30 average.',
-  IV_OUTLIER: 'A strike priced richer or cheaper than the fitted volatility smile. Relative value, not risk-free.',
-  MAKER_BOX: 'A virtual limit on the widest leg; when the market reaches it, the other legs are taken at that moment’s prices.',
+  BOX: 'Four options that lock K2−K1 at expiry. Risk-free when all legs fill.',
+  CONVERSION: 'Option-built future vs the real future. Locked at expiry; futures STT makes it need a bigger gap.',
+  SETTLEMENT: 'Expiry day after 15:00: settlement is the 15:00–15:30 average, not the live index.',
+  IV_OUTLIER: 'One strike off the fitted smile. Relative value, not risk-free — shown, never paper-traded.',
+  MAKER_BOX: 'A virtual limit on the widest leg; filled when the market reaches it.',
 };
-const time = (s) => (s ? String(s).slice(11, 19) : '—');
-const secs = (v) => (v == null ? '—' : `${Math.round(Number(v))}s`);
+const COLORS = { BOX: 'var(--accent)', CONVERSION: 'var(--green)', SETTLEMENT: 'var(--amber)', IV_OUTLIER: 'var(--muted)', MAKER_BOX: 'var(--accent-2)' };
+const STATUS_TONE = { FILLED: 'green', PARTIAL: 'amber', MISSED: 'red', NO_PRICE: 'muted' };
+const hhmmss = (s) => (s ? String(s).slice(11, 19) : '—');
+const ageText = (ms) => (ms < 1000 ? `${ms} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`);
 
-function LiveTable({ rows }) {
-  if (!rows?.length) return <Empty>Nothing above charges right now.</Empty>;
+function FeedChip({ live }) {
+  const f = live.feed || {};
+  const stream = live.source === 'STREAM';
+  const age = f.lastMessageAgeMs ?? -1;
+  const tone = stream && age >= 0 && age < 1500 ? 'green' : live.source === 'REST' ? 'amber' : 'muted';
   return (
-    <table className="table-crystal text-sm">
-      <thead><tr><th>What</th><th className="text-right">Edge (pts)</th><th className="text-right">Net / lot</th><th className="text-right">Lots shown</th></tr></thead>
-      <tbody>{rows.map((d) => (
-        <tr key={d.key} title={JSON.stringify(d.details)}><td>{d.description}</td><td className="text-right">{num(d.edgePts)}</td><td className="text-right"><Money v={d.netPerLot} /></td><td className="text-right">{d.lots}</td></tr>
-      ))}</tbody>
-    </table>
+    <Pill tone={tone} live={tone === 'green'}>
+      {stream ? 'WebSocket' : live.source === 'REST' ? 'REST fallback' : 'Feed idle'}
+      {stream && ` · ${num(f.ticksPerSecond, 0)} ticks/s · ${age < 0 ? '—' : `${age} ms`}`}
+    </Pill>
+  );
+}
+
+function Leg({ l }) {
+  const buy = l.side === 'BUY';
+  return (
+    <div className="flex items-center justify-between text-xs py-0.5">
+      <span className="flex items-center gap-2 min-w-0">
+        <span className={`font-bold w-9 ${buy ? 't-green' : 't-red'}`}>{l.side}</span>
+        <span className="t-text-2 truncate">{l.symbol}</span>
+      </span>
+      <span className="font-mono t-text">{num(l.price)}</span>
+    </div>
+  );
+}
+
+function TicketCard({ d, threshold }) {
+  return (
+    <div className="panel panel-pad" style={{ borderLeft: `4px solid ${COLORS[d.detector]}` }}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="label">{NAMES[d.detector]}</div>
+          <div className="font-bold t-text truncate">{d.description} <span className="t-muted font-normal">{d.details?.expiry}</span></div>
+        </div>
+        <div className="text-right shrink-0">
+          <div className="text-2xl font-extrabold t-green">{inr(d.netTotal)}</div>
+          <div className="text-xs t-muted">net after all charges</div>
+        </div>
+      </div>
+      <div className="mt-3 border-t pt-2" style={{ borderColor: 'var(--panel-border)' }}>
+        {(d.legs || []).map((l) => <Leg key={l.symbol + l.side} l={l} />)}
+      </div>
+      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs t-muted">
+        <span><b className="t-text">{d.lots}</b> lots (book depth)</span>
+        <span><b className="t-text">{num(d.edgePts)}</b> pts edge</span>
+        <span><b className="t-text">{inr(d.netPerLot)}</b> / lot</span>
+        <span>open <b className="t-text">{ageText(d.ageMs || 0)}</b></span>
+        <span>bar {inr(threshold)}</span>
+      </div>
+    </div>
+  );
+}
+
+function NearMiss({ name, rows, threshold }) {
+  const best = rows?.[0];
+  return (
+    <div className="panel panel-pad">
+      <div className="flex justify-between items-baseline">
+        <div className="font-semibold t-text">{NAMES[name]}</div>
+        <div className="text-xs t-muted">needs {inr(threshold)}</div>
+      </div>
+      {!best ? (
+        <div className="text-xs t-muted mt-3">No gap above zero before charges.</div>
+      ) : (
+        <>
+          <div className="mt-2 flex justify-between text-sm">
+            <span className="t-text-2 truncate pr-2">{best.description} <span className="t-muted">{best.details?.expiry}</span></span>
+            <span className={`font-mono ${pnlClass(best.netTotal)}`}>{inr(best.netTotal)}</span>
+          </div>
+          <div className="mt-2"><Progress value={Math.max(0, best.netTotal)} max={threshold} tone={best.netTotal > threshold * 0.6 ? 'amber' : 'accent'} /></div>
+          <div className="text-xs t-muted mt-1">
+            {best.netTotal > 0 ? `${Math.round((best.netTotal / threshold) * 100)}% of the bar` : 'charges exceed the gap'} · {best.lots} lots · {num(best.edgePts)} pts
+          </div>
+          {rows.slice(1).map((r) => (
+            <div key={r.key} className="flex justify-between text-xs t-muted mt-1">
+              <span className="truncate pr-2">{r.description}</span><span className="font-mono">{inr(r.netTotal)}</span>
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
+function Timeline({ rows, thresholds }) {
+  if (!rows?.length) return <Empty>No opportunity above the bar yet today.</Empty>;
+  const series = Object.keys(NAMES).map((k) => ({ k, data: rows.filter((r) => r.detector === k).map((r) => ({ ...r, hour: Number(r.hour), net: Number(r.net), seconds: Number(r.seconds) })) })).filter((s) => s.data.length);
+  const fmtH = (h) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.round((h % 1) * 60)).padStart(2, '0')}`;
+  return (
+    <div style={{ height: 260 }}>
+      <ResponsiveContainer>
+        <ScatterChart margin={{ top: 10, right: 16, bottom: 4, left: 8 }}>
+          <CartesianGrid stroke="var(--panel-border)" />
+          <XAxis type="number" dataKey="hour" domain={[9.25, 15.5]} tickFormatter={fmtH} stroke="var(--muted)" fontSize={11} />
+          <YAxis type="number" dataKey="net" stroke="var(--muted)" fontSize={11} tickFormatter={(v) => `₹${v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v}`} />
+          <ZAxis type="number" dataKey="seconds" range={[30, 400]} />
+          <ReferenceLine y={thresholds?.CONVERSION} stroke="var(--green)" strokeDasharray="4 4" />
+          <ReferenceLine y={thresholds?.BOX} stroke="var(--accent)" strokeDasharray="4 4" />
+          <Tooltip
+            cursor={{ strokeDasharray: '3 3' }}
+            content={({ payload }) => {
+              const p = payload?.[0]?.payload;
+              if (!p) return null;
+              return (
+                <div className="panel panel-pad text-xs">
+                  <div className="font-bold t-text">{p.description}</div>
+                  <div className="t-muted">{NAMES[p.detector]} · {p.at}</div>
+                  <div className="t-green font-bold">{inr(p.net)}</div>
+                  <div className="t-muted">open {p.seconds}s</div>
+                </div>
+              );
+            }}
+          />
+          {series.map((s) => (
+            <Scatter key={s.k} name={NAMES[s.k]} data={s.data} fill={COLORS[s.k]}>
+              {s.data.map((r, i) => <Cell key={i} fillOpacity={r.seconds >= 1 ? 0.9 : 0.35} />)}
+            </Scatter>
+          ))}
+        </ScatterChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function Trades({ rows }) {
+  if (!rows?.length) return <Empty>No paper executions yet. Each opportunity above the bar is re-priced after the execution delay and logged here.</Empty>;
+  return (
+    <div className="overflow-x-auto">
+      <table className="table-crystal text-sm">
+        <thead><tr><th>Time</th><th>Trade</th><th className="text-right">Lots</th><th className="text-right">Seen</th><th className="text-right">Got</th><th>Result</th></tr></thead>
+        <tbody>{rows.map((t) => (
+          <tr key={t.id} title={t.legs}>
+            <td className="font-mono text-xs">{hhmmss(t.detected_at)}<div className="t-muted">+{t.delay_ms} ms</div></td>
+            <td><div className="t-text">{t.description}</div><div className="text-xs t-muted">{NAMES[t.detector]}</div></td>
+            <td className="text-right">{t.lots_filled}/{t.lots_seen}</td>
+            <td className="text-right font-mono">{inr(t.expected_net)}</td>
+            <td className={`text-right font-mono font-bold ${pnlClass(t.realized_net)}`}>{inr(t.realized_net)}</td>
+            <td><Pill tone={STATUS_TONE[t.status] || 'muted'}>{t.status}</Pill></td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </div>
   );
 }
 
 export default function Mispricing() {
-  const [detector, setDetector] = useState('');
-  const [catchable, setCatchable] = useState(true);
-  const st = useQuery({ queryKey: ['mispricing'], queryFn: () => client.get('/mispricing/status').then((r) => r.data), refetchInterval: 5000 });
-  const ev = useQuery({
-    queryKey: ['mispricing-events', detector, catchable],
-    queryFn: () => client.get('/mispricing/events', { params: { days: 7, detector: detector || undefined, catchableOnly: catchable } }).then((r) => r.data),
-    refetchInterval: 30000,
-  });
-  if (st.isLoading) return <div className="t-muted">Loading…</div>;
-  if (st.isError) return <Panel><div className="t-red">{errorText(st.error)}</div></Panel>;
-  const s = st.data;
-  const l = s.live || {};
-  const sum = s.summary || {};
-  const det = Object.fromEntries((sum.detectors || []).map((d) => [d.detector, d]));
+  const [days, setDays] = useState(1);
+  const lv = useQuery({ queryKey: ['mispricing-live'], queryFn: () => client.get('/mispricing/live').then((r) => r.data), refetchInterval: 1000 });
+  const st = useQuery({ queryKey: ['mispricing'], queryFn: () => client.get('/mispricing/status').then((r) => r.data), refetchInterval: 15000 });
+  const tl = useQuery({ queryKey: ['mispricing-timeline'], queryFn: () => client.get('/mispricing/timeline').then((r) => r.data), refetchInterval: 15000 });
+  const tr = useQuery({ queryKey: ['mispricing-trades', days], queryFn: () => client.get('/mispricing/trades', { params: { days } }).then((r) => r.data), refetchInterval: 5000 });
+
+  if (lv.isLoading) return <div className="t-muted">Loading…</div>;
+  if (lv.isError) return <Panel><div className="t-red">{errorText(lv.error)}</div></Panel>;
+  const l = lv.data.live || {};
+  const set = lv.data.settings || {};
+  const th = set.thresholds || {};
+  const paper = st.data?.paper || {};
+  const today = paper.today || {};
+  const period = paper.period || {};
+  const det = Object.fromEntries((st.data?.summary?.detectors || []).map((d) => [d.detector, d]));
   const running = l.state === 'RUNNING';
+  const opps = l.opportunities || [];
+  const fillRate = Number(today.trades) ? Math.round((Number(today.filled) / Number(today.trades)) * 100) : null;
+
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="label">NIFTY options · real bid/ask every ~2 seconds · records only, never trades</div>
-          <h1 className="text-3xl font-extrabold t-text mt-1">Mispricing Monitor</h1>
+      {/* hero */}
+      <div className="panel panel-pad" style={{ background: 'linear-gradient(135deg, var(--accent-soft), transparent 60%)' }}>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <div className="label">NIFTY options · streaming depth · checks 4× a second · paper only</div>
+            <h1 className="text-3xl font-extrabold t-text mt-1">Mispricing Monitor</h1>
+            <div className="text-sm t-muted mt-1">
+              Alerts only when net after brokerage, STT, exchange, stamp, SEBI and GST clears{' '}
+              <b className="t-text">{inr(th.BOX)}</b> on a box or <b className="t-text">{inr(th.CONVERSION)}</b> on a conversion, at the size the book actually shows.
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2 items-center">
+            <Pill tone="accent">PAPER</Pill>
+            <Pill tone={running ? 'green' : l.state === 'WAITING' ? 'amber' : 'muted'} live={running}>
+              {running ? `Live ${hhmmss(l.at)}` : l.state === 'NOT_STARTED' ? 'Starts 09:15' : l.state}
+            </Pill>
+            {running && <FeedChip live={l} />}
+            {l.spot && <Pill tone="muted">NIFTY {num(l.spot)}</Pill>}
+            {l.future?.basis != null && <Pill tone="muted">basis {num(l.future.basis)}</Pill>}
+          </div>
         </div>
-        <div className="flex flex-wrap gap-2 items-center">
-          <Pill tone="accent">PAPER</Pill>
-          <Pill tone={running ? 'green' : l.state === 'WAITING' ? 'amber' : 'muted'} live={running}>{running ? `Live ${time(l.at)}` : l.state === 'NOT_STARTED' ? 'Starts 09:15' : l.state}</Pill>
-          {l.spot && <Pill tone="muted">NIFTY {num(l.spot)}</Pill>}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-5">
+          <Stat label="Paper P&L today" value={<span className={pnlClass(today.realized)}>{inr(today.realized ?? 0)}</span>} sub={`${today.trades ?? 0} trades · ${today.wins ?? 0} won · ${today.losses ?? 0} lost`} />
+          <Stat label="Paper P&L 7 days" value={<span className={pnlClass(period.realized)}>{inr(period.realized ?? 0)}</span>} sub={`expected ${inr(period.expected ?? 0)} when seen`} />
+          <Stat label="Fill rate today" value={fillRate == null ? '—' : `${fillRate}%`} sub={`still there ${set.execDelayMs ?? 700} ms after seen`} />
+          <Stat label="Live now" value={opps.length} sub={`${l.evaluationsToday ?? 0} checks today · ${l.instruments ?? 0} contracts`} />
         </div>
       </div>
       {l.problem && <div className="panel panel-pad t-amber text-sm">⚠️ {l.problem}</div>}
+      {running && l.feed?.problem && l.source !== 'STREAM' && <div className="panel panel-pad t-amber text-xs">Stream: {l.feed.problem}</div>}
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <Stat label="Snapshots today" value={l.snapshotsToday ?? 0} sub={`${l.instruments ?? 0} contracts each · ${l.errorsToday ?? 0} errors`} />
-        <Stat label="Expiries watched" value={(l.expiries || []).map((e) => e.date.slice(5)).join(' · ') || '—'} sub={`lot ${l.lot ?? '—'}`} />
-        <Stat label="Gaps open now" value={l.openEvents ?? 0} sub="being timed" />
-        <Stat label="Maker test" value={l.maker ? `${l.maker.filled} filled` : '—'} sub={l.maker ? `${l.maker.placed} placed · ${l.maker.resting} resting · ${l.maker.expired} expired` : ''} />
-      </div>
+      {/* live tickets */}
+      <Panel title="Opportunities above the bar — live" right={<span className="text-xs t-muted">updates every second</span>}>
+        {opps.length ? (
+          <div className="grid gap-4 lg:grid-cols-2">{opps.map((d) => <TicketCard key={d.key} d={d} threshold={th[d.detector]} />)}</div>
+        ) : (
+          <Empty>{running ? 'Nothing clears the bar right now — the closest gaps are below.' : 'The monitor runs 09:15–15:30 on trading days.'}</Empty>
+        )}
+      </Panel>
+
+      {/* near misses */}
+      {running && (
+        <div>
+          <div className="label mb-2">Closest to the bar right now</div>
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            {['BOX', 'CONVERSION', 'SETTLEMENT', 'IV_OUTLIER'].map((k) => <NearMiss key={k} name={k} rows={l.nearMisses?.[k]} threshold={th[k]} />)}
+          </div>
+        </div>
+      )}
 
       {l.settlement && (
         <Panel title="Expiry settlement (live)">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
             <Stat label="Live index" value={num(l.settlement.spot)} />
-            <Stat label="Average since 15:00" value={num(l.settlement.runningAverage)} sub={`${Math.round(l.settlement.fractionDone * 100)}% of the window done`} />
+            <Stat label="Average since 15:00" value={num(l.settlement.runningAverage)} sub={`${Math.round(l.settlement.fractionDone * 100)}% of the window`} />
             <Stat label="Expected settlement" value={num(l.settlement.expected)} sub={`± ${num(l.settlement.sd)} (1 sd)`} />
-            <Stat label="Live − expected" value={num(l.settlement.spot - l.settlement.expected)} sub="options priced off the live index are off by about delta × this" />
+            <Stat label="Live − expected" value={num(l.settlement.spot - l.settlement.expected)} sub="ATM options are off by ~half of this" />
           </div>
         </Panel>
       )}
 
-      <Panel title="Last 7 days" right={<span className="text-xs t-muted">catchable = still there {sum.catchableSnapshots ?? 3}+ snapshots in a row (~4s+)</span>}>
-        <table className="table-crystal text-sm">
-          <thead><tr><th>Detector</th><th className="text-right">Gaps seen</th><th className="text-right">Catchable</th><th className="text-right">₹ if all catchable taken (1 lot)</th><th className="text-right">Median life</th><th className="text-right">Best ₹/lot</th></tr></thead>
-          <tbody>{Object.keys(NAMES).map((k) => {
-            const d = det[k] || {};
-            return (
-              <tr key={k}><td><div className="font-semibold">{NAMES[k]}</div><div className="text-xs t-muted">{HOW[k]}</div></td>
-                <td className="text-right">{d.events ?? 0}</td>
-                <td className="text-right">{k === 'MAKER_BOX' ? `${d.positive ?? 0} won` : d.catchable ?? 0}</td>
-                <td className="text-right">{k === 'MAKER_BOX' ? <Money v={d.positive_net != null ? Number((d.avg_net || 0) * (d.events || 0)) : 0} /> : <Money v={d.catchable_net ?? 0} />}</td>
-                <td className="text-right">{k === 'MAKER_BOX' ? '—' : secs(d.median_seconds)}</td>
-                <td className="text-right">{d.best_net != null ? inr(d.best_net) : '—'}</td></tr>
-            );
-          })}</tbody>
-        </table>
-        <div className="text-xs t-muted mt-2">Maker row: total ₹ is the sum of every simulated fill, wins and losses, after the other legs were taken at the prices at fill time.</div>
-      </Panel>
-
-      <div className="grid lg:grid-cols-2 gap-5">
-        {['BOX', 'CONVERSION', 'SETTLEMENT', 'IV_OUTLIER'].map((k) => (
-          <Panel key={k} title={`Now: ${NAMES[k]}`}><LiveTable rows={l.now?.[k]} /></Panel>
-        ))}
+      <div className="grid gap-5 xl:grid-cols-5">
+        <Panel title="Today's opportunities" className="xl:col-span-3" right={<span className="text-xs t-muted">dot size = seconds open · faded = gone in &lt;1 s</span>}>
+          <Timeline rows={tl.data} thresholds={th} />
+        </Panel>
+        <Panel title="By kind (7 days)" className="xl:col-span-2">
+          <table className="table-crystal text-sm">
+            <thead><tr><th>Kind</th><th className="text-right">Seen</th><th className="text-right">≥1 s</th><th className="text-right">Paper P&L</th></tr></thead>
+            <tbody>{['BOX', 'CONVERSION', 'SETTLEMENT', 'MAKER_BOX', 'IV_OUTLIER'].map((k) => {
+              const d = det[k] || {};
+              const p = (paper.byDetector || []).find((x) => x.detector === k) || {};
+              return (
+                <tr key={k} title={HOW[k]}>
+                  <td><span className="inline-block w-2 h-2 rounded-full mr-2" style={{ background: COLORS[k] }} />{NAMES[k]}</td>
+                  <td className="text-right">{d.events ?? 0}</td>
+                  <td className="text-right">{d.catchable ?? 0}</td>
+                  <td className={`text-right font-mono ${pnlClass(p.realized)}`}>{k === 'IV_OUTLIER' ? '—' : inr(p.realized ?? 0)}</td>
+                </tr>
+              );
+            })}</tbody>
+          </table>
+          <div className="text-xs t-muted mt-3">Maker: {l.maker ? `${l.maker.placed} placed · ${l.maker.filled} filled · ${l.maker.resting} resting` : '—'}</div>
+        </Panel>
       </div>
 
-      <Panel title="Recorded gaps (7 days, best first)" right={
-        <div className="flex gap-2 items-center text-sm">
-          <select className="input" value={detector} onChange={(e) => setDetector(e.target.value)}>
-            <option value="">All detectors</option>
-            {Object.entries(NAMES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-          </select>
-          <label className="flex items-center gap-1"><input type="checkbox" checked={catchable} onChange={(e) => setCatchable(e.target.checked)} /> catchable only</label>
-        </div>
+      <Panel title="Paper executions" right={
+        <div className="flex gap-1">{[1, 7].map((d) => <button key={d} className={`pill ${days === d ? 'pill-accent' : 'pill-muted'}`} onClick={() => setDays(d)}>{d === 1 ? 'Today' : '7 days'}</button>)}</div>
       }>
-        {!ev.data?.length ? <Empty>No gaps recorded yet.</Empty> : (
-          <table className="table-crystal text-sm">
-            <thead><tr><th>Day</th><th>Seen</th><th>What</th><th className="text-right">Lasted</th><th className="text-right">Edge</th><th className="text-right">Best ₹/lot</th><th className="text-right">Lots</th></tr></thead>
-            <tbody>{ev.data.map((e) => (
-              <tr key={e.id} title={e.details}><td>{e.day}</td><td>{time(e.first_at)}–{time(e.last_at)}</td><td>{e.description}</td><td className="text-right">{secs(e.seconds)} ({e.snapshots})</td><td className="text-right">{num(e.best_edge_pts)}</td><td className="text-right"><Money v={e.best_net} /></td><td className="text-right">{e.lots}</td></tr>
-            ))}</tbody>
-          </table>
-        )}
+        <div className="text-xs t-muted mb-3">
+          Each new opportunity is re-priced {set.execDelayMs ?? 700} ms after it is seen — buys at the ask, sells at the bid, size limited by the book then. "Got" is what that would really have paid after all charges.
+        </div>
+        <Trades rows={tr.data} />
       </Panel>
 
-      <Panel title="Charges used (per leg)">
-        <div className="text-sm t-2">Brokerage ₹{s.charges?.brokeragePerOrder}/order · STT on option sell {(s.charges?.sttOptionSell * 100).toFixed(3)}% · on exercise {(s.charges?.sttExercise * 100).toFixed(3)}% · on futures sell {(s.charges?.sttFutureSell * 100).toFixed(3)}% · exchange, SEBI, stamp and 18% GST included. Money tied up is valued at the liquid-fund rate, so an edge means “better than leaving it in the liquid ETF”.</div>
+      <Panel title="How it decides">
+        <div className="grid gap-4 md:grid-cols-2 text-sm">
+          <div className="space-y-2">
+            {Object.keys(NAMES).map((k) => (
+              <div key={k}><b className="t-text">{NAMES[k]}</b> <span className="t-muted">— bar {inr(th[k])}. {HOW[k]}</span></div>
+            ))}
+          </div>
+          <div className="space-y-1 t-muted">
+            <div>Up to <b className="t-text">{set.maxLots}</b> lots, never more than every leg's best price shows.</div>
+            <div>Money tied up valued at <b className="t-text">{num((set.rate || 0) * 100, 1)}%</b> a year (liquid fund).</div>
+            {set.charges && (
+              <div>Charges: brokerage {inr(set.charges.brokeragePerOrder)}/order · STT sell {num(set.charges.sttOptionSell * 100, 3)}% · exercise {num(set.charges.sttExercise * 100, 3)}% · futures sell {num(set.charges.sttFutureSell * 100, 3)}% · exchange {num(set.charges.exchangeOption * 100, 5)}% · GST {num(set.charges.gst * 100, 0)}%.</div>
+            )}
+            <div>Never places orders.</div>
+          </div>
+        </div>
       </Panel>
     </div>
   );

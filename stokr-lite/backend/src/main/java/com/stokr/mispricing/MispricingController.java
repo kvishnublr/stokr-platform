@@ -18,8 +18,8 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class MispricingController {
 
-    /** Snapshots an event must last to count as catchable by a 2-second loop (about 4+ seconds). */
-    static final int CATCHABLE_SNAPSHOTS = 3;
+    /** Seconds an opportunity must stay open to count as catchable by an automated order (round trip ~0.5 s). */
+    static final double CATCHABLE_SECONDS = 1.0;
 
     private final MispricingMonitor monitor;
     private final JdbcTemplate jdbc;
@@ -29,9 +29,16 @@ public class MispricingController {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("mode", "PAPER");
         m.put("live", monitor.live());
-        m.put("charges", monitor.costs());
+        m.put("settings", monitor.settings());
         m.put("summary", summary(7));
+        m.put("paper", paper(7));
         return m;
+    }
+
+    /** In-memory live state only (no database), cheap enough to poll every second. */
+    @GetMapping("/api/mispricing/live")
+    public Map<String, Object> live() {
+        return Map.of("live", monitor.live(), "settings", monitor.settings());
     }
 
     @GetMapping("/api/mispricing/summary")
@@ -39,23 +46,23 @@ public class MispricingController {
         Date from = Date.valueOf(LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1)));
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("from", from.toString());
-        m.put("catchableSnapshots", CATCHABLE_SNAPSHOTS);
+        m.put("catchableSeconds", CATCHABLE_SECONDS);
         m.put("days", jdbc.queryForList("SELECT day, snapshots, errors, last_error FROM mispricing_days WHERE day >= ? ORDER BY day DESC", from));
         m.put("detectors", jdbc.queryForList("""
                 SELECT detector, count(*) AS events,
-                       count(*) FILTER (WHERE snapshots >= ?) AS catchable,
-                       round(coalesce(sum(best_net) FILTER (WHERE snapshots >= ?), 0)::numeric) AS catchable_net,
+                       count(*) FILTER (WHERE extract(epoch FROM last_at - first_at) >= ?) AS catchable,
+                       round(coalesce(sum(best_net) FILTER (WHERE extract(epoch FROM last_at - first_at) >= ?), 0)::numeric) AS catchable_net,
                        round(coalesce(sum(best_net) FILTER (WHERE best_net > 0), 0)::numeric) AS positive_net,
                        count(*) FILTER (WHERE best_net > 0) AS positive,
                        round(avg(best_net)::numeric, 1) AS avg_net,
                        round(max(best_net)::numeric, 1) AS best_net,
                        round((percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM last_at - first_at)))::numeric, 1) AS median_seconds,
                        round(max(extract(epoch FROM last_at - first_at))::numeric) AS max_seconds
-                FROM mispricing_events WHERE day >= ? GROUP BY detector ORDER BY detector""", CATCHABLE_SNAPSHOTS, CATCHABLE_SNAPSHOTS, from));
+                FROM mispricing_events WHERE day >= ? GROUP BY detector ORDER BY detector""", CATCHABLE_SECONDS, CATCHABLE_SECONDS, from));
         m.put("byDay", jdbc.queryForList("""
-                SELECT day, detector, count(*) AS events, count(*) FILTER (WHERE snapshots >= ?) AS catchable,
-                       round(coalesce(sum(best_net) FILTER (WHERE snapshots >= ?), 0)::numeric) AS catchable_net
-                FROM mispricing_events WHERE day >= ? GROUP BY day, detector ORDER BY day DESC, detector""", CATCHABLE_SNAPSHOTS, CATCHABLE_SNAPSHOTS, from));
+                SELECT day, detector, count(*) AS events, count(*) FILTER (WHERE extract(epoch FROM last_at - first_at) >= ?) AS catchable,
+                       round(coalesce(sum(best_net) FILTER (WHERE extract(epoch FROM last_at - first_at) >= ?), 0)::numeric) AS catchable_net
+                FROM mispricing_events WHERE day >= ? GROUP BY day, detector ORDER BY day DESC, detector""", CATCHABLE_SECONDS, CATCHABLE_SECONDS, from));
         return m;
     }
 
@@ -66,7 +73,50 @@ public class MispricingController {
         return jdbc.queryForList("""
                 SELECT id, day, detector, description, first_at, last_at, snapshots, best_net, last_net, best_edge_pts, lots, details,
                        extract(epoch FROM last_at - first_at) AS seconds
-                FROM mispricing_events WHERE day >= ? AND (CAST(? AS VARCHAR) IS NULL OR detector = CAST(? AS VARCHAR)) AND snapshots >= ?
-                ORDER BY best_net DESC LIMIT 200""", from, detector, detector, catchableOnly ? CATCHABLE_SNAPSHOTS : 1);
+                FROM mispricing_events WHERE day >= ? AND (CAST(? AS VARCHAR) IS NULL OR detector = CAST(? AS VARCHAR)) AND extract(epoch FROM last_at - first_at) >= ?
+                ORDER BY best_net DESC LIMIT 200""", from, detector, detector, catchableOnly ? CATCHABLE_SECONDS : 0);
+    }
+
+    /** Paper executions: what the opportunities actually paid when re-priced after the execution delay. */
+    @GetMapping("/api/mispricing/paper")
+    public Map<String, Object> paper(@RequestParam(defaultValue = "7") int days) {
+        Date from = Date.valueOf(LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1)));
+        Date today = Date.valueOf(LocalDate.now(MarketCalendar.IST));
+        Map<String, Object> m = new LinkedHashMap<>();
+        String agg = """
+                SELECT count(*) AS trades, count(*) FILTER (WHERE status IN ('FILLED','PARTIAL')) AS filled,
+                       count(*) FILTER (WHERE status = 'MISSED') AS missed,
+                       round(coalesce(sum(realized_net), 0)::numeric) AS realized,
+                       round(coalesce(sum(expected_net), 0)::numeric) AS expected,
+                       count(*) FILTER (WHERE realized_net > 0) AS wins, count(*) FILTER (WHERE realized_net < 0) AS losses
+                FROM mispricing_trades WHERE day >= ?""";
+        m.put("today", jdbc.queryForMap(agg, today));
+        m.put("period", jdbc.queryForMap(agg, from));
+        m.put("byDetector", jdbc.queryForList("""
+                SELECT detector, count(*) AS trades, count(*) FILTER (WHERE status IN ('FILLED','PARTIAL')) AS filled,
+                       round(coalesce(sum(realized_net), 0)::numeric) AS realized, round(coalesce(sum(expected_net), 0)::numeric) AS expected
+                FROM mispricing_trades WHERE day >= ? GROUP BY detector ORDER BY detector""", from));
+        m.put("byDay", jdbc.queryForList("""
+                SELECT day, round(coalesce(sum(realized_net), 0)::numeric) AS realized, count(*) AS trades
+                FROM mispricing_trades WHERE day >= ? GROUP BY day ORDER BY day""", from));
+        return m;
+    }
+
+    @GetMapping("/api/mispricing/trades")
+    public List<Map<String, Object>> trades(@RequestParam(defaultValue = "1") int days) {
+        Date from = Date.valueOf(LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1)));
+        return jdbc.queryForList("""
+                SELECT id, day, detector, description, detected_at, executed_at, delay_ms, lots_seen, lots_filled,
+                       expected_net, realized_net, status, legs
+                FROM mispricing_trades WHERE day >= ? ORDER BY executed_at DESC LIMIT 200""", from);
+    }
+
+    /** Today's opportunities for a time chart: when, how much, how long. */
+    @GetMapping("/api/mispricing/timeline")
+    public List<Map<String, Object>> timeline() {
+        return jdbc.queryForList("""
+                SELECT detector, description, to_char(first_at, 'HH24:MI:SS') AS at, extract(epoch FROM first_at::time) / 3600 AS hour,
+                       round(best_net::numeric) AS net, round(extract(epoch FROM last_at - first_at)::numeric, 1) AS seconds
+                FROM mispricing_events WHERE day = ? ORDER BY best_net DESC LIMIT 600""", Date.valueOf(LocalDate.now(MarketCalendar.IST)));
     }
 }

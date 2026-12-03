@@ -33,7 +33,7 @@ public class KiteInstruments {
     private volatile List<IndexDerivative> indexDerivatives = List.of();
 
     /** An index option or future from the NFO list (type CE, PE or FUT; strike 0 for futures). */
-    public record IndexDerivative(String name, String tradingSymbol, LocalDate expiry, double strike, String type, int lotSize) {}
+    public record IndexDerivative(String name, String tradingSymbol, LocalDate expiry, double strike, String type, int lotSize, long token) {}
 
     public synchronized List<FuturesInstrument> stockFutures(LocalDate today) throws Exception {
         load(today);
@@ -79,7 +79,7 @@ public class KiteInstruments {
             if (expiry.isBefore(today)) continue;
             String type = "NFO-FUT".equals(seg) ? "FUT" : f[col.get("instrument_type")];
             out.add(new IndexDerivative(name, f[col.get("tradingsymbol")], expiry, Double.parseDouble(f[col.get("strike")]),
-                    type, Integer.parseInt(f[col.get("lot_size")])));
+                    type, Integer.parseInt(f[col.get("lot_size")]), Long.parseLong(f[col.get("instrument_token")])));
         }
         return out;
     }

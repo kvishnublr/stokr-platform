@@ -54,8 +54,8 @@ class DetectorsTest {
         Chain.Expiry e = fairExpiry(26000, 0.12, 5 / 365.0, 0.5, 25500, 26500);
         double fwd = 26000;
         Chain c = chain(e, 25980, new Chain.Leg("FUT", fwd - 0.5, fwd + 0.5, 10 * LOT, 10 * LOT));
-        assertTrue(Detectors.boxes(c, e, OptionCosts.defaults(), R, 1000).isEmpty());
-        assertTrue(Detectors.conversions(c, e, OptionCosts.defaults(), R).isEmpty());
+        assertTrue(Detectors.boxes(c, e, OptionCosts.defaults(), R, 1000, 10).isEmpty());
+        assertTrue(Detectors.conversions(c, e, OptionCosts.defaults(), R, 10).isEmpty());
     }
 
     @Test
@@ -65,7 +65,7 @@ class DetectorsTest {
         double c = s.call().mid();
         e.strikes().put(25800.0, new Chain.Strike(25800, leg(s.call().symbol(), c - 12, 0.5), s.put())); // call 12 points cheap
         Chain ch = chain(e, 25980, null);
-        List<Detection> d = Detectors.boxes(ch, e, OptionCosts.defaults(), R, 1000);
+        List<Detection> d = Detectors.boxes(ch, e, OptionCosts.defaults(), R, 1000, 10);
         assertFalse(d.isEmpty());
         Detection best = d.stream().max((a, b) -> Double.compare(a.netPerLot(), b.netPerLot())).orElseThrow();
         assertTrue(best.key().startsWith("BOX BUY"), best.key());
@@ -77,11 +77,11 @@ class DetectorsTest {
     @Test
     void richFutureMakesAConversion() {
         Chain.Expiry e = fairExpiry(26000, 0.12, 5 / 365.0, 0.5, 25800, 26200);
-        // 15 points rich is not enough: STT on the futures sale (0.05% of ~17 lakh) eats it
+        // 15 points rich does not clear Rs 1,000 even at 10 lots: STT on the futures sale (0.05% of ~17 lakh a lot) eats most of it
         Chain c15 = chain(e, 25980, new Chain.Leg("FUT", 26015, 26016, 10 * LOT, 10 * LOT));
-        assertTrue(Detectors.conversions(c15, e, OptionCosts.defaults(), R).isEmpty());
+        assertTrue(Detectors.conversions(c15, e, OptionCosts.defaults(), R, 10).stream().allMatch(x -> x.netTotal() < 1000));
         Chain c = chain(e, 25980, new Chain.Leg("FUT", 26030, 26031, 10 * LOT, 10 * LOT)); // 30 points rich
-        List<Detection> d = Detectors.conversions(c, e, OptionCosts.defaults(), R);
+        List<Detection> d = Detectors.conversions(c, e, OptionCosts.defaults(), R, 10);
         assertFalse(d.isEmpty());
         assertTrue(d.stream().allMatch(x -> x.key().startsWith("CONVERSION")));
         assertTrue(d.get(0).edgePts() > 27);
@@ -98,7 +98,7 @@ class DetectorsTest {
         TreeMap<Double, Chain.Strike> m = new TreeMap<>();
         m.put(26000.0, new Chain.Strike(26000, new Chain.Leg("C26000", 58, 59, 10 * LOT, 10 * LOT), new Chain.Leg("P26000", 0.05, 0.1, 10 * LOT, 10 * LOT)));
         Chain.Expiry e = new Chain.Expiry(EXP, 10 / (365.0 * 24 * 60), m);
-        List<Detection> d = Detectors.settlementGaps(chain(e, 26060, null), e, st, OptionCosts.defaults());
+        List<Detection> d = Detectors.settlementGaps(chain(e, 26060, null), e, st, OptionCosts.defaults(), 10);
         Detection sell = d.stream().filter(x -> x.key().startsWith("SETTLE SELL C26000")).findFirst().orElseThrow();
         assertTrue(sell.edgePts() > 30, "edge " + sell.edgePts());
     }
@@ -109,7 +109,7 @@ class DetectorsTest {
         Chain.Strike s = e.strikes().get(26400.0);
         double mid = s.call().mid();
         e.strikes().put(26400.0, new Chain.Strike(26400, leg(s.call().symbol(), mid + 25, 0.3), s.put())); // ~2.5 vol points above the smile
-        List<Detection> d = Detectors.ivOutliers(chain(e, 25980, null), e, R, 1.5, OptionCosts.defaults());
+        List<Detection> d = Detectors.ivOutliers(chain(e, 25980, null), e, R, 1.5, OptionCosts.defaults(), 10);
         assertTrue(d.stream().anyMatch(x -> x.key().equals("IV RICH C26400")), d.toString());
         assertTrue(d.stream().noneMatch(x -> x.key().contains("C26300") || x.key().contains("C26500")), d.toString());
     }
@@ -155,5 +155,41 @@ class DetectorsTest {
         assertEquals(2, ended.get(0).snapshots);
         assertEquals(2, ended.get(0).seconds());
         assertEquals(150, ended.get(0).best.netPerLot());
+    }
+
+    @Test
+    void ticketIsSizedToTheBookAndRepricesConsistently() {
+        Chain.Expiry e = fairExpiry(26000, 0.12, 5 / 365.0, 0.5, 25500, 26500);
+        Chain.Strike s = e.strikes().get(25800.0);
+        // cheap call but only 3 lots offered on it
+        e.strikes().put(25800.0, new Chain.Strike(25800, new Chain.Leg(s.call().symbol(), s.call().mid() - 12.5, s.call().mid() - 11.5, 10 * LOT, 3 * LOT), s.put()));
+        Chain ch = chain(e, 25980, null);
+        Detection best = Detectors.boxes(ch, e, OptionCosts.defaults(), R, 1000, 10).stream()
+                .max((a, b) -> Double.compare(a.netTotal(), b.netTotal())).orElseThrow();
+        assertEquals(3, best.lots());
+        assertEquals(4, best.legs().size());
+        assertTrue(best.netTotal() > best.netPerLot() * 3, "brokerage is per order, so size spreads it");
+        // re-pricing at the same prices gives the same net
+        double again = Ticket.net(best.constant(), best.fixedPerLot(), best.legs(), Detection.LegSpec::price, LOT, 3, OptionCosts.defaults());
+        assertEquals(best.netTotal(), again, 1.0);
+        // max lots caps the size
+        Detection capped = Detectors.boxes(ch, e, OptionCosts.defaults(), R, 1000, 2).stream()
+                .filter(d -> d.key().equals(best.key())).findFirst().orElseThrow();
+        assertEquals(2, capped.lots());
+    }
+
+    @Test
+    void tickFeedParsesFullAndIndexPackets() {
+        byte[] index = new byte[28];
+        java.nio.ByteBuffer.wrap(index).putInt(0, 256265).putInt(4, 2598045);
+        java.nio.ByteBuffer msg = TickFeed.message(List.of(TickFeed.fullPacket(12345, 101.5, 101.25, 650, 101.75, 1300), index));
+        var books = TickFeed.parse(msg, 7);
+        TickFeed.Book b = books.get(12345L);
+        assertEquals(101.25, b.bid(), 1e-9);
+        assertEquals(101.75, b.ask(), 1e-9);
+        assertEquals(650, b.bidQty());
+        assertEquals(1300, b.askQty());
+        assertEquals(25980.45, books.get(256265L).ltp(), 1e-9);
+        assertTrue(TickFeed.parse(java.nio.ByteBuffer.wrap(new byte[]{0}), 1).isEmpty()); // heartbeat
     }
 }

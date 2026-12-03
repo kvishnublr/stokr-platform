@@ -18,10 +18,13 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -30,10 +33,11 @@ import java.util.Set;
 import java.util.TreeMap;
 
 /**
- * PAPER-only NIFTY option mispricing monitor. Every ~2 seconds in market hours it reads best bid/ask (with size) for
- * the nearest weekly expiry (+/- {@code strikesWeekly} strikes), the monthly expiry (+/- {@code strikesMonthly}),
- * the near future and the index, runs the detectors and records how often real, tradeable gaps appear and how long
- * they last. It never places orders.
+ * PAPER-only NIFTY option mispricing monitor. Prices stream in over Kite's WebSocket (full depth); every
+ * {@code evalMs} the detectors run on the latest book (REST quotes every 2 s if the stream is down). An opportunity
+ * counts only when its net after all charges, at the size every leg shows, clears the threshold for its kind (box
+ * Rs 500, conversion Rs 1,000 by default). Each new opportunity is "executed" on paper {@code execDelayMs} later at the
+ * prices then, which is what a real order would meet; that realised result is the honest score. Never places orders.
  */
 @Slf4j
 @Service
@@ -42,13 +46,15 @@ public class MispricingMonitor {
 
     static final String INDEX = "NIFTY";
     static final String SPOT = "NSE:NIFTY 50";
-    static final LocalTime OPEN = LocalTime.of(9, 15, 10), CLOSE = LocalTime.of(15, 29, 55);
+    static final long SPOT_TOKEN = 256265;
+    static final LocalTime OPEN = LocalTime.of(9, 15, 5), CLOSE = LocalTime.of(15, 29, 58);
     static final LocalTime SETTLE_START = LocalTime.of(15, 0);
     static final int MAX_EVENTS_PER_DETECTOR_PER_DAY = 3000;
 
     private final KiteInstruments instruments;
     private final KiteQuoteClient quotes;
     private final ZerodhaSession zerodha;
+    private final TickFeed feed;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
 
@@ -64,8 +70,18 @@ public class MispricingMonitor {
     double boxMaxWidth;
     @Value("${stokr.mispricing.iv-min-vol-pts:1.5}")
     double ivMinVolPts;
-    @Value("${stokr.mispricing.maker-target-net:150}")
-    double makerTargetNet;
+    @Value("${stokr.mispricing.max-lots:10}")
+    int maxLots;
+    @Value("${stokr.mispricing.min-net-box:500}")
+    double minNetBox;
+    @Value("${stokr.mispricing.min-net-conversion:1000}")
+    double minNetConversion;
+    @Value("${stokr.mispricing.min-net-settlement:500}")
+    double minNetSettlement;
+    @Value("${stokr.mispricing.min-net-iv:500}")
+    double minNetIv;
+    @Value("${stokr.mispricing.exec-delay-ms:700}")
+    long execDelayMs;
     @Value("${stokr.mispricing.stt-option-sell:0.0015}")
     double sttOptionSell;
     @Value("${stokr.mispricing.stt-exercise:0.0015}")
@@ -81,12 +97,18 @@ public class MispricingMonitor {
     private List<KiteInstruments.IndexDerivative> universe = List.of();
     private double center = Double.NaN, step = 50;
     private LocalDate weekly, monthly;
-    private String futureSymbol;
-    private final List<double[]> spotPath = new ArrayList<>(); // {epoch second, spot} from 14:55
+    private KiteInstruments.IndexDerivative future;
+    private final List<double[]> spotPath = new ArrayList<>(); // {epoch millis, spot} from 14:55
     private final Map<String, Integer> savedToday = new HashMap<>();
-    private int snapshotsToday, errorsToday;
+    private final List<Pending> pending = new ArrayList<>();
+    private int evaluationsToday, errorsToday, restSnapshots;
+    private long lastRestAt;
     private String lastError;
+    private Chain last;
     private volatile Map<String, Object> live = Map.of("state", "NOT_STARTED");
+
+    record Pending(Detection d, LocalDateTime detectedAt, long dueAt, int lot) {
+    }
 
     OptionCosts costs() {
         OptionCosts d = OptionCosts.defaults();
@@ -94,30 +116,51 @@ public class MispricingMonitor {
                 d.stampOptionBuy(), d.stampFutureBuy(), d.sebi(), d.gst());
     }
 
+    Map<String, Double> thresholds() {
+        Map<String, Double> t = new LinkedHashMap<>();
+        t.put(Detection.BOX, minNetBox);
+        t.put(Detection.CONVERSION, minNetConversion);
+        t.put(Detection.SETTLEMENT, minNetSettlement);
+        t.put(Detection.IV_OUTLIER, minNetIv);
+        t.put(Detection.MAKER_BOX, minNetBox);
+        return t;
+    }
+
+    Map<String, Object> settings() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("thresholds", thresholds());
+        m.put("maxLots", maxLots);
+        m.put("execDelayMs", execDelayMs);
+        m.put("rate", rate);
+        m.put("charges", costs());
+        return m;
+    }
+
     public Map<String, Object> live() {
         return live;
     }
 
-    @Scheduled(fixedDelay = 2000, initialDelay = 30000)
+    @Scheduled(fixedDelay = 250, initialDelay = 30000)
     public void tick() {
         if (!enabled) return;
         LocalDateTime now = LocalDateTime.now(MarketCalendar.IST).truncatedTo(ChronoUnit.MILLIS);
         LocalDate today = now.toLocalDate();
-        if (!MarketCalendar.isTradingDay(today) || now.toLocalTime().isBefore(OPEN) || now.toLocalTime().isAfter(CLOSE)) {
+        boolean open = MarketCalendar.isTradingDay(today) && !now.toLocalTime().isBefore(OPEN) && !now.toLocalTime().isAfter(CLOSE);
+        if (!open) {
             if (tracker.openCount() > 0) save(tracker.closeAll());
+            if (now.toLocalTime().isAfter(CLOSE) && feed.stats().get("connected") == Boolean.TRUE) feed.close("market closed");
             return;
         }
         try {
-            snapshot(now);
+            evaluate(now);
         } catch (Exception e) {
             errorsToday++;
             lastError = now.toLocalTime().withNano(0) + " " + e.getMessage();
-            if (errorsToday % 50 == 1) log.warn("mispricing snapshot failed: {}", e.getMessage());
-            saveDay(today);
+            if (errorsToday % 100 == 1) log.warn("mispricing evaluation failed: {}", e.getMessage());
         }
     }
 
-    synchronized void snapshot(LocalDateTime now) throws Exception {
+    synchronized void evaluate(LocalDateTime now) throws Exception {
         LocalDate today = now.toLocalDate();
         if (!today.equals(day)) newDay(today);
         if (!zerodha.ready()) {
@@ -125,70 +168,155 @@ public class MispricingMonitor {
             return;
         }
         if (universe.isEmpty()) loadUniverse(today);
-        if (Double.isNaN(center)) {
-            var q = quotes.quotes(List.of(SPOT)).get(SPOT);
-            if (q == null || q.ltp() <= 0) throw new IllegalStateException("no NIFTY spot quote");
-            center = Math.round(q.ltp() / step) * step;
-        }
-        Set<String> want = new LinkedHashSet<>();
-        want.add(SPOT);
-        if (futureSymbol != null) want.add("NFO:" + futureSymbol);
-        for (KiteInstruments.IndexDerivative d : watched()) want.add("NFO:" + d.tradingSymbol());
-        Map<String, KiteQuoteClient.Raw> q = quotes.quotes(want);
-        KiteQuoteClient.Raw sq = q.get(SPOT);
-        if (sq == null || sq.ltp() <= 0) throw new IllegalStateException("no NIFTY spot in the quote response");
-        double spot = sq.ltp();
-        if (Math.abs(spot - center) > 3 * step) center = Math.round(spot / step) * step; // re-centre the strike window
-        Chain chain = build(now, spot, q);
-        snapshotsToday++;
+        List<KiteInstruments.IndexDerivative> watched = watched();
+        Set<Long> tokens = new HashSet<>();
+        tokens.add(SPOT_TOKEN);
+        tokens.add(future.token());
+        for (KiteInstruments.IndexDerivative d : watched) tokens.add(d.token());
+        feed.ensure(tokens);
 
-        if (!now.toLocalTime().isBefore(LocalTime.of(14, 55))) spotPath.add(new double[]{now.toEpochSecond(java.time.ZoneOffset.UTC), spot});
+        Chain chain;
+        String source;
+        if (feed.live() && feed.book(SPOT_TOKEN) != null) {
+            chain = fromFeed(now, watched);
+            source = "STREAM";
+        } else {
+            long ms = System.currentTimeMillis();
+            if (ms - lastRestAt < 2000) return; // REST fallback at most every 2 s
+            lastRestAt = ms;
+            chain = fromRest(now, watched);
+            source = "REST";
+            restSnapshots++;
+        }
+        if (chain == null) return;
+        last = chain;
+        evaluationsToday++;
+        double spot = chain.spot();
+        if (Double.isNaN(center) || Math.abs(spot - center) > 3 * step) center = Math.round(spot / step) * step;
+        if (!now.toLocalTime().isBefore(LocalTime.of(14, 55))) spotPath.add(new double[]{now.toInstant(ZoneOffset.UTC).toEpochMilli(), spot});
 
         OptionCosts k = costs();
-        List<Detection> found = new ArrayList<>();
+        List<Detection> all = new ArrayList<>();
         Map<String, Object> settlementState = null;
         for (Chain.Expiry e : chain.expiries()) {
-            found.addAll(Detectors.boxes(chain, e, k, rate, boxMaxWidth));
-            found.addAll(Detectors.conversions(chain, e, k, rate));
-            found.addAll(Detectors.ivOutliers(chain, e, rate, ivMinVolPts, k));
+            all.addAll(Detectors.boxes(chain, e, k, rate, boxMaxWidth, maxLots));
+            all.addAll(Detectors.conversions(chain, e, k, rate, maxLots));
+            all.addAll(Detectors.ivOutliers(chain, e, rate, ivMinVolPts, k, maxLots));
             if (e.date().equals(today) && !now.toLocalTime().isBefore(SETTLE_START)) {
                 Detectors.Settlement st = settlementNow(now, spot);
                 if (st != null) {
-                    found.addAll(Detectors.settlementGaps(chain, e, st, k));
+                    all.addAll(Detectors.settlementGaps(chain, e, st, k, maxLots));
                     settlementState = Map.of("runningAverage", Detectors.round(st.average()), "fractionDone", Detectors.round(st.fractionDone()),
                             "expected", Detectors.round(st.expected()), "sd", Detectors.round(st.sd()), "spot", spot);
                 }
             }
         }
+        Map<String, Double> th = thresholds();
+        List<Detection> hits = all.stream().filter(d -> d.netTotal() >= th.getOrDefault(d.detector(), 500.0)).toList();
+
+        // paper execution: every NEW opportunity (not already open) is re-priced execDelayMs later
+        for (Detection d : hits) {
+            if (!tracker.isOpen(d.key()) && !d.detector().equals(Detection.IV_OUTLIER) && !d.legs().isEmpty()) {
+                pending.add(new Pending(d, now, System.currentTimeMillis() + execDelayMs, chain.lot()));
+            }
+        }
+        settlePending(chain, now, k);
+
         List<Detection> fills = new ArrayList<>();
         for (Chain.Expiry e : chain.expiries()) fills.addAll(maker.step(chain, e, k, rate));
-
-        save(tracker.update(found, now));
+        save(tracker.update(hits, now));
         for (Detection f : fills) saveOne(f, now, now, 1, f, f);
 
+        // live view
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("state", "RUNNING");
+        m.put("source", source);
         m.put("at", now.toString());
         m.put("spot", spot);
-        m.put("future", chain.future() == null ? null : Map.of("symbol", futureSymbol, "bid", chain.future().bid(), "ask", chain.future().ask()));
+        m.put("future", chain.future() == null ? null : Map.of("symbol", future.tradingSymbol(), "bid", chain.future().bid(),
+                "ask", chain.future().ask(), "basis", Detectors.round(chain.future().mid() - spot)));
         m.put("expiries", chain.expiries().stream().map(e -> Map.of("date", e.date().toString(), "strikes", e.strikes().size(),
                 "monthly", e.date().equals(monthly))).toList());
         m.put("lot", chain.lot());
-        m.put("instruments", want.size());
-        m.put("snapshotsToday", snapshotsToday);
+        m.put("instruments", tokens.size());
+        m.put("evaluationsToday", evaluationsToday);
+        m.put("restSnapshots", restSnapshots);
         m.put("errorsToday", errorsToday);
         m.put("lastError", lastError);
+        m.put("feed", feed.stats());
         m.put("openEvents", tracker.openCount());
+        m.put("pendingExecutions", pending.size());
         m.put("maker", Map.of("resting", maker.open(), "placed", maker.placed, "filled", maker.filled, "expired", maker.expired));
         m.put("settlement", settlementState);
-        Map<String, List<Detection>> top = new LinkedHashMap<>();
+        m.put("opportunities", hits.stream().sorted(Comparator.comparingDouble(Detection::netTotal).reversed()).limit(12)
+                .map(d -> view(d, tracker.openedAt(d.key()), now)).toList());
+        Map<String, Object> near = new LinkedHashMap<>();
         for (String det : List.of(Detection.BOX, Detection.CONVERSION, Detection.SETTLEMENT, Detection.IV_OUTLIER)) {
-            top.put(det, found.stream().filter(d -> d.detector().equals(det))
-                    .sorted(Comparator.comparingDouble(Detection::netPerLot).reversed()).limit(8).toList());
+            near.put(det, all.stream().filter(d -> d.detector().equals(det) && d.netTotal() < th.get(det))
+                    .sorted(Comparator.comparingDouble(Detection::netTotal).reversed()).limit(3).map(d -> view(d, null, now)).toList());
         }
-        m.put("now", top);
+        m.put("nearMisses", near);
         live = m;
-        if (snapshotsToday % 30 == 0) saveDay(today);
+        if (evaluationsToday % 240 == 0) saveDay(today);
+    }
+
+    Map<String, Object> view(Detection d, LocalDateTime openedAt, LocalDateTime now) {
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("detector", d.detector());
+        v.put("key", d.key());
+        v.put("description", d.description());
+        v.put("edgePts", d.edgePts());
+        v.put("netPerLot", d.netPerLot());
+        v.put("lots", d.lots());
+        v.put("netTotal", d.netTotal());
+        v.put("ageMs", openedAt == null ? 0 : Duration.between(openedAt, now).toMillis());
+        v.put("legs", d.legs().stream().map(l -> Map.of("symbol", l.symbol(), "side", l.buy() ? "BUY" : "SELL", "price", l.price(), "qty", l.qty())).toList());
+        v.put("details", d.details());
+        return v;
+    }
+
+    /** Re-prices due paper executions at the current book: buys at the ask, sells at the bid, size limited by the book. */
+    private void settlePending(Chain chain, LocalDateTime now, OptionCosts k) {
+        long ms = System.currentTimeMillis();
+        Map<String, Chain.Leg> bySymbol = new HashMap<>();
+        if (chain.future() != null) bySymbol.put(chain.future().symbol(), chain.future());
+        for (Chain.Expiry e : chain.expiries()) for (Chain.Strike s : e.strikes().values()) {
+            bySymbol.put(s.call().symbol(), s.call());
+            bySymbol.put(s.put().symbol(), s.put());
+        }
+        for (Iterator<Pending> it = pending.iterator(); it.hasNext(); ) {
+            Pending p = it.next();
+            if (p.dueAt() > ms) continue;
+            it.remove();
+            Detection d = p.d();
+            boolean priced = true;
+            long minQty = Long.MAX_VALUE;
+            Map<String, Double> px = new HashMap<>();
+            for (Detection.LegSpec l : d.legs()) {
+                Chain.Leg q = bySymbol.get(l.symbol());
+                if (q == null || !q.ok()) {
+                    priced = false;
+                    break;
+                }
+                px.put(l.symbol(), l.buy() ? q.ask() : q.bid());
+                minQty = Math.min(minQty, l.buy() ? q.askQty() : q.bidQty());
+            }
+            int lots = priced ? (int) Math.min(d.lots(), minQty / p.lot()) : 0;
+            String status = !priced ? "NO_PRICE" : lots < 1 ? "MISSED" : lots < d.lots() ? "PARTIAL" : "FILLED";
+            double realized = lots < 1 ? 0 : Ticket.net(d.constant(), d.fixedPerLot(), d.legs(), l -> px.get(l.symbol()), p.lot(), lots, k);
+            List<Map<String, Object>> legs = new ArrayList<>();
+            for (Detection.LegSpec l : d.legs()) legs.add(Map.of("symbol", l.symbol(), "side", l.buy() ? "BUY" : "SELL",
+                    "seen", l.price(), "filled", px.getOrDefault(l.symbol(), 0.0)));
+            try {
+                jdbc.update("INSERT INTO mispricing_trades (day, detector, description, detected_at, executed_at, delay_ms, lots_seen, lots_filled, "
+                                + "expected_net, realized_net, status, legs) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        Date.valueOf(now.toLocalDate()), d.detector(), d.description() + " " + d.details().getOrDefault("expiry", ""),
+                        Timestamp.valueOf(p.detectedAt()), Timestamp.valueOf(now), Duration.between(p.detectedAt(), now).toMillis(), d.lots(), lots,
+                        d.netTotal(), Detectors.round(realized), status, json.writeValueAsString(legs));
+            } catch (Exception ex) {
+                log.warn("paper execution not saved: {}", ex.getMessage());
+            }
+        }
     }
 
     private void newDay(LocalDate today) {
@@ -198,24 +326,30 @@ public class MispricingMonitor {
         center = Double.NaN;
         spotPath.clear();
         savedToday.clear();
-        snapshotsToday = errorsToday = 0;
+        pending.clear();
+        evaluationsToday = errorsToday = restSnapshots = 0;
         lastError = null;
-        maker = new MakerSimulator(makerTargetNet, Duration.ofSeconds(60), 60);
+        last = null;
+        maker = new MakerSimulator(minNetBox, Duration.ofSeconds(60), 60);
     }
 
     private void loadUniverse(LocalDate today) throws Exception {
         List<KiteInstruments.IndexDerivative> all = instruments.indexDerivatives(INDEX, today);
         weekly = all.stream().filter(d -> !"FUT".equals(d.type())).map(KiteInstruments.IndexDerivative::expiry).min(LocalDate::compareTo).orElse(null);
-        var fut = all.stream().filter(d -> "FUT".equals(d.type())).min(Comparator.comparing(KiteInstruments.IndexDerivative::expiry)).orElse(null);
-        if (weekly == null || fut == null) throw new IllegalStateException("no NIFTY options/futures in Kite's NFO list");
-        monthly = fut.expiry();
-        futureSymbol = fut.tradingSymbol();
+        future = all.stream().filter(d -> "FUT".equals(d.type())).min(Comparator.comparing(KiteInstruments.IndexDerivative::expiry)).orElse(null);
+        if (weekly == null || future == null) throw new IllegalStateException("no NIFTY options/futures in Kite's NFO list");
+        monthly = future.expiry();
         List<Double> strikes = all.stream().filter(d -> d.expiry().equals(weekly) && "CE".equals(d.type()))
                 .map(KiteInstruments.IndexDerivative::strike).distinct().sorted().toList();
         double best = Double.MAX_VALUE;
         for (int i = 1; i < strikes.size(); i++) best = Math.min(best, strikes.get(i) - strikes.get(i - 1));
         step = best == Double.MAX_VALUE ? 50 : best;
         universe = all;
+        if (Double.isNaN(center)) {
+            var q = quotes.quotes(List.of(SPOT)).get(SPOT);
+            if (q == null || q.ltp() <= 0) throw new IllegalStateException("no NIFTY spot quote");
+            center = Math.round(q.ltp() / step) * step;
+        }
     }
 
     /** Options in the strike windows of the weekly and monthly expiries. */
@@ -230,44 +364,70 @@ public class MispricingMonitor {
         return out;
     }
 
-    private Chain build(LocalDateTime now, double spot, Map<String, KiteQuoteClient.Raw> q) {
-        int lot = universe.stream().filter(d -> d.expiry().equals(weekly)).map(KiteInstruments.IndexDerivative::lotSize).findFirst().orElse(65);
-        Map<LocalDate, TreeMap<Double, Chain.Leg[]>> byExp = new LinkedHashMap<>();
-        for (KiteInstruments.IndexDerivative d : watched()) {
-            KiteQuoteClient.Raw r = q.get("NFO:" + d.tradingSymbol());
-            if (r == null) continue;
-            Chain.Leg leg = new Chain.Leg(d.tradingSymbol(), r.bid(), r.ask(), r.bidQty(), r.askQty());
-            Chain.Leg[] pair = byExp.computeIfAbsent(d.expiry(), x -> new TreeMap<>()).computeIfAbsent(d.strike(), x -> new Chain.Leg[2]);
-            pair["CE".equals(d.type()) ? 0 : 1] = leg;
+    private Chain fromFeed(LocalDateTime now, List<KiteInstruments.IndexDerivative> watched) {
+        TickFeed.Book s = feed.book(SPOT_TOKEN);
+        if (s == null || s.ltp() <= 0) return null;
+        Map<KiteInstruments.IndexDerivative, Chain.Leg> legs = new HashMap<>();
+        for (KiteInstruments.IndexDerivative d : watched) {
+            TickFeed.Book b = feed.book(d.token());
+            if (b != null) legs.put(d, new Chain.Leg(d.tradingSymbol(), b.bid(), b.ask(), b.bidQty(), b.askQty()));
         }
-        List<Chain.Expiry> exps = new ArrayList<>();
-        byExp.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(en -> {
-            TreeMap<Double, Chain.Strike> strikes = new TreeMap<>();
-            en.getValue().forEach((k, v) -> {
-                if (v[0] != null && v[1] != null) strikes.put(k, new Chain.Strike(k, v[0], v[1]));
-            });
-            double minutes = Duration.between(now, en.getKey().atTime(15, 30)).toSeconds() / 60.0;
-            exps.add(new Chain.Expiry(en.getKey(), Math.max(minutes, 1) / (365.0 * 24 * 60), strikes));
-        });
-        KiteQuoteClient.Raw f = futureSymbol == null ? null : q.get("NFO:" + futureSymbol);
-        Chain.Leg fut = f == null ? null : new Chain.Leg(futureSymbol, f.bid(), f.ask(), f.bidQty(), f.askQty());
-        return new Chain(now, spot, fut, monthly, exps, lot);
+        TickFeed.Book f = feed.book(future.token());
+        Chain.Leg fut = f == null ? null : new Chain.Leg(future.tradingSymbol(), f.bid(), f.ask(), f.bidQty(), f.askQty());
+        return build(now, s.ltp(), legs, fut);
     }
 
-    /** Running time-average since 15:00 and the 1-minute volatility of the last 20 minutes of 2-second samples. */
+    private Chain fromRest(LocalDateTime now, List<KiteInstruments.IndexDerivative> watched) {
+        Set<String> want = new LinkedHashSet<>();
+        want.add(SPOT);
+        want.add("NFO:" + future.tradingSymbol());
+        for (KiteInstruments.IndexDerivative d : watched) want.add("NFO:" + d.tradingSymbol());
+        Map<String, KiteQuoteClient.Raw> q = quotes.quotes(want);
+        KiteQuoteClient.Raw sq = q.get(SPOT);
+        if (sq == null || sq.ltp() <= 0) throw new IllegalStateException("no NIFTY spot in the quote response");
+        Map<KiteInstruments.IndexDerivative, Chain.Leg> legs = new HashMap<>();
+        for (KiteInstruments.IndexDerivative d : watched) {
+            KiteQuoteClient.Raw r = q.get("NFO:" + d.tradingSymbol());
+            if (r != null) legs.put(d, new Chain.Leg(d.tradingSymbol(), r.bid(), r.ask(), r.bidQty(), r.askQty()));
+        }
+        KiteQuoteClient.Raw f = q.get("NFO:" + future.tradingSymbol());
+        Chain.Leg fut = f == null ? null : new Chain.Leg(future.tradingSymbol(), f.bid(), f.ask(), f.bidQty(), f.askQty());
+        return build(now, sq.ltp(), legs, fut);
+    }
+
+    private Chain build(LocalDateTime now, double spot, Map<KiteInstruments.IndexDerivative, Chain.Leg> legs, Chain.Leg fut) {
+        Map<LocalDate, TreeMap<Double, Chain.Leg[]>> byExp = new TreeMap<>();
+        for (var en : legs.entrySet()) {
+            KiteInstruments.IndexDerivative d = en.getKey();
+            Chain.Leg[] pair = byExp.computeIfAbsent(d.expiry(), x -> new TreeMap<>()).computeIfAbsent(d.strike(), x -> new Chain.Leg[2]);
+            pair["CE".equals(d.type()) ? 0 : 1] = en.getValue();
+        }
+        List<Chain.Expiry> exps = new ArrayList<>();
+        byExp.forEach((exp, m) -> {
+            TreeMap<Double, Chain.Strike> strikes = new TreeMap<>();
+            m.forEach((k, v) -> {
+                if (v[0] != null && v[1] != null) strikes.put(k, new Chain.Strike(k, v[0], v[1]));
+            });
+            double minutes = Duration.between(now, exp.atTime(15, 30)).toSeconds() / 60.0;
+            exps.add(new Chain.Expiry(exp, Math.max(minutes, 1) / (365.0 * 24 * 60), strikes));
+        });
+        return new Chain(now, spot, fut, monthly, exps, future.lotSize());
+    }
+
+    /** Running time-average since 15:00 and the 1-minute volatility of the last 20 minutes of samples. */
     private Detectors.Settlement settlementNow(LocalDateTime now, double spot) {
-        long start = now.toLocalDate().atTime(SETTLE_START).toEpochSecond(java.time.ZoneOffset.UTC);
-        long t = now.toEpochSecond(java.time.ZoneOffset.UTC);
+        long start = now.toLocalDate().atTime(SETTLE_START).toInstant(ZoneOffset.UTC).toEpochMilli();
+        long t = now.toInstant(ZoneOffset.UTC).toEpochMilli();
         List<double[]> since = spotPath.stream().filter(p -> p[0] >= start).toList();
         if (since.isEmpty()) return null;
         double avg = since.stream().mapToDouble(p -> p[1]).average().orElse(spot);
-        double f = Math.min(1, (t - start) / 1800.0);
-        List<double[]> recent = spotPath.stream().filter(p -> p[0] >= t - 1200).toList();
+        double f = Math.min(1, (t - start) / 1_800_000.0);
+        List<double[]> recent = spotPath.stream().filter(p -> p[0] >= t - 1_200_000).toList();
         double sumSq = 0, secs = 0;
         for (int i = 1; i < recent.size(); i++) {
             double r = Math.log(recent.get(i)[1] / recent.get(i - 1)[1]);
             sumSq += r * r;
-            secs += recent.get(i)[0] - recent.get(i - 1)[0];
+            secs += (recent.get(i)[0] - recent.get(i - 1)[0]) / 1000.0;
         }
         double volPerMin = secs > 60 ? Math.sqrt(sumSq / secs * 60) : 0.0004;
         return Detectors.settlement(avg, f, spot, Math.max(volPerMin, 0.0002));
@@ -283,11 +443,14 @@ public class MispricingMonitor {
         int n = savedToday.merge(first.detector(), 1, Integer::sum);
         if (n > MAX_EVENTS_PER_DETECTOR_PER_DAY) return;
         try {
+            Map<String, Object> details = new LinkedHashMap<>(best.details());
+            details.put("legs", best.legs().stream().map(l -> (l.buy() ? "buy " : "sell ") + l.symbol() + " @" + l.price()).toList());
             jdbc.update("INSERT INTO mispricing_events (day, detector, event_key, description, first_at, last_at, snapshots, best_net, "
                             + "last_net, best_edge_pts, lots, details) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                    Date.valueOf(firstAt.toLocalDate()), first.detector(), first.key(), best.description(), Timestamp.valueOf(firstAt),
-                    Timestamp.valueOf(lastAt), snapshots, best.netPerLot(), last.netPerLot(), best.edgePts(), best.lots(),
-                    json.writeValueAsString(best.details()));
+                    Date.valueOf(firstAt.toLocalDate()), first.detector(), first.key(),
+                    best.description() + (best.details().get("expiry") == null ? "" : " " + best.details().get("expiry")),
+                    Timestamp.valueOf(firstAt), Timestamp.valueOf(lastAt), snapshots, best.netTotal(), last.netTotal(), best.edgePts(), best.lots(),
+                    json.writeValueAsString(details));
         } catch (Exception ex) {
             log.warn("mispricing event not saved: {}", ex.getMessage());
         }
@@ -298,7 +461,7 @@ public class MispricingMonitor {
             jdbc.update("INSERT INTO mispricing_days (day, snapshots, errors, last_error, updated_at) VALUES (?,?,?,?,?) "
                             + "ON CONFLICT (day) DO UPDATE SET snapshots = EXCLUDED.snapshots, errors = EXCLUDED.errors, "
                             + "last_error = EXCLUDED.last_error, updated_at = EXCLUDED.updated_at",
-                    Date.valueOf(d), snapshotsToday, errorsToday, lastError, Timestamp.valueOf(LocalDateTime.now(MarketCalendar.IST)));
+                    Date.valueOf(d), evaluationsToday, errorsToday, lastError, Timestamp.valueOf(LocalDateTime.now(MarketCalendar.IST)));
         } catch (Exception ex) {
             log.warn("mispricing day stats not saved: {}", ex.getMessage());
         }

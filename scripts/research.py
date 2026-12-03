@@ -326,14 +326,20 @@ def report(days=60):
         print("== rotation: unavailable", e)
     try:
         mp = call("GET", "/api/mispricing/summary?days=7")
-        print(f"\n== mispricing monitor (paper, since {mp.get('from')}; catchable = {mp.get('catchableSnapshots')}+ snapshots):")
+        print(f"\n== mispricing monitor (paper, since {mp.get('from')}; catchable = open {mp.get('catchableSeconds')}+ s):")
         for d_ in mp.get("days") or []:
             print(f"   {d_['day']}: {d_['snapshots']} snapshots, {d_['errors']} errors {d_.get('last_error') or ''}"[:200])
         for d_ in mp.get("detectors") or []:
             print(f"   {d_['detector']:11} gaps {d_['events']:>6} catchable {d_['catchable']:>5} catchable net {d_['catchable_net']:>9} "
                   f"positive {d_['positive']:>5} avg {d_['avg_net']} best {d_['best_net']} median {d_['median_seconds']}s max {d_['max_seconds']}s")
         for e_ in call("GET", "/api/mispricing/events?days=7&catchableOnly=true")[:15]:
-            print(f"   {str(e_['first_at'])[:19]} {e_['detector']:10} {e_['description'][:60]:60} {e_['snapshots']:>3} snaps net {e_['best_net']:.0f} lots {e_['lots']}")
+            print(f"   {str(e_['first_at'])[:19]} {e_['detector']:10} {e_['description'][:60]:60} {float(e_['seconds']):5.1f}s net {e_['best_net']:.0f} lots {e_['lots']}")
+        pp = call("GET", "/api/mispricing/paper?days=7")
+        print(f"   paper executions today {pp['today']}  |  7 days {pp['period']}")
+        for d_ in pp.get("byDetector") or []:
+            print(f"   paper {d_['detector']:11} trades {d_['trades']:>4} filled {d_['filled']:>4} realized {d_['realized']:>8} expected {d_['expected']:>8}")
+        lv = call("GET", "/api/mispricing/live").get("live") or {}
+        print(f"   live: state {lv.get('state')} source {lv.get('source')} feed {lv.get('feed')} evaluations {lv.get('evaluationsToday')} errors {lv.get('errorsToday')} {lv.get('lastError') or ''}"[:400])
     except Exception as e:
         print("== mispricing: unavailable", e)
     ev = st.get("recentEvents") or []
