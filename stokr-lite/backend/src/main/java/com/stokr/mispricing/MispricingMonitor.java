@@ -50,6 +50,8 @@ public class MispricingMonitor {
     static final LocalTime OPEN = LocalTime.of(9, 15, 5), CLOSE = LocalTime.of(15, 29, 58);
     static final LocalTime SETTLE_START = LocalTime.of(15, 0);
     static final int MAX_EVENTS_PER_DETECTOR_PER_DAY = 3000;
+    /** Current confirmation rule; paper statistics count only trades made under it (literal also in MispricingController SQL). */
+    static final String RULE = "fresh-legs";
 
     private final KiteInstruments instruments;
     private final KiteQuoteClient quotes;
@@ -106,6 +108,9 @@ public class MispricingMonitor {
     private final Map<String, Integer> savedToday = new HashMap<>();
     private final List<Pending> pending = new ArrayList<>();
     private final Set<String> executed = new HashSet<>();
+    private final Map<String, Long> firstSeenMs = new HashMap<>();   // key -> wall clock when the gap first appeared
+    private final Map<String, Long> symbolToken = new HashMap<>();
+    private String source = "";
     private int evaluationsToday, errorsToday, restSnapshots;
     private long lastRestAt;
     private String lastError;
@@ -182,7 +187,6 @@ public class MispricingMonitor {
         feed.ensure(tokens);
 
         Chain chain;
-        String source;
         if (feed.live() && feed.book(SPOT_TOKEN) != null) {
             chain = fromFeed(now, watched);
             source = "STREAM";
@@ -222,11 +226,11 @@ public class MispricingMonitor {
 
         // paper execution: once an opportunity has held above the bar for confirmMs, it is "sent" at that moment's prices
         // and re-priced execDelayMs later (what a real order would meet). One execution per continuous opportunity.
+        long wall = System.currentTimeMillis();
         for (Detection d : hits) {
-            LocalDateTime opened = tracker.openedAt(d.key());
-            if (opened != null && Duration.between(opened, now).toMillis() >= confirmMs && !d.detector().equals(Detection.IV_OUTLIER)
-                    && !d.legs().isEmpty() && executed.add(d.key())) {
-                pending.add(new Pending(d, now, System.currentTimeMillis() + execDelayMs, chain.lot()));
+            firstSeenMs.putIfAbsent(d.key(), wall);
+            if (confirmed(d, wall) && !d.detector().equals(Detection.IV_OUTLIER) && !d.legs().isEmpty() && executed.add(d.key())) {
+                pending.add(new Pending(d, now, wall + execDelayMs, chain.lot()));
             }
         }
         settlePending(chain, now, k);
@@ -235,6 +239,7 @@ public class MispricingMonitor {
         for (Chain.Expiry e : chain.expiries()) fills.addAll(maker.step(chain, e, k, rate));
         save(tracker.update(hits, now));
         executed.removeIf(key -> !tracker.isOpen(key));
+        firstSeenMs.keySet().removeIf(key -> !tracker.isOpen(key));
         for (Detection f : fills) saveOne(f, now, now, 1, f, f);
 
         // live view
@@ -261,7 +266,7 @@ public class MispricingMonitor {
         m.put("opportunities", hits.stream().sorted(Comparator.comparingDouble(Detection::netTotal).reversed()).limit(12)
                 .map(d -> {
                     Map<String, Object> v = view(d, tracker.openedAt(d.key()), now);
-                    v.put("confirmed", ((Number) v.get("ageMs")).longValue() >= confirmMs);
+                    v.put("confirmed", confirmed(d, wall));
                     return v;
                 }).toList());
         Map<String, Object> near = new LinkedHashMap<>();
@@ -272,6 +277,23 @@ public class MispricingMonitor {
         m.put("nearMisses", near);
         live = m;
         if (evaluationsToday % 240 == 0) saveDay(today);
+    }
+
+    /**
+     * Real, not an artefact of legs quoted at different moments: above the bar for {@code confirmMs}, and (on the stream)
+     * every leg has had a fresh update since the gap appeared. In the first live test, boxes built on one strike whose
+     * quote had not refreshed while NIFTY moved all vanished by execution.
+     */
+    boolean confirmed(Detection d, long wall) {
+        Long first = firstSeenMs.get(d.key());
+        if (first == null || wall - first < confirmMs) return false;
+        if (!"STREAM".equals(source)) return true; // a REST snapshot prices every leg at the same moment
+        for (Detection.LegSpec l : d.legs()) {
+            Long token = l.future() ? Long.valueOf(future.token()) : symbolToken.get(l.symbol());
+            TickFeed.Book b = token == null ? null : feed.book(token);
+            if (b == null || b.at() <= first) return false;
+        }
+        return true;
     }
 
     Map<String, Object> view(Detection d, LocalDateTime openedAt, LocalDateTime now) {
@@ -323,10 +345,10 @@ public class MispricingMonitor {
                     "seen", l.price(), "filled", px.getOrDefault(l.symbol(), 0.0)));
             try {
                 jdbc.update("INSERT INTO mispricing_trades (day, detector, description, detected_at, executed_at, delay_ms, lots_seen, lots_filled, "
-                                + "expected_net, realized_net, status, legs) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                                + "expected_net, realized_net, status, legs, rule) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         Date.valueOf(now.toLocalDate()), d.detector(), d.description() + " " + d.details().getOrDefault("expiry", ""),
                         Timestamp.valueOf(p.detectedAt()), Timestamp.valueOf(now), Duration.between(p.detectedAt(), now).toMillis(), d.lots(), lots,
-                        d.netTotal(), Detectors.round(realized), status, json.writeValueAsString(legs));
+                        d.netTotal(), Detectors.round(realized), status, json.writeValueAsString(legs), RULE);
             } catch (Exception ex) {
                 log.warn("paper execution not saved: {}", ex.getMessage());
             }
@@ -342,6 +364,7 @@ public class MispricingMonitor {
         savedToday.clear();
         pending.clear();
         executed.clear();
+        firstSeenMs.clear();
         evaluationsToday = errorsToday = restSnapshots = 0;
         lastError = null;
         last = null;
@@ -360,6 +383,8 @@ public class MispricingMonitor {
         for (int i = 1; i < strikes.size(); i++) best = Math.min(best, strikes.get(i) - strikes.get(i - 1));
         step = best == Double.MAX_VALUE ? 50 : best;
         universe = all;
+        symbolToken.clear();
+        for (KiteInstruments.IndexDerivative d : all) symbolToken.put(d.tradingSymbol(), d.token());
         if (Double.isNaN(center)) {
             var q = quotes.quotes(List.of(SPOT)).get(SPOT);
             if (q == null || q.ltp() <= 0) throw new IllegalStateException("no NIFTY spot quote");

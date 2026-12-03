@@ -89,16 +89,16 @@ public class MispricingController {
                        round(coalesce(sum(realized_net), 0)::numeric) AS realized,
                        round(coalesce(sum(expected_net), 0)::numeric) AS expected,
                        count(*) FILTER (WHERE realized_net > 0) AS wins, count(*) FILTER (WHERE realized_net < 0) AS losses
-                FROM mispricing_trades WHERE day >= ?""";
+                FROM mispricing_trades WHERE day >= ? AND rule = 'fresh-legs'""";
         m.put("today", jdbc.queryForMap(agg, today));
         m.put("period", jdbc.queryForMap(agg, from));
         m.put("byDetector", jdbc.queryForList("""
                 SELECT detector, count(*) AS trades, count(*) FILTER (WHERE status IN ('FILLED','PARTIAL')) AS filled,
                        round(coalesce(sum(realized_net), 0)::numeric) AS realized, round(coalesce(sum(expected_net), 0)::numeric) AS expected
-                FROM mispricing_trades WHERE day >= ? GROUP BY detector ORDER BY detector""", from));
+                FROM mispricing_trades WHERE day >= ? AND rule = 'fresh-legs' GROUP BY detector ORDER BY detector""", from));
         m.put("byDay", jdbc.queryForList("""
                 SELECT day, round(coalesce(sum(realized_net), 0)::numeric) AS realized, count(*) AS trades
-                FROM mispricing_trades WHERE day >= ? GROUP BY day ORDER BY day""", from));
+                FROM mispricing_trades WHERE day >= ? AND rule = 'fresh-legs' GROUP BY day ORDER BY day""", from));
         return m;
     }
 
@@ -108,7 +108,7 @@ public class MispricingController {
         return jdbc.queryForList("""
                 SELECT id, day, detector, description, detected_at, executed_at, delay_ms, lots_seen, lots_filled,
                        expected_net, realized_net, status, legs
-                FROM mispricing_trades WHERE day >= ? ORDER BY executed_at DESC LIMIT 200""", from);
+                FROM mispricing_trades WHERE day >= ? AND rule = 'fresh-legs' ORDER BY executed_at DESC LIMIT 200""", from);
     }
 
     /** Today's opportunities for a time chart: when, how much, how long. */
