@@ -32,6 +32,12 @@ URL=$(get SPRING_DATASOURCE_URL); URL=${URL:-jdbc:postgresql://localhost:5432/st
 HP=$(echo "$URL" | sed -E 's#jdbc:postgresql://([^/]+)/.*#\1#'); DB=$(echo "$URL" | sed -E 's#.*/([^/?]+).*#\1#')
 export PGHOST=${HP%%:*} PGPORT=${HP##*:} PGDATABASE=$DB PGUSER=$(get SPRING_DATASOURCE_USERNAME) PGPASSWORD=$(get SPRING_DATASOURCE_PASSWORD)
 export PGUSER=${PGUSER:-stokr}
+if [ "$MODE" = "rotation" ]; then
+  echo "== cron jobs touching zerodha tokens:"
+  { crontab -l 2>/dev/null; cat /etc/crontab /etc/cron.d/* 2>/dev/null; } | grep -iE "token|zerodha|auth|kite" | sed -E 's/(PASSWORD|SECRET|TOTP)[^ ]*/\1=<hidden>/Ig' || echo "   none"
+  systemctl list-timers --all --no-pager 2>/dev/null | grep -iE "token|zerodha|kite|auth" || true
+  ls /etc/systemd/system 2>/dev/null | grep -iE "token|zerodha|kite|auth" || true
+fi
 if [ "$MODE" = "study" ]; then python3 -u "$REMOTE_DIR/edge_study.py"; exit $?; fi
 ROW=$(psql -X -At -F '|' -c "select id, email from users where role='ADMIN' and coalesce(enabled, true) order by id limit 1" 2>/dev/null \
    || psql -X -At -F '|' -c "select id, email from users where role='ADMIN' order by id limit 1")
