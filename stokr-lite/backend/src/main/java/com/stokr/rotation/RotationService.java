@@ -74,6 +74,10 @@ public class RotationService {
                 return lastRun;
             }
             loadBars(30);
+            if (now.toLocalTime().isBefore(java.time.LocalTime.of(15, 35))) { // today's candle is not the close yet
+                lastRun = Map.of("state", "DONE", "at", now.toString(), "action", "DATA_ONLY_BEFORE_CLOSE");
+                return lastRun;
+            }
             Map<String, Object> s = new LinkedHashMap<>(step(now.toLocalDate()));
             s.put("state", "DONE");
             s.put("at", now.toString());
