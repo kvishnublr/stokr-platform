@@ -44,6 +44,7 @@ public class TickFeed {
     private final Map<Long, Book> books = new ConcurrentHashMap<>();
     private final Set<Long> subscribed = ConcurrentHashMap.newKeySet();
     private final AtomicLong ticks = new AtomicLong();
+    private final Map<Long, Long> updates = new ConcurrentHashMap<>();   // per token: packets since connect
     private volatile WebSocket ws;
     private volatile String connectedToken;
     private volatile boolean connecting;
@@ -68,11 +69,21 @@ public class TickFeed {
             rateMark = now;
             rateTicks = t;
         }
-        return Map.of("connected", ws != null, "live", live(), "subscribed", subscribed.size(),
+        return Map.of("connected", ws != null, "live", live(), "subscribed", subscribed.size(), "updateIntervalMs", updateIntervals(now),
                 "ticksPerSecond", Math.round(ticksPerSecond * 10) / 10.0,
                 "lastMessageAgeMs", lastMessageAt == 0 ? -1 : now - lastMessageAt,
                 "connectedSinceMs", connectedAt == 0 ? -1 : now - connectedAt,
                 "problem", lastProblem == null ? "" : lastProblem);
+    }
+
+    /** Median / 90th-percentile / best time between quote updates per contract since connecting (how stale a quote can be). */
+    Map<String, Long> updateIntervals(long now) {
+        long up = now - connectedAt;
+        if (connectedAt == 0 || up < 10_000 || updates.isEmpty()) return Map.of();
+        long[] iv = updates.entrySet().stream().filter(e -> subscribed.contains(e.getKey()))
+                .mapToLong(e -> up / Math.max(1, e.getValue())).sorted().toArray();
+        if (iv.length == 0) return Map.of();
+        return Map.of("median", iv[iv.length / 2], "p90", iv[(int) (iv.length * 0.9)], "fastest", iv[0]);
     }
 
     /** Connects (or reconnects) and subscribes these tokens in full mode. Cheap to call often. */
@@ -125,6 +136,7 @@ public class TickFeed {
                         return;
                     }
                     synchronized (this) {
+                        updates.clear();
                         ws = w;
                         connectedToken = token;
                         connectedAt = lastMessageAt = System.currentTimeMillis();
@@ -166,6 +178,7 @@ public class TickFeed {
             try {
                 Map<Long, Book> parsed = parse(data, lastMessageAt);
                 books.putAll(parsed);
+                for (Long t : parsed.keySet()) updates.merge(t, 1L, Long::sum);
                 ticks.addAndGet(parsed.size());
             } catch (Exception ex) {
                 lastProblem = "bad packet: " + ex.getMessage();

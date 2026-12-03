@@ -23,6 +23,7 @@ public class MispricingController {
 
     private final MispricingMonitor monitor;
     private final JdbcTemplate jdbc;
+    private final KiteMargins margins;
 
     @GetMapping("/api/mispricing/status")
     public Map<String, Object> status() {
@@ -39,6 +40,16 @@ public class MispricingController {
     @GetMapping("/api/mispricing/live")
     public Map<String, Object> live() {
         return Map.of("live", monitor.live(), "settings", monitor.settings());
+    }
+
+    /** Zerodha's margin for a 1-lot reversal at the money (read-only calculator call). */
+    @GetMapping("/api/mispricing/margin")
+    public Map<String, Object> margin() throws Exception {
+        List<KiteMargins.Order> legs = monitor.sampleReversal();
+        if (legs.isEmpty()) return Map.of("problem", "monitor has not loaded today's contracts yet");
+        Map<String, Object> m = new LinkedHashMap<>(margins.basket(legs));
+        m.put("legs", legs);
+        return m;
     }
 
     @GetMapping("/api/mispricing/summary")

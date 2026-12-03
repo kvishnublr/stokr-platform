@@ -9,7 +9,7 @@ SSH="ssh -i $SSH_KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChec
 REMOTE_DIR=/tmp/stokr-research
 $SSH "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p $REMOTE_DIR"
 scp -i "$SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
-  scripts/research.py scripts/research_plan.json scripts/edge_study.py scripts/settlement_study.py "${DEPLOY_USER}@${DEPLOY_HOST}:$REMOTE_DIR/"
+  scripts/research.py scripts/research_plan.json scripts/edge_study.py scripts/settlement_study.py scripts/mispricing_study.py "${DEPLOY_USER}@${DEPLOY_HOST}:$REMOTE_DIR/"
 ARGS="$REMOTE_DIR/research_plan.json"
 if [ "${RESEARCH_MODE:-research}" = "report" ]; then
   ARGS="--report 90"
@@ -42,6 +42,7 @@ if [ "$MODE" = "rotation" ]; then
 fi
 if [ "$MODE" = "study" ]; then python3 -u "$REMOTE_DIR/edge_study.py"; exit $?; fi
 if [ "$MODE" = "settle" ]; then python3 -u "$REMOTE_DIR/settlement_study.py"; exit $?; fi
+if [ "$MODE" = "mstudy" ]; then python3 -u "$REMOTE_DIR/mispricing_study.py"; exit $?; fi
 ROW=$(psql -X -At -F '|' -c "select id, email from users where role='ADMIN' and coalesce(enabled, true) order by id limit 1" 2>/dev/null \
    || psql -X -At -F '|' -c "select id, email from users where role='ADMIN' order by id limit 1")
 export ADMIN_ID=${ROW%%|*} ADMIN_EMAIL=${ROW#*|}

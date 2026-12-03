@@ -341,6 +341,11 @@ def report(days=60):
         for t_ in call("GET", "/api/mispricing/trades?days=1")[:8]:
             print(f"   trade {str(t_['detected_at'])[11:19]} {t_['detector']:10} {t_['description'][:40]:40} {t_['status']:8} lots {t_['lots_filled']}/{t_['lots_seen']} "
                   f"expected {t_['expected_net']:.0f} got {t_['realized_net']:.0f} legs {t_['legs']}"[:600])
+        try:
+            mg = call("GET", "/api/mispricing/margin")
+            print(f"   margin for a 1-lot reversal (Zerodha calculator): {mg}"[:400])
+        except Exception as e2:
+            print("   margin: unavailable", e2)
         lv = call("GET", "/api/mispricing/live").get("live") or {}
         print(f"   live: state {lv.get('state')} source {lv.get('source')} feed {lv.get('feed')} evaluations {lv.get('evaluationsToday')} errors {lv.get('errorsToday')} {lv.get('lastError') or ''}"[:400])
     except Exception as e:

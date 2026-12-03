@@ -120,7 +120,36 @@ public class MispricingMonitor {
     private Chain last;
     private volatile Map<String, Object> live = Map.of("state", "NOT_STARTED");
 
-    record Pending(Detection d, LocalDateTime detectedAt, long dueAt, int lot) {
+    record Pending(Detection d, LocalDateTime detectedAt, long dueAt, int lot, Map<String, Long> agesMs) {
+    }
+
+    /** How old each leg's streamed quote is (ms), by symbol; empty on REST snapshots. */
+    Map<String, Long> legAges(Detection d, long wall) {
+        Map<String, Long> out = new HashMap<>();
+        if (!"STREAM".equals(source)) return out;
+        for (Detection.LegSpec l : d.legs()) {
+            Long token = l.future() ? Long.valueOf(future.token()) : symbolToken.get(l.symbol());
+            TickFeed.Book b = token == null ? null : feed.book(token);
+            if (b != null) out.put(l.symbol(), wall - b.at());
+        }
+        return out;
+    }
+
+    /** The legs of a 1-lot reversal at the monthly strike nearest the future (for the margin calculator). */
+    public List<KiteMargins.Order> sampleReversal() {
+        if (future == null || universe.isEmpty()) return List.of();
+        TickFeed.Book fb = feed.book(future.token());
+        double ref = fb != null && fb.ltp() > 0 ? fb.ltp() : center;
+        double k = Math.round(ref / step) * step;
+        String ce = null, pe = null;
+        for (KiteInstruments.IndexDerivative d : universe) {
+            if (!d.expiry().equals(monthly) || Math.abs(d.strike() - k) > 1e-6) continue;
+            if ("CE".equals(d.type())) ce = d.tradingSymbol();
+            if ("PE".equals(d.type())) pe = d.tradingSymbol();
+        }
+        if (ce == null || pe == null) return List.of();
+        int q = future.lotSize();
+        return List.of(new KiteMargins.Order(future.tradingSymbol(), true, q), new KiteMargins.Order(ce, false, q), new KiteMargins.Order(pe, true, q));
     }
 
     OptionCosts costs() {
@@ -240,7 +269,7 @@ public class MispricingMonitor {
         for (Detection d : hits) {
             firstSeenMs.putIfAbsent(d.key(), wall);
             if (confirmed(d, wall) && !d.detector().equals(Detection.IV_OUTLIER) && !d.legs().isEmpty() && executed.add(d.key())) {
-                pending.add(new Pending(d, now, wall + execDelayMs, chain.lot()));
+                pending.add(new Pending(d, now, wall + execDelayMs, chain.lot(), legAges(d, wall)));
             }
         }
         settlePending(chain, now, k);
@@ -331,11 +360,14 @@ public class MispricingMonitor {
             bySymbol.put(s.call().symbol(), s.call());
             bySymbol.put(s.put().symbol(), s.put());
         }
+        Map<String, Long> agesNow = new HashMap<>();
         for (Iterator<Pending> it = pending.iterator(); it.hasNext(); ) {
             Pending p = it.next();
             if (p.dueAt() > ms) continue;
             it.remove();
             Detection d = p.d();
+            agesNow.clear();
+            agesNow.putAll(legAges(d, ms));
             boolean priced = true;
             long minQty = Long.MAX_VALUE;
             Map<String, Double> px = new HashMap<>();
@@ -353,7 +385,8 @@ public class MispricingMonitor {
             double realized = lots < 1 ? 0 : Ticket.net(d.constant(), d.fixedPerLot(), d.legs(), l -> px.get(l.symbol()), p.lot(), lots, k);
             List<Map<String, Object>> legs = new ArrayList<>();
             for (Detection.LegSpec l : d.legs()) legs.add(Map.of("symbol", l.symbol(), "side", l.buy() ? "BUY" : "SELL",
-                    "seen", l.price(), "filled", px.getOrDefault(l.symbol(), 0.0)));
+                    "seen", l.price(), "filled", px.getOrDefault(l.symbol(), 0.0), "future", l.future(),
+                    "ageSeenMs", p.agesMs().getOrDefault(l.symbol(), -1L), "ageFilledMs", agesNow.getOrDefault(l.symbol(), -1L)));
             try {
                 jdbc.update("INSERT INTO mispricing_trades (day, detector, description, detected_at, executed_at, delay_ms, lots_seen, lots_filled, "
                                 + "expected_net, realized_net, status, legs, rule) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
