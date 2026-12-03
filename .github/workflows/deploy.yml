@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "deploy = build and release this branch; diagnose = read-only server health report; research = run the backtest plan on the server; enable = enable listed strategies in PAPER; report = paper trades and risk; study = rights-entitlement feasibility study"
+        description: "deploy = build and release this branch; diagnose = read-only server health report; research = run the backtest plan on the server; enable = enable listed strategies in PAPER; report = paper trades and risk; study = NIFTY/VIX edge study on stored history"
         type: choice
         default: deploy
         options: [deploy, diagnose, research, enable, report, study]

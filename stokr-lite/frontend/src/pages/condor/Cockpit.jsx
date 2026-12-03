@@ -7,6 +7,8 @@ import PositionCard from '../../components/condor/PositionCard';
 import { Empty, Money, Panel, Pill, Progress, Stat } from '../../components/ui';
 import { inr, when } from '../../lib/format';
 
+const pctOf = (v) => (v == null ? '—' : `${Math.round(Number(v))}%`);
+
 function daysUntil(date) {
   const d = new Date(`${date}T15:30:00+05:30`).getTime() - Date.now();
   return Math.max(0, Math.ceil(d / 86400000));
@@ -65,7 +67,7 @@ export default function Cockpit() {
         <Stat label="Next expiry" value={L.nextExpiry ? new Date(`${L.nextExpiry.date}T00:00:00`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }) : '—'}
           sub={expiryIn === 0 ? 'Today: the condor can trade' : `in ${expiryIn} day${expiryIn === 1 ? '' : 's'}`} tone={expiryIn === 0 ? 'green' : undefined} />
         <Stat label="This month (trading)" value={<Money v={month.tradingPnl || 0} />} sub={`+ ${inr(month.collateralYield)} collateral yield = ${inr(month.total)}`} />
-        <Stat label="Paper trades" value={paper.trades ?? 0} sub={paper.trades ? `${paper.winRatePct}% won · net ${inr(paper.netPnl)}` : 'First trade on the next quiet expiry day'} />
+        <Stat label="Paper trades" value={paper.trades ?? 0} sub={paper.trades ? `${pctOf(paper.winRatePct)} won · net ${inr(paper.netPnl)}` : 'First trade on the next quiet expiry day'} />
         <Stat label="NIFTY" value={spot ? spot.toFixed(1) : '—'} sub={chg != null ? `${chg > 0 ? '+' : ''}${chg}% today · VIX ${vix.now ? Number(vix.now).toFixed(2) : '—'}${vixChg ? ` (${vixChg > 0 ? '+' : ''}${vixChg}%)` : ''}` : `VIX ${vix.now ?? '—'}`}
           tone={chg > 0 ? 'green' : chg < 0 ? 'red' : undefined} />
       </div>
@@ -118,7 +120,7 @@ export default function Cockpit() {
                 <thead><tr><th></th><th className="text-right">Paper</th><th className="text-right">Backtest</th></tr></thead>
                 <tbody>
                   <tr><td>Trades</td><td className="text-right">{paper.trades ?? 0}</td><td className="text-right">{bt.trades}</td></tr>
-                  <tr><td>Win rate</td><td className="text-right">{paper.winRatePct ?? '—'}%</td><td className="text-right">{bt.winRatePct}%</td></tr>
+                  <tr><td>Win rate</td><td className="text-right">{pctOf(paper.winRatePct)}</td><td className="text-right">{pctOf(bt.winRatePct)}</td></tr>
                   <tr><td>Avg win</td><td className="text-right">{inr(paper.avgWin)}</td><td className="text-right">{inr(bt.avgWin)}</td></tr>
                   <tr><td>Avg loss</td><td className="text-right">{inr(paper.avgLoss)}</td><td className="text-right">{inr(Math.abs(bt.avgLoss || 0))}</td></tr>
                   <tr><td>Net</td><td className="text-right"><Money v={paper.netPnl || 0} /></td><td className="text-right"><Money v={bt.netPnl} /></td></tr>

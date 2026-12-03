@@ -9,11 +9,7 @@ SSH="ssh -i $SSH_KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChec
 REMOTE_DIR=/tmp/stokr-research
 $SSH "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p $REMOTE_DIR"
 scp -i "$SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
-  scripts/research.py scripts/research_plan.json scripts/re_study.py "${DEPLOY_USER}@${DEPLOY_HOST}:$REMOTE_DIR/"
-if [ "${RESEARCH_MODE:-research}" = "study" ]; then
-  $SSH "${DEPLOY_USER}@${DEPLOY_HOST}" "python3 -u $REMOTE_DIR/re_study.py 3"
-  exit $?
-fi
+  scripts/research.py scripts/research_plan.json scripts/edge_study.py "${DEPLOY_USER}@${DEPLOY_HOST}:$REMOTE_DIR/"
 ARGS="$REMOTE_DIR/research_plan.json"
 if [ "${RESEARCH_MODE:-research}" = "report" ]; then
   ARGS="--report 90"
@@ -22,7 +18,7 @@ elif [ "${RESEARCH_MODE:-research}" = "enable" ]; then
   [[ "$ENABLE_STRATEGIES" =~ ^[A-Za-z0-9_,:=.+]+$ ]] || { echo "bad strategy list"; exit 1; }
   ARGS="--enable $ENABLE_STRATEGIES"
 fi
-$SSH "${DEPLOY_USER}@${DEPLOY_HOST}" "ARGS='$ARGS' REMOTE_DIR='$REMOTE_DIR' bash -s" <<'REMOTE'
+$SSH "${DEPLOY_USER}@${DEPLOY_HOST}" "ARGS='$ARGS' REMOTE_DIR='$REMOTE_DIR' MODE='${RESEARCH_MODE:-research}' bash -s" <<'REMOTE'
 set -euo pipefail
 PID=$(systemctl show stokr-lite -p MainPID --value)
 ENV=$( [ -r /proc/$PID/environ ] && tr '\0' '\n' < /proc/$PID/environ || true)
@@ -34,6 +30,7 @@ URL=$(get SPRING_DATASOURCE_URL); URL=${URL:-jdbc:postgresql://localhost:5432/st
 HP=$(echo "$URL" | sed -E 's#jdbc:postgresql://([^/]+)/.*#\1#'); DB=$(echo "$URL" | sed -E 's#.*/([^/?]+).*#\1#')
 export PGHOST=${HP%%:*} PGPORT=${HP##*:} PGDATABASE=$DB PGUSER=$(get SPRING_DATASOURCE_USERNAME) PGPASSWORD=$(get SPRING_DATASOURCE_PASSWORD)
 export PGUSER=${PGUSER:-stokr}
+if [ "$MODE" = "study" ]; then python3 -u "$REMOTE_DIR/edge_study.py"; exit $?; fi
 ROW=$(psql -X -At -F '|' -c "select id, email from users where role='ADMIN' and coalesce(enabled, true) order by id limit 1" 2>/dev/null \
    || psql -X -At -F '|' -c "select id, email from users where role='ADMIN' order by id limit 1")
 export ADMIN_ID=${ROW%%|*} ADMIN_EMAIL=${ROW#*|}
