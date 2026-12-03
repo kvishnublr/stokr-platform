@@ -30,12 +30,12 @@ def token():
 TOKEN = None
 
 
-def call(method, path, data=None):
+def call(method, path, data=None, timeout=60):
     req = urllib.request.Request(API + path, method=method,
                                  data=None if data is None else json.dumps(data).encode(),
                                  headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
@@ -319,10 +319,52 @@ def report(days=60):
         print("   " + " | ".join(str(e.get(k, "")) for k in ("at", "created_at", "type", "event_type", "strategy", "message") if e.get(k) is not None)[:220])
 
 
+def swing(years=10):
+    """Loads stock day bars, runs the Triple Screen + month-end rotation backtest and the first paper step."""
+    st = call("GET", "/api/swing/status")["data"]
+    print(f"== swing data before: {json.dumps({k: st.get(k) for k in ('universe', 'state', 'stocks', 'from', 'to', 'bars')})}")
+    r = call("POST", f"/api/swing/data/load?years={years}")
+    print("== data load started:", r.get("started"))
+    t0 = time.time()
+    while True:
+        time.sleep(15)
+        st = call("GET", "/api/swing/status")["data"]
+        print(f"   {int(time.time() - t0)}s {st.get('state')} {st.get('done')}/{st.get('total')} bars {st.get('bars')}")
+        if st.get("state") not in ("RUNNING",) or time.time() - t0 > 3000:
+            break
+    print(f"== data: {json.dumps({k: st.get(k) for k in ('state', 'universe', 'total', 'bars', 'errors')})[:1500]}")
+    print("\n== running backtest (10y, 5L, + variants + rotation)...")
+    bt = call("POST", "/api/swing/backtest", {}, timeout=1800)
+    m = bt["main"]
+    print(f"   period {m.get('from')} -> {m.get('to')} | stocks {m.get('stocks')} | {bt.get('elapsedMs')} ms")
+    for k in ("startCapital", "finalEquity", "netPnl", "cagrPct", "maxDrawdownPct", "maxDrawdownDay", "trades", "winRatePct",
+              "avgWinR", "avgLossR", "expectancyR", "profitFactor", "longestLosingStreak", "avgHoldDays", "tradesPerYear",
+              "top10PctTradesShareOfProfit", "avgPositions"):
+        print(f"   {k:28} {m.get(k)}")
+    print("   nifty buy & hold:", bt.get("niftyBuyHold"))
+    print("   yearly: " + " | ".join(f"{y['year']} {y['returnPct']:+}% ({y['trades']})" for y in m.get("yearly", [])))
+    for t in (m.get("bestTrades") or [])[:5]:
+        print(f"   best  {t['symbol']} {t['entryDate']}->{t['exitDate']} R {t['rMultiple']} net {t['netPnl']:,.0f}")
+    for t in (m.get("worstTrades") or [])[:5]:
+        print(f"   worst {t['symbol']} {t['entryDate']}->{t['exitDate']} R {t['rMultiple']} net {t['netPnl']:,.0f} {t['exitReason']}")
+    print("\n== variants: name | cagr | maxDD | PF | win | trades | expectancyR")
+    for v in bt.get("variants") or []:
+        print(f"   {v['name']:24} {v['cagrPct']:>6}% {v['maxDrawdownPct']:>6}% {v['profitFactor']} {v['winRatePct']}% {v['trades']} {v['expectancyR']}")
+    ro = bt.get("rotation") or {}
+    print(f"\n== rotation NIFTYBEES 3L: windows {ro.get('windows')} beat liquid {ro.get('beatLiquid')} total net {ro.get('totalNet')} worst {ro.get('worstWindow')}")
+    for y in ro.get("yearly") or []:
+        print(f"   {y['year']} windows {y['windows']} net {y['net']:,} liquid alt {y['liquidAlternative']:,} extra {y['extraOverLiquid']:,}")
+    print("\n== paper run:")
+    pr = call("POST", "/api/swing/paper/run", timeout=900)
+    print("   " + json.dumps(pr, default=str)[:3000])
+
+
 if __name__ == "__main__":
     TOKEN = token()
     if len(sys.argv) >= 2 and sys.argv[1] == "--report":
         report(int(sys.argv[2]) if len(sys.argv) >= 3 else 60)
+    elif len(sys.argv) >= 2 and sys.argv[1] == "--swing":
+        swing(int(sys.argv[2]) if len(sys.argv) >= 3 else 10)
     elif len(sys.argv) >= 3 and sys.argv[1] == "--enable":
         enable(sys.argv[2])
     else:

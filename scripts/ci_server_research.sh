@@ -13,6 +13,8 @@ scp -i "$SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyCheckin
 ARGS="$REMOTE_DIR/research_plan.json"
 if [ "${RESEARCH_MODE:-research}" = "report" ]; then
   ARGS="--report 90"
+elif [ "${RESEARCH_MODE:-research}" = "swing" ]; then
+  ARGS="--swing 10"
 elif [ "${RESEARCH_MODE:-research}" = "enable" ]; then
   [ -n "${ENABLE_STRATEGIES:-}" ] || { echo "enable mode needs the strategies input (use NONE to disable all)"; exit 1; }
   [[ "$ENABLE_STRATEGIES" =~ ^[A-Za-z0-9_,:=.+]+$ ]] || { echo "bad strategy list"; exit 1; }

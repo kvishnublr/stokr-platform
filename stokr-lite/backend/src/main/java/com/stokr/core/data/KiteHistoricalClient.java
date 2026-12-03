@@ -55,6 +55,11 @@ public class KiteHistoricalClient {
     public List<Bar> fetch(String symbol, String timeframe, LocalDate from, LocalDate to) throws InterruptedException {
         String token = tokenFor(symbol);
         if (token == null) throw new IllegalArgumentException("No Kite instrument token for " + symbol);
+        return fetchToken(token, timeframe, from, to);
+    }
+
+    /** Bars for any Kite instrument token. */
+    public List<Bar> fetchToken(String token, String timeframe, LocalDate from, LocalDate to) throws InterruptedException {
         boolean minute = "minute".equals(timeframe);
         int window = minute ? 60 : 2000;
         List<Bar> out = new ArrayList<>();

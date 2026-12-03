@@ -9,7 +9,7 @@ on:
         description: "deploy = build and release this branch; diagnose = read-only server health report; research = run the backtest plan on the server; enable = enable listed strategies in PAPER; report = paper trades and risk; study = NIFTY/VIX edge study on stored history"
         type: choice
         default: deploy
-        options: [deploy, diagnose, research, enable, report, study]
+        options: [deploy, diagnose, research, enable, report, study, swing]
       strategies:
         description: "enable mode only: comma-separated strategy ids to enable (all others are disabled)"
         type: string
@@ -41,7 +41,7 @@ jobs:
         run: bash scripts/ci_server_diagnose.sh
 
       - name: Research / enable (server API)
-        if: inputs.mode == 'research' || inputs.mode == 'enable' || inputs.mode == 'report' || inputs.mode == 'study'
+        if: inputs.mode == 'research' || inputs.mode == 'enable' || inputs.mode == 'report' || inputs.mode == 'study' || inputs.mode == 'swing'
         timeout-minutes: 330
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
