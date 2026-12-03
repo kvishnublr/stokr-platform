@@ -347,10 +347,24 @@ def rotation():
     print("== upcoming:", st.get("upcoming"))
 
 
+def zerodha_login():
+    """Runs the app's stored-credential Zerodha login now and checks a Kite data call works afterwards."""
+    keys = ("connected", "tokenExpiry", "autoLogin", "autoLoginReady", "lastAutoLogin", "lastAutoLoginResult")
+    z = call("GET", "/api/zerodha/status")
+    print("== before:", {k: z.get(k) for k in keys})
+    r = call("POST", "/api/zerodha/auto-login/run", timeout=180)
+    print("== auto-login result:", r.get("result"))
+    z = call("GET", "/api/zerodha/status")
+    print("== after:", {k: z.get(k) for k in keys})
+    print("== kite data check (NIFTYBEES 30 days):", call("POST", "/api/rotation/data/load?years=1", timeout=300))
+
+
 if __name__ == "__main__":
     TOKEN = token()
     if len(sys.argv) >= 2 and sys.argv[1] == "--report":
         report(int(sys.argv[2]) if len(sys.argv) >= 3 else 60)
+    elif len(sys.argv) >= 2 and sys.argv[1] == "--zerodha-login":
+        zerodha_login()
     elif len(sys.argv) >= 2 and sys.argv[1] == "--rotation":
         rotation()
     elif len(sys.argv) >= 3 and sys.argv[1] == "--enable":

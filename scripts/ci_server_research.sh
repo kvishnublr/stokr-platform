@@ -13,6 +13,8 @@ scp -i "$SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyCheckin
 ARGS="$REMOTE_DIR/research_plan.json"
 if [ "${RESEARCH_MODE:-research}" = "report" ]; then
   ARGS="--report 90"
+elif [ "${RESEARCH_MODE:-research}" = "zerodha-login" ]; then
+  ARGS="--zerodha-login"
 elif [ "${RESEARCH_MODE:-research}" = "rotation" ]; then
   ARGS="--rotation"
 elif [ "${RESEARCH_MODE:-research}" = "enable" ]; then
