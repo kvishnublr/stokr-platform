@@ -34,7 +34,7 @@ export PGHOST=${HP%%:*} PGPORT=${HP##*:} PGDATABASE=$DB PGUSER=$(get SPRING_DATA
 export PGUSER=${PGUSER:-stokr}
 if [ "$MODE" = "swing" ]; then
   echo "== zerodha log lines today (ids masked):"
-  journalctl -u stokr-lite --since "-12h" --no-pager 2>/dev/null | grep -iE "zerodha|kite|TokenException|auto-login" | grep -v "swing data" \
+  timeout 60 journalctl -u stokr-lite -n 30000 --no-pager 2>/dev/null | grep -iE "zerodha|kite|TokenException|auto-login" | grep -v "swing data" \
     | sed -E 's/(connected for )[A-Z0-9]+/\1<id>/; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g' | cut -c1-260 | tail -25 || true
 fi
 if [ "$MODE" = "study" ]; then python3 -u "$REMOTE_DIR/edge_study.py"; exit $?; fi
