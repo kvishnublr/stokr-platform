@@ -72,6 +72,9 @@ public class MispricingMonitor {
     double boxMaxWidth;
     @Value("${stokr.mispricing.iv-min-vol-pts:1.5}")
     double ivMinVolPts;
+    /** Off: every box above the bar on 3 Dec 2026 was stale-quote artefact; real ones go to co-located firms in microseconds. */
+    @Value("${stokr.mispricing.boxes-enabled:false}")
+    boolean boxesEnabled;
     @Value("${stokr.mispricing.max-lots:10}")
     int maxLots;
     @Value("${stokr.mispricing.min-net-box:500}")
@@ -140,6 +143,7 @@ public class MispricingMonitor {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("thresholds", thresholds());
         m.put("maxLots", maxLots);
+        m.put("boxesEnabled", boxesEnabled);
         m.put("execDelayMs", execDelayMs);
         m.put("confirmMs", confirmMs);
         m.put("rate", rate);
@@ -209,7 +213,7 @@ public class MispricingMonitor {
         List<Detection> all = new ArrayList<>();
         Map<String, Object> settlementState = null;
         for (Chain.Expiry e : chain.expiries()) {
-            all.addAll(Detectors.boxes(chain, e, k, rate, boxMaxWidth, maxLots));
+            if (boxesEnabled) all.addAll(Detectors.boxes(chain, e, k, rate, boxMaxWidth, maxLots));
             all.addAll(Detectors.conversions(chain, e, k, rate, maxLots));
             all.addAll(Detectors.ivOutliers(chain, e, rate, ivMinVolPts, k, maxLots));
             if (e.date().equals(today) && !now.toLocalTime().isBefore(SETTLE_START)) {
@@ -236,7 +240,7 @@ public class MispricingMonitor {
         settlePending(chain, now, k);
 
         List<Detection> fills = new ArrayList<>();
-        for (Chain.Expiry e : chain.expiries()) fills.addAll(maker.step(chain, e, k, rate));
+        if (boxesEnabled) for (Chain.Expiry e : chain.expiries()) fills.addAll(maker.step(chain, e, k, rate));
         save(tracker.update(hits, now));
         executed.removeIf(key -> !tracker.isOpen(key));
         firstSeenMs.keySet().removeIf(key -> !tracker.isOpen(key));
@@ -270,7 +274,8 @@ public class MispricingMonitor {
                     return v;
                 }).toList());
         Map<String, Object> near = new LinkedHashMap<>();
-        for (String det : List.of(Detection.BOX, Detection.CONVERSION, Detection.SETTLEMENT, Detection.IV_OUTLIER)) {
+        for (String det : boxesEnabled ? List.of(Detection.BOX, Detection.CONVERSION, Detection.SETTLEMENT, Detection.IV_OUTLIER)
+                : List.of(Detection.CONVERSION, Detection.SETTLEMENT, Detection.IV_OUTLIER)) {
             near.put(det, all.stream().filter(d -> d.detector().equals(det) && d.netTotal() < th.get(det))
                     .sorted(Comparator.comparingDouble(Detection::netTotal).reversed()).limit(3).map(d -> view(d, null, now)).toList());
         }

@@ -203,7 +203,7 @@ export default function Mispricing() {
             <h1 className="text-3xl font-extrabold t-text mt-1">Mispricing Monitor</h1>
             <div className="text-sm t-muted mt-1">
               Alerts only when net after brokerage, STT, exchange, stamp, SEBI and GST clears{' '}
-              <b className="t-text">{inr(th.BOX)}</b> on a box or <b className="t-text">{inr(th.CONVERSION)}</b> on a conversion, at the size the book actually shows — and only after it holds for {((set.confirmMs ?? 1500) / 1000).toFixed(1)} s, so every leg has refreshed (shorter blips are legs quoted at different moments).
+              <b className="t-text">{inr(th.CONVERSION)}</b> on a conversion / reversal{set.boxesEnabled ? <> or <b className="t-text">{inr(th.BOX)}</b> on a box</> : ''}, at the size the book actually shows — and only after it holds for {((set.confirmMs ?? 1500) / 1000).toFixed(1)} s, so every leg has refreshed (shorter blips are legs quoted at different moments).
             </div>
           </div>
           <div className="flex flex-wrap gap-2 items-center">
@@ -239,8 +239,8 @@ export default function Mispricing() {
       {running && (
         <div>
           <div className="label mb-2">Closest to the bar right now</div>
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-            {['BOX', 'CONVERSION', 'SETTLEMENT', 'IV_OUTLIER'].map((k) => <NearMiss key={k} name={k} rows={l.nearMisses?.[k]} threshold={th[k]} />)}
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {(set.boxesEnabled ? ['BOX', 'CONVERSION', 'SETTLEMENT', 'IV_OUTLIER'] : ['CONVERSION', 'SETTLEMENT', 'IV_OUTLIER']).map((k) => <NearMiss key={k} name={k} rows={l.nearMisses?.[k]} threshold={th[k]} />)}
           </div>
         </div>
       )}
@@ -276,7 +276,7 @@ export default function Mispricing() {
               );
             })}</tbody>
           </table>
-          <div className="text-xs t-muted mt-3">Maker: {l.maker ? `${l.maker.placed} placed · ${l.maker.filled} filled · ${l.maker.resting} resting` : '—'}</div>
+          {!set.boxesEnabled && <div className="text-xs t-muted mt-3">Box spreads are switched off: every one above ₹500 on 3 Dec was a stale quote, and real ones are taken by co-located firms in microseconds.</div>}
         </Panel>
       </div>
 
