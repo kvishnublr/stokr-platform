@@ -164,7 +164,9 @@ public class TickFeed {
                 partial = null;
             }
             try {
-                for (Map.Entry<Long, Book> e : parse(data, lastMessageAt).entrySet()) books.put(e.getKey(), e.getValue());
+                Map<Long, Book> parsed = parse(data, lastMessageAt);
+                books.putAll(parsed);
+                ticks.addAndGet(parsed.size());
             } catch (Exception ex) {
                 lastProblem = "bad packet: " + ex.getMessage();
             }
