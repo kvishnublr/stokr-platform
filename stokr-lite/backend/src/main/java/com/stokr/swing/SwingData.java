@@ -121,7 +121,8 @@ public class SwingData {
         m.put("done", done);
         m.put("total", total);
         m.put("bars", bars);
-        m.put("errors", errors.size() > 20 ? errors.subList(0, 20) : errors);
+        m.put("errorCount", errors.size());
+        m.put("errors", List.copyOf(errors.subList(0, Math.min(20, errors.size())))); // a copy: the loader keeps adding
         m.put("updatedAt", LocalDateTime.now(MarketCalendar.IST).toString());
         return m;
     }

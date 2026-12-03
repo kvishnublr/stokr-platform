@@ -322,17 +322,21 @@ def report(days=60):
 def swing(years=10):
     """Loads stock day bars, runs the Triple Screen + month-end rotation backtest and the first paper step."""
     st = call("GET", "/api/swing/status")["data"]
-    print(f"== swing data before: {json.dumps({k: st.get(k) for k in ('universe', 'state', 'stocks', 'from', 'to', 'bars')})}")
+    print(f"== swing data before: {json.dumps({k: st.get(k) for k in ('universe', 'state', 'symbols', 'earliest', 'latest')})}")
     r = call("POST", f"/api/swing/data/load?years={years}")
     print("== data load started:", r.get("started"))
     t0 = time.time()
     while True:
         time.sleep(15)
-        st = call("GET", "/api/swing/status")["data"]
-        print(f"   {int(time.time() - t0)}s {st.get('state')} {st.get('done')}/{st.get('total')} bars {st.get('bars')}")
+        try:
+            st = call("GET", "/api/swing/status")["data"]
+        except RuntimeError as e:
+            print("   status error:", str(e)[:200])
+            continue
+        print(f"   {int(time.time() - t0)}s {st.get('state')} {st.get('done')}/{st.get('total')} bars {st.get('bars')} errors {st.get('errorCount')} {(st.get('errors') or [''])[0][:120]}")
         if st.get("state") not in ("RUNNING",) or time.time() - t0 > 3000:
             break
-    print(f"== data: {json.dumps({k: st.get(k) for k in ('state', 'universe', 'total', 'bars', 'errors')})[:1500]}")
+    print(f"== data: {json.dumps({k: st.get(k) for k in ('state', 'universe', 'total', 'bars', 'errorCount', 'errors', 'earliest', 'latest', 'symbols')})[:1500]}")
     print("\n== running backtest (10y, 5L, + variants + rotation)...")
     bt = call("POST", "/api/swing/backtest", {}, timeout=1800)
     m = bt["main"]
