@@ -163,6 +163,12 @@ public class MispricingMonitor {
         boolean open = MarketCalendar.isTradingDay(today) && !now.toLocalTime().isBefore(OPEN) && !now.toLocalTime().isAfter(CLOSE);
         if (!open) {
             if (tracker.openCount() > 0) save(tracker.closeAll());
+            if ("RUNNING".equals(live.get("state"))) {
+                Map<String, Object> closed = new LinkedHashMap<>(live);
+                closed.put("state", "CLOSED");
+                closed.put("opportunities", List.of());
+                live = closed;
+            }
             if (now.toLocalTime().isAfter(CLOSE) && feed.stats().get("connected") == Boolean.TRUE) feed.close("market closed");
             return;
         }

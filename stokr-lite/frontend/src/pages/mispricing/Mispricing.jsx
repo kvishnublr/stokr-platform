@@ -209,7 +209,7 @@ export default function Mispricing() {
           <div className="flex flex-wrap gap-2 items-center">
             <Pill tone="accent">PAPER</Pill>
             <Pill tone={running ? 'green' : l.state === 'WAITING' ? 'amber' : 'muted'} live={running}>
-              {running ? `Live ${hhmmss(l.at)}` : l.state === 'NOT_STARTED' ? 'Starts 09:15' : l.state}
+              {running ? `Live ${hhmmss(l.at)}` : l.state === 'NOT_STARTED' ? 'Starts 09:15' : l.state === 'CLOSED' ? `Closed · last ${hhmmss(l.at)}` : l.state}
             </Pill>
             {running && <FeedChip live={l} />}
             {l.spot && <Pill tone="muted">NIFTY {num(l.spot)}</Pill>}
