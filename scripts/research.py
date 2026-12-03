@@ -313,79 +313,42 @@ def report(days=60):
             print(f"   closed {p['symbol']} {p['entered_at']} -> {p['exited_at']} net {p['net_pnl']} {p['exit_reason']}")
     except Exception as e:
         print("== arbitrage: unavailable", e)
+    try:
+        ro = call("GET", "/api/rotation/status")
+        b_ = ro.get("book") or {}
+        tr = b_.get("trades") or []
+        print(f"\n== month-end rotation (paper): holding {b_.get('qty') or 0} NIFTYBEES (bought {b_.get('buyDate')}, sell {b_.get('sellDate')}) | "
+              f"closed {len(tr)} net {sum(t['netPnl'] for t in tr):,.0f} vs liquid {sum(t['liquidAlternative'] for t in tr):,.0f} | "
+              f"next {(ro.get('upcoming') or [{}])[0]} | last run {ro.get('lastRun')}")
+    except Exception as e:
+        print("== rotation: unavailable", e)
     ev = st.get("recentEvents") or []
     print(f"\n== recent engine events ({len(ev)}):")
     for e in ev[:40]:
         print("   " + " | ".join(str(e.get(k, "")) for k in ("at", "created_at", "type", "event_type", "strategy", "message") if e.get(k) is not None)[:220])
 
 
-def swing(years=10):
-    """Loads stock day bars, runs the Triple Screen + month-end rotation backtest and the first paper step."""
-    st = call("GET", "/api/swing/status")["data"]
-    print(f"== swing data before: {json.dumps({k: st.get(k) for k in ('universe', 'state', 'symbols', 'earliest', 'latest')})}")
-    t_all = time.time()
-    while True:  # a Kite login is needed; wait for it (tokens expire every morning) for up to ~5 hours
-        r = call("POST", f"/api/swing/data/load?years={years}")
-        print("== data load started:", r.get("started"))
-        t0 = time.time()
-        while True:
-            time.sleep(15)
-            try:
-                st = call("GET", "/api/swing/status")["data"]
-            except RuntimeError as e:
-                print("   status error:", str(e)[:200])
-                continue
-            print(f"   {int(time.time() - t0)}s {st.get('state')} {st.get('done')}/{st.get('total')} bars {st.get('bars')} "
-                  f"errors {st.get('errorCount')} {(st.get('errors') or [''])[0][:120]}")
-            if st.get("state") != "RUNNING" or time.time() - t0 > 3000:
-                break
-        if (st.get("bars") or 0) > 0 or time.time() - t_all > 5 * 3600:
-            break
-        z = call("GET", "/api/zerodha/status")
-        print(f"== no bars loaded (Zerodha connected={z.get('connected')} token expiry {z.get('tokenExpiry')}, "
-              f"last auto-login {z.get('lastAutoLogin')}); waiting for a new Zerodha login on stokr.in")
-        while time.time() - t_all < 5 * 3600:  # retry once the stored token changes (a new login)
-            time.sleep(60)
-            z2 = call("GET", "/api/zerodha/status")
-            if z2.get("connected") and (z2.get("tokenExpiry") != z.get("tokenExpiry") or z2.get("lastAutoLogin") != z.get("lastAutoLogin")):
-                print(f"== new login seen (expiry {z2.get('tokenExpiry')}), loading again")
-                break
-    if not (st.get("bars") or 0):
-        print("== no data loaded, stopping")
-        sys.exit(1)
-    print(f"== data: {json.dumps({k: st.get(k) for k in ('state', 'universe', 'total', 'bars', 'errorCount', 'errors', 'earliest', 'latest', 'symbols')})[:1500]}")
-    print("\n== running backtest (10y, 5L, + variants + rotation)...")
-    bt = call("POST", "/api/swing/backtest", {}, timeout=1800)
-    m = bt["main"]
-    print(f"   period {m.get('from')} -> {m.get('to')} | stocks {m.get('stocks')} | {bt.get('elapsedMs')} ms")
-    for k in ("startCapital", "finalEquity", "netPnl", "cagrPct", "maxDrawdownPct", "maxDrawdownDay", "trades", "winRatePct",
-              "avgWinR", "avgLossR", "expectancyR", "profitFactor", "longestLosingStreak", "avgHoldDays", "tradesPerYear",
-              "top10PctTradesShareOfProfit", "avgPositions"):
-        print(f"   {k:28} {m.get(k)}")
-    print("   nifty buy & hold:", bt.get("niftyBuyHold"))
-    print("   yearly: " + " | ".join(f"{y['year']} {y['returnPct']:+}% ({y['trades']})" for y in m.get("yearly", [])))
-    for t in (m.get("bestTrades") or [])[:5]:
-        print(f"   best  {t['symbol']} {t['entryDate']}->{t['exitDate']} R {t['rMultiple']} net {t['netPnl']:,.0f}")
-    for t in (m.get("worstTrades") or [])[:5]:
-        print(f"   worst {t['symbol']} {t['entryDate']}->{t['exitDate']} R {t['rMultiple']} net {t['netPnl']:,.0f} {t['exitReason']}")
-    print("\n== variants: name | cagr | maxDD | PF | win | trades | expectancyR")
-    for v in bt.get("variants") or []:
-        print(f"   {v.get('name'):24} {v.get('cagrPct')}% {v.get('maxDrawdownPct')}% {v.get('profitFactor')} {v.get('winRatePct')}% {v.get('trades')} {v.get('expectancyR')}")
-    ro = bt.get("rotation") or {}
-    print(f"\n== rotation NIFTYBEES 3L: windows {ro.get('windows')} beat liquid {ro.get('beatLiquid')} total net {ro.get('totalNet')} worst {ro.get('worstWindow')}")
-    for y in ro.get("yearly") or []:
+def rotation():
+    """Month-end NIFTYBEES rotation: top up the data, print the backtest and step the paper book."""
+    print("== NIFTYBEES data:", call("POST", "/api/rotation/data/load?years=10", timeout=300))
+    print("== paper run:", json.dumps(call("POST", "/api/rotation/run", timeout=300), default=str))
+    st = call("GET", "/api/rotation/status")
+    bt = st["backtest"]
+    print(f"== backtest {bt.get('from')} -> {bt.get('to')}: {bt.get('windows')} windows, beat liquid {bt.get('beatLiquid')}, "
+          f"total net {bt.get('totalNet')}, worst {bt.get('worstWindow')}, all-in {bt.get('yearlyReturnPct')}%/yr vs {bt.get('liquidYieldPct')}%")
+    for y in bt.get("yearly") or []:
         print(f"   {y['year']} windows {y['windows']} net {y['net']:,} liquid alt {y['liquidAlternative']:,} extra {y['extraOverLiquid']:,}")
-    print("\n== paper run:")
-    pr = call("POST", "/api/swing/paper/run", timeout=900)
-    print("   " + json.dumps(pr, default=str)[:3000])
+    b_ = st.get("book") or {}
+    print(f"== paper book: qty {b_.get('qty')} bought {b_.get('buyDate')} sell {b_.get('sellDate')} | closed {len(b_.get('trades') or [])}")
+    print("== upcoming:", st.get("upcoming"))
 
 
 if __name__ == "__main__":
     TOKEN = token()
     if len(sys.argv) >= 2 and sys.argv[1] == "--report":
         report(int(sys.argv[2]) if len(sys.argv) >= 3 else 60)
-    elif len(sys.argv) >= 2 and sys.argv[1] == "--swing":
-        swing(int(sys.argv[2]) if len(sys.argv) >= 3 else 10)
+    elif len(sys.argv) >= 2 and sys.argv[1] == "--rotation":
+        rotation()
     elif len(sys.argv) >= 3 and sys.argv[1] == "--enable":
         enable(sys.argv[2])
     else:

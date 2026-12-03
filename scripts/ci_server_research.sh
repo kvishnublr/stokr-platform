@@ -13,8 +13,8 @@ scp -i "$SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyCheckin
 ARGS="$REMOTE_DIR/research_plan.json"
 if [ "${RESEARCH_MODE:-research}" = "report" ]; then
   ARGS="--report 90"
-elif [ "${RESEARCH_MODE:-research}" = "swing" ]; then
-  ARGS="--swing 10"
+elif [ "${RESEARCH_MODE:-research}" = "rotation" ]; then
+  ARGS="--rotation"
 elif [ "${RESEARCH_MODE:-research}" = "enable" ]; then
   [ -n "${ENABLE_STRATEGIES:-}" ] || { echo "enable mode needs the strategies input (use NONE to disable all)"; exit 1; }
   [[ "$ENABLE_STRATEGIES" =~ ^[A-Za-z0-9_,:=.+]+$ ]] || { echo "bad strategy list"; exit 1; }
@@ -32,11 +32,6 @@ URL=$(get SPRING_DATASOURCE_URL); URL=${URL:-jdbc:postgresql://localhost:5432/st
 HP=$(echo "$URL" | sed -E 's#jdbc:postgresql://([^/]+)/.*#\1#'); DB=$(echo "$URL" | sed -E 's#.*/([^/?]+).*#\1#')
 export PGHOST=${HP%%:*} PGPORT=${HP##*:} PGDATABASE=$DB PGUSER=$(get SPRING_DATASOURCE_USERNAME) PGPASSWORD=$(get SPRING_DATASOURCE_PASSWORD)
 export PGUSER=${PGUSER:-stokr}
-if [ "$MODE" = "swing" ]; then
-  echo "== zerodha log lines today (ids masked):"
-  timeout 60 journalctl -u stokr-lite -n 30000 --no-pager </dev/null 2>/dev/null | grep -iE "zerodha|kite|TokenException|auto-login" | grep -v "swing data" \
-    | sed -E 's/(connected for )[A-Z0-9]+/\1<id>/; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g' | cut -c1-260 | tail -25 || true; echo "== (end of log lines)"
-fi
 if [ "$MODE" = "study" ]; then python3 -u "$REMOTE_DIR/edge_study.py"; exit $?; fi
 ROW=$(psql -X -At -F '|' -c "select id, email from users where role='ADMIN' and coalesce(enabled, true) order by id limit 1" 2>/dev/null \
    || psql -X -At -F '|' -c "select id, email from users where role='ADMIN' order by id limit 1")

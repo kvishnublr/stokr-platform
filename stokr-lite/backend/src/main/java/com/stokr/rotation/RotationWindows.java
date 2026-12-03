@@ -1,4 +1,4 @@
-package com.stokr.swing;
+package com.stokr.rotation;
 
 import com.stokr.marketdata.MarketCalendar;
 

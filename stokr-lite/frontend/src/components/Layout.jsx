@@ -13,7 +13,7 @@ const main = [
   { to: '/strategies', label: 'Settings & Risk', icon: '⚙' },
 ];
 const swing = [
-  { to: '/swing', label: 'Triple Screen', icon: '▲' },
+  { to: '/rotation', label: 'Month-end rotation', icon: '↻' },
 ];
 const system = [
   { to: '/data', label: 'Market Data', icon: '▦' },
@@ -82,7 +82,7 @@ export default function Layout() {
       <nav className="flex-1 overflow-y-auto space-y-0.5">
         <div className="nav-section">Condor</div>
         <Links items={main} onPick={() => setOpen(false)} />
-        <div className="nav-section">Swing</div>
+        <div className="nav-section">Rotation</div>
         <Links items={swing} onPick={() => setOpen(false)} />
         <div className="nav-section">System</div>
         <Links items={system} onPick={() => setOpen(false)} />

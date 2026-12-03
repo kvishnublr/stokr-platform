@@ -10,7 +10,7 @@ import Register from './pages/Register';
 
 const Cockpit = lazy(() => import('./pages/condor/Cockpit'));
 const PaperTrades = lazy(() => import('./pages/condor/PaperTrades'));
-const Swing = lazy(() => import('./pages/swing/Swing'));
+const Rotation = lazy(() => import('./pages/rotation/Rotation'));
 const Backtest = lazy(() => import('./pages/core/Backtest'));
 const StrategySettings = lazy(() => import('./pages/core/StrategySettings'));
 const DataPage = lazy(() => import('./pages/core/Data'));
@@ -39,7 +39,8 @@ export default function App() {
             <Route path="/" element={<Cockpit />} />
             <Route path="/paper" element={<PaperTrades />} />
             <Route path="/backtest" element={<Backtest />} />
-            <Route path="/swing" element={<Swing />} />
+            <Route path="/rotation" element={<Rotation />} />
+            <Route path="/swing" element={<Navigate to="/rotation" replace />} />
             <Route path="/history" element={<Navigate to="/paper" replace />} />
             <Route path="/strategies" element={<StrategySettings />} />
             <Route path="/data" element={<DataPage />} />

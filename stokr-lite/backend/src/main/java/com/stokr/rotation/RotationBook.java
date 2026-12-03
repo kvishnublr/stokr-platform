@@ -1,4 +1,4 @@
-package com.stokr.swing;
+package com.stokr.rotation;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
