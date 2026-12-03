@@ -66,8 +66,8 @@ export default function Zerodha() {
       <div className="card-crystal p-5">
         <h3 className="font-bold text-slate-800">Auto-login before the open</h3>
         <p className="text-sm text-slate-500 mt-1">
-          At 08:30 on trading days the server logs in with these details so data is ready by 09:15.
-          {s.autoLoginReady ? ' Set up.' : ' Not set up.'}{s.lastAutoLogin ? ` Last run ${when(s.lastAutoLogin)}.` : ''}
+          At 08:30 on trading days the server logs in with these details so data is ready by 09:15, and it checks every 10 minutes (07:00–24:00) to log in again if the token expired or Zerodha rejected it.
+          {s.autoLoginReady ? ' Set up.' : ' Not set up.'}{s.lastAutoLogin ? ` Last successful login ${when(s.lastAutoLogin)}.` : ''}{s.lastAutoLoginResult ? ` Last attempt: ${s.lastAutoLoginResult}.` : ''}
           Stored values are never shown; leave a field blank to keep it.
         </p>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3">

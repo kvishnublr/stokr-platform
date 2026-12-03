@@ -37,6 +37,7 @@ public class ZerodhaController {
             m.put("autoLogin", Boolean.TRUE.equals(a.getAutoLogin()));
             m.put("autoLoginReady", a.autoLoginReady());
             m.put("lastAutoLogin", a.getLastAutoLogin() == null ? null : a.getLastAutoLogin().toString());
+            m.put("lastAutoLoginResult", session.lastAutoLoginResult());
         });
         return m;
     }

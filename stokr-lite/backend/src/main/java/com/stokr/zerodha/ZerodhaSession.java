@@ -78,8 +78,9 @@ public class ZerodhaSession {
         accounts.active().filter(a -> token.equals(a.getAccessToken()) && a.tokenValid()).ifPresent(a -> {
             a.setTokenExpiry(Instant.now());
             accounts.save(a);
-            log.warn("Kite rejected the stored access token; Zerodha marked disconnected until the next login");
+            log.warn("Kite rejected the stored access token; Zerodha marked disconnected, trying the auto-login");
         });
+        reconnectIfNeeded("token rejected", false);
     }
 
     public boolean ready() {
@@ -129,16 +130,81 @@ public class ZerodhaSession {
         }
     }
 
-    /** Before the open on trading days: log in with the stored credentials if no valid token exists. */
+    private final java.util.concurrent.ExecutorService reconnector = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "zerodha-reconnect");
+        t.setDaemon(true);
+        return t;
+    });
+    private final Object attemptLock = new Object();
+    private volatile Instant lastAttempt = Instant.EPOCH;
+    private volatile LocalDate stoppedFor;
+    private volatile int failuresToday;
+    private volatile LocalDate failureDay;
+    private volatile String lastResult;
+
+    /** What the last automatic login did (for the status page). */
+    public String lastAutoLoginResult() {
+        return lastResult;
+    }
+
+    /** 08:30 before the open: log in with the stored credentials if no valid token exists (tokens die around 06:00). */
     @Scheduled(cron = "0 30 8 * * MON-FRI", zone = "Asia/Kolkata")
     public void morningAutoLogin() {
-        Optional<ZerodhaAccount> a = accounts.active();
-        if (a.isEmpty() || !a.get().autoLoginReady()) {
-            log.warn("Zerodha auto-login skipped: no account with auto-login set up");
-            return;
+        reconnectIfNeeded("morning", true);
+    }
+
+    /** Every 10 minutes on weekdays 07:00-23:59: reconnect if the token has expired or Kite rejected it. */
+    @Scheduled(cron = "0 */10 7-23 * * MON-FRI", zone = "Asia/Kolkata")
+    public void watchdog() {
+        reconnectIfNeeded("watchdog", false);
+    }
+
+    /**
+     * Runs the stored-credential login when there is no valid token. At most one attempt per 10 minutes and three
+     * failures a day; a refused password stops it for the day at once so Zerodha does not lock the account.
+     */
+    public String reconnectIfNeeded(String why, boolean wait) {
+        java.util.concurrent.Future<?> f;
+        synchronized (attemptLock) { // not "this": autoLogin() locks this on the reconnect thread
+            if (ready()) return "CONNECTED";
+            Optional<ZerodhaAccount> a = accounts.active();
+            if (a.isEmpty() || !a.get().autoLoginReady()) {
+                if ("morning".equals(why)) log.warn("Zerodha auto-login skipped: auto-login is not set up (Zerodha page)");
+                return "NOT_SET_UP";
+            }
+            LocalDate today = LocalDate.now(IST);
+            if (today.equals(stoppedFor)) return "STOPPED_FOR_TODAY";
+            if (Instant.now().isBefore(lastAttempt.plus(Duration.ofMinutes(10)))) return "TRIED_RECENTLY";
+            lastAttempt = Instant.now();
+            f = reconnector.submit(() -> {
+                String r = autoLogin();
+                lastResult = Instant.now() + " (" + why + "): " + r;
+                if ("OK".equals(r)) {
+                    log.info("Zerodha auto-login OK ({})", why);
+                    return;
+                }
+                if (!today.equals(failureDay)) {
+                    failureDay = today;
+                    failuresToday = 0;
+                }
+                failuresToday++;
+                boolean credentialsRefused = r.startsWith("FAILED: login:");
+                if (credentialsRefused || failuresToday >= 3) {
+                    stoppedFor = today;
+                    log.error("Zerodha auto-login failed ({}), no more attempts today: {}", why, r);
+                } else {
+                    log.error("Zerodha auto-login failed ({}), will retry: {}", why, r);
+                }
+            });
         }
-        String r = autoLogin();
-        if (!"OK".equals(r)) log.error("Zerodha auto-login failed: {}", r);
+        if (wait) {
+            try {
+                f.get(2, java.util.concurrent.TimeUnit.MINUTES);
+            } catch (Exception e) {
+                log.warn("Zerodha auto-login did not finish: {}", e.getMessage());
+            }
+        }
+        return "STARTED";
     }
 
     /** Runs the full Kite login (password, TOTP, connect) and stores the token. Returns "OK" or the failure. */

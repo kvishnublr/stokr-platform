@@ -252,6 +252,8 @@ def enable(ids):
 def report(days=60):
     """Everything the paper engine did: status, settings, open positions, closed trades with risk, events."""
     today = dt.date.today()
+    z = call("GET", "/api/zerodha/status")
+    print("== zerodha:", {k: z.get(k) for k in ("connected", "tokenExpiry", "autoLogin", "autoLoginReady", "lastAutoLogin", "lastAutoLoginResult")})
     st = call("GET", "/api/core/status")
     cfg = call("GET", "/api/core/settings")
     risk = cfg["risk"]
@@ -330,6 +332,8 @@ def report(days=60):
 
 def rotation():
     """Month-end NIFTYBEES rotation: top up the data, print the backtest and step the paper book."""
+    z = call("GET", "/api/zerodha/status")
+    print("== zerodha:", {k: z.get(k) for k in ("connected", "tokenExpiry", "autoLogin", "autoLoginReady", "lastAutoLogin", "lastAutoLoginResult")})
     print("== NIFTYBEES data:", call("POST", "/api/rotation/data/load?years=10", timeout=300))
     print("== paper run:", json.dumps(call("POST", "/api/rotation/run", timeout=300), default=str))
     st = call("GET", "/api/rotation/status")
