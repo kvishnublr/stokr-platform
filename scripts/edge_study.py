@@ -175,4 +175,90 @@ if len(first_half) > 30:
     mx, my = st.mean(first_half), st.mean(last)
     cov = sum((a - mx) * (b - my) for a, b in zip(first_half, last)) / len(last)
     print(f"  correlation first 30 min vs last 28 min: {cov / (st.pstdev(first_half) * st.pstdev(last)):+.3f} (n={len(last)})")
+
+# ---------------------------------------------------------------- 7. robustness with tradeable prices
+print("\n7) ROBUSTNESS with prices you can trade (minute bars)")
+md = sorted(mins)
+def px(d, *keys):
+    m = mins.get(d, {})
+    for k in keys:
+        if k in m:
+            return m[k]
+    return None
+on_t, on_green, on_green_by = [], [], defaultdict(list)
+nxt = {a[0]: b[0] for a, b in zip(day, day[1:])}
+for d0, d1 in zip(md, md[1:]):
+    if nxt.get(d0) != d1:
+        continue  # a missing minute day: not a single night
+    a, b = px(d0, "15:25", "15:24"), px(d1, "09:20", "09:21")
+    o0 = px(d0, "09:15")
+    if not a or not b or not o0:
+        continue
+    r = b / a - 1
+    on_t.append(r)
+    if a > o0:
+        on_green.append(r); on_green_by[d1.year].append(r)
+summary("overnight 15:25 -> 09:20 next day (futures net)", on_t, FUT_COST)
+summary("same, only after a green day (futures net)", on_green, FUT_COST)
+for y in sorted(on_green_by):
+    summary(f"  {y} after green", on_green_by[y], FUT_COST)
+if on_t:
+    print(f"  worst single night {pct(min(on_t), 2)}; nights worse than -1%: {sum(r < -.01 for r in on_t)}")
+
+print("\n8) TURN OF MONTH: window variants, years, worst cases (daily closes, ETF net)")
+def tom_rets(before, after):
+    out = []
+    for k0, k1 in zip(keys, keys[1:]):
+        a, b = by_month[k0], by_month[k1]
+        if len(a) <= before or len(b) <= after:
+            continue
+        out.append((k1, day[b[after - 1] if after > 0 else a[-1]][4] / day[a[-1 - before]][4] - 1))
+    return out
+for before, after in ((2, 2), (3, 3), (4, 3), (5, 3), (4, 5), (1, 1)):
+    rs = [r for _, r in tom_rets(before, after)]
+    summary(f"buy close of day -{before + 1}, sell close of day +{after}", rs, ETF_COST)
+base = tom_rets(4, 3)
+by_y = defaultdict(list)
+for (y, m), r in base:
+    by_y[y].append(r - ETF_COST)
+for y in sorted(by_y):
+    v = by_y[y]
+    print(f"    {y}: {len(v)} windows, total {pct(sum(v), 1)}, won {sum(x > 0 for x in v)}/{len(v)}, worst {pct(min(v), 2)}")
+w = sorted(r for _, r in base)
+print(f"  worst 3 windows {[pct(x, 2) for x in w[:3]]}; best 3 {[pct(x, 2) for x in w[-3:]]}")
+
+print("\n9) COLLATERAL ROTATION on ₹5,00,000: NIFTYBEES in the turn-of-month window, liquid ETF (6.5%/yr) otherwise")
+LIQ = 0.065 / 252
+inwin = set()
+for k0, k1 in zip(keys, keys[1:]):
+    a, b = by_month[k0], by_month[k1]
+    if len(a) > 5 and len(b) > 3:
+        for i in range(a[-5] + 1, b[2] + 1):
+            inwin.add(i)
+eq = {"rotation": 1.0, "liquid only": 1.0, "NIFTYBEES always": 1.0}
+peak = dict(eq); dd = {k: 0.0 for k in eq}
+yearly = defaultdict(lambda: defaultdict(float))
+start = dict(eq)
+prev_year = day[1][0].year
+for i in range(1, len(day)):
+    r = day[i][4] / day[i - 1][4] - 1
+    y = day[i][0].year
+    if y != prev_year:
+        for k in eq:
+            yearly[prev_year][k] = eq[k] / start[k] - 1
+            start[k] = eq[k]
+        prev_year = y
+    step = {"rotation": r if i in inwin else LIQ, "liquid only": LIQ, "NIFTYBEES always": r}
+    if i in inwin and (i - 1) not in inwin:
+        step["rotation"] -= ETF_COST  # switch in and out once per window
+    for k in eq:
+        eq[k] *= 1 + step[k]
+        peak[k] = max(peak[k], eq[k]); dd[k] = min(dd[k], eq[k] / peak[k] - 1)
+for k in eq:
+    yearly[prev_year][k] = eq[k] / start[k] - 1
+yrs = (day[-1][0] - day[0][0]).days / 365.25
+for k in eq:
+    print(f"  {k:<17} total {pct(eq[k] - 1, 1)}  per year {pct(eq[k] ** (1 / yrs) - 1, 1)}  max DD {pct(dd[k], 1)}")
+for y in sorted(yearly):
+    print(f"    {y}: " + "  ".join(f"{k} {pct(v, 1)}" for k, v in yearly[y].items()))
 print("\nDone.")
