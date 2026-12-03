@@ -33,7 +33,7 @@ public class ZerodhaController {
         m.put("connected", session.ready());
         accounts.active().ifPresent(a -> {
             m.put("clientId", a.getClientId());
-            m.put("tokenExpiry", a.getTokenExpiry() == null ? null : a.getTokenExpiry().toString());
+            m.put("tokenExpiry", a.effectiveExpiry() == null ? null : a.effectiveExpiry().toString());
             m.put("autoLogin", Boolean.TRUE.equals(a.getAutoLogin()));
             m.put("autoLoginReady", a.autoLoginReady());
             m.put("lastAutoLogin", a.getLastAutoLogin() == null ? null : a.getLastAutoLogin().toString());

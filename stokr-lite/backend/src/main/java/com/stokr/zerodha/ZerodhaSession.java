@@ -60,7 +60,7 @@ public class ZerodhaSession {
         Optional<ZerodhaAccount> a = accounts.active().filter(ZerodhaAccount::tokenValid);
         a.ifPresent(x -> {
             cachedToken = x.getAccessToken();
-            cachedExpiry = x.getTokenExpiry();
+            cachedExpiry = x.effectiveExpiry();
         });
         return a.map(ZerodhaAccount::getAccessToken).orElse(null);
     }

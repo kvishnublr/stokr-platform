@@ -93,6 +93,12 @@ echo ">>> Step 6: Checking for pending DB migrations..."
 $SSH_CMD "cd $DEPLOY_PATH/stokr-lite/backend && ls src/main/resources/db/migration/ | sort | tail -5"
 echo ""
 
+# Step 6b: the app logs in to Zerodha itself (08:30 + 10-minute watchdog). The old V8 cron script also logged in
+# and stored its token with "now + 1 day" as expiry, so a dead token looked valid until mid-morning: disable it.
+echo ">>> Step 6b: Disabling the old V8 Zerodha token cron (the app handles login)..."
+$SSH_CMD 'if crontab -l 2>/dev/null | grep -q "^[^#].*zerodha_token_refresh.py"; then crontab -l > /root/crontab.backup.$(date +%Y%m%d%H%M) && crontab -l | sed -E "s|^([^#].*zerodha_token_refresh.py.*)$|# disabled by stokr v10 (app auto-login): \1|" | crontab - && echo "old token cron disabled (backup in /root)"; else echo "no active old token cron"; fi'
+echo ""
+
 # Step 7: Restart backend service
 echo ">>> Step 7: Restarting stokr-lite service..."
 $SSH_CMD "systemctl restart stokr-lite && sleep 3 && systemctl is-active stokr-lite"

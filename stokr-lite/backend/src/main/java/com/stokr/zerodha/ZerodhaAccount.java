@@ -78,7 +78,23 @@ public class ZerodhaAccount {
     }
 
     public boolean tokenValid() {
-        return accessToken != null && tokenExpiry != null && Instant.now().isBefore(tokenExpiry);
+        Instant e = effectiveExpiry();
+        return accessToken != null && e != null && Instant.now().isBefore(e);
+    }
+
+    /**
+     * Kite tokens die around 06:00 IST the morning after the login. Tokens stored with "login + 24h" as expiry
+     * (the old V8 scripts) are capped at the first 06:00 IST after that login.
+     */
+    public Instant effectiveExpiry() {
+        if (tokenExpiry == null) return null;
+        java.time.ZoneId ist = java.time.ZoneId.of("Asia/Kolkata");
+        java.time.ZonedDateTime e = tokenExpiry.atZone(ist);
+        if (e.getHour() == 6 && e.getMinute() == 0) return tokenExpiry;
+        java.time.ZonedDateTime issued = e.minusHours(24);
+        java.time.ZonedDateTime six = issued.toLocalDate().atTime(6, 0).atZone(ist);
+        if (!six.isAfter(issued)) six = six.plusDays(1);
+        return six.toInstant().isBefore(tokenExpiry) ? six.toInstant() : tokenExpiry;
     }
 
     public boolean autoLoginReady() {
