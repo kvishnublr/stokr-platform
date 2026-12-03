@@ -37,7 +37,12 @@ public class KiteQuoteClient {
     private final ObjectMapper mapper = new ObjectMapper();
     private final RestTemplate http = new RestTemplate();
 
-    public record Raw(double bid, double ask, double ltp, long volume, long oi, double open, double high, double low) {
+    public record Raw(double bid, double ask, double ltp, long volume, long oi, double open, double high, double low,
+                      long bidQty, long askQty) {
+        public Raw(double bid, double ask, double ltp, long volume, long oi, double open, double high, double low) {
+            this(bid, ask, ltp, volume, oi, open, high, low, 0, 0);
+        }
+
         public Quote toQuote(LocalDateTime asOf) {
             return new Quote(bid, ask, ltp, false, asOf);
         }
@@ -81,10 +86,12 @@ public class KiteQuoteClient {
                 JsonNode sell = q.path("depth").path("sell");
                 double bid = buy.isArray() && buy.size() > 0 ? buy.get(0).path("price").asDouble() : 0;
                 double ask = sell.isArray() && sell.size() > 0 ? sell.get(0).path("price").asDouble() : 0;
+                long bidQty = buy.isArray() && buy.size() > 0 ? buy.get(0).path("quantity").asLong() : 0;
+                long askQty = sell.isArray() && sell.size() > 0 ? sell.get(0).path("quantity").asLong() : 0;
                 JsonNode ohlc = q.path("ohlc");
                 out.put(e.getKey(), new Raw(bid, ask, q.path("last_price").asDouble(), q.path("volume").asLong(),
                         q.path("oi").asLong(), ohlc.path("open").asDouble(), ohlc.path("high").asDouble(),
-                        ohlc.path("low").asDouble()));
+                        ohlc.path("low").asDouble(), bidQty, askQty));
             });
         } catch (Exception e) {
             throw new IllegalStateException("Unreadable Kite quote response: " + e.getMessage(), e);

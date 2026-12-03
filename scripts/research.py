@@ -324,6 +324,18 @@ def report(days=60):
               f"next {(ro.get('upcoming') or [{}])[0]} | last run {ro.get('lastRun')}")
     except Exception as e:
         print("== rotation: unavailable", e)
+    try:
+        mp = call("GET", "/api/mispricing/summary?days=7")
+        print(f"\n== mispricing monitor (paper, since {mp.get('from')}; catchable = {mp.get('catchableSnapshots')}+ snapshots):")
+        for d_ in mp.get("days") or []:
+            print(f"   {d_['day']}: {d_['snapshots']} snapshots, {d_['errors']} errors {d_.get('last_error') or ''}"[:200])
+        for d_ in mp.get("detectors") or []:
+            print(f"   {d_['detector']:11} gaps {d_['events']:>6} catchable {d_['catchable']:>5} catchable net {d_['catchable_net']:>9} "
+                  f"positive {d_['positive']:>5} avg {d_['avg_net']} best {d_['best_net']} median {d_['median_seconds']}s max {d_['max_seconds']}s")
+        for e_ in call("GET", "/api/mispricing/events?days=7&catchableOnly=true")[:15]:
+            print(f"   {str(e_['first_at'])[:19]} {e_['detector']:10} {e_['description'][:60]:60} {e_['snapshots']:>3} snaps net {e_['best_net']:.0f} lots {e_['lots']}")
+    except Exception as e:
+        print("== mispricing: unavailable", e)
     ev = st.get("recentEvents") or []
     print(f"\n== recent engine events ({len(ev)}):")
     for e in ev[:40]:
