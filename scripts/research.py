@@ -342,9 +342,14 @@ def swing(years=10):
         if (st.get("bars") or 0) > 0 or time.time() - t_all > 5 * 3600:
             break
         z = call("GET", "/api/zerodha/status")
-        print(f"== no bars loaded (Zerodha connected={z.get('connected')} token expiry {z.get('tokenExpiry')}); "
-              "log in to Zerodha on stokr.in, retrying in 5 minutes")
-        time.sleep(300)
+        print(f"== no bars loaded (Zerodha connected={z.get('connected')} token expiry {z.get('tokenExpiry')}, "
+              f"last auto-login {z.get('lastAutoLogin')}); waiting for a new Zerodha login on stokr.in")
+        while time.time() - t_all < 5 * 3600:  # retry once the stored token changes (a new login)
+            time.sleep(60)
+            z2 = call("GET", "/api/zerodha/status")
+            if z2.get("tokenExpiry") != z.get("tokenExpiry") or z2.get("lastAutoLogin") != z.get("lastAutoLogin"):
+                print(f"== new login seen (expiry {z2.get('tokenExpiry')}), loading again")
+                break
     if not (st.get("bars") or 0):
         print("== no data loaded, stopping")
         sys.exit(1)
