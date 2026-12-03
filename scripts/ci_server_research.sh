@@ -43,5 +43,5 @@ ROW=$(psql -X -At -F '|' -c "select id, email from users where role='ADMIN' and 
 export ADMIN_ID=${ROW%%|*} ADMIN_EMAIL=${ROW#*|}
 export JWT_SECRET=$(get JWT_SECRET)
 [ -n "$JWT_SECRET" ] && [ -n "$ADMIN_ID" ] || { echo "missing JWT secret or admin user"; exit 1; }
-python3 -u "$REMOTE_DIR/research.py" $ARGS 2>&1 | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g'
+python3 -u "$REMOTE_DIR/research.py" $ARGS 2>&1 | sed -u -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g'
 REMOTE

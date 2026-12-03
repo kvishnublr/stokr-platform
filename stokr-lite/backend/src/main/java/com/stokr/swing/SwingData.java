@@ -102,6 +102,10 @@ public class SwingData {
                     break;
                 } catch (Exception ex) {
                     errors.add(e.getKey() + ": " + ex.getMessage());
+                    if (!zerodha.ready()) { // token rejected: stop instead of failing every symbol
+                        errors.add(0, "Zerodha login needed: Kite rejected the access token");
+                        break;
+                    }
                 }
                 done++;
                 if (done % 10 == 0) status = progress("RUNNING", days, done, uni.size(), bars, errors);

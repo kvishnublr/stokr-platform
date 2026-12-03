@@ -63,7 +63,12 @@ public class KiteQuoteClient {
         h.set("Authorization", "token " + zerodha.apiKey() + ":" + token);
         // A java.net.URI is sent as-is; a String would be treated as a template and encoded again,
         // turning NFO%3A into NFO%253A so Kite silently returns no quotes.
-        return http.exchange(java.net.URI.create(url), HttpMethod.GET, new HttpEntity<>(h), String.class).getBody();
+        try {
+            return http.exchange(java.net.URI.create(url), HttpMethod.GET, new HttpEntity<>(h), String.class).getBody();
+        } catch (org.springframework.web.client.HttpClientErrorException e) {
+            if (e.getStatusCode().value() == 403 && e.getResponseBodyAsString().contains("TokenException")) zerodha.tokenRejected(token);
+            throw e;
+        }
     }
 
     Map<String, Raw> parse(String json) {

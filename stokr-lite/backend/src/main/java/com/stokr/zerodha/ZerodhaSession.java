@@ -65,6 +65,23 @@ public class ZerodhaSession {
         return a.map(ZerodhaAccount::getAccessToken).orElse(null);
     }
 
+    /**
+     * Kite refused this token (expired or revoked, e.g. after a login elsewhere): mark Zerodha disconnected so the
+     * app asks for a new login instead of failing quietly. Ignored when a newer token has been stored meanwhile.
+     */
+    public synchronized void tokenRejected(String token) {
+        if (token == null) return;
+        if (token.equals(cachedToken)) {
+            cachedToken = null;
+            cachedExpiry = Instant.EPOCH;
+        }
+        accounts.active().filter(a -> token.equals(a.getAccessToken()) && a.tokenValid()).ifPresent(a -> {
+            a.setTokenExpiry(Instant.now());
+            accounts.save(a);
+            log.warn("Kite rejected the stored access token; Zerodha marked disconnected until the next login");
+        });
+    }
+
     public boolean ready() {
         return apiKey != null && !apiKey.isBlank() && accessToken() != null;
     }

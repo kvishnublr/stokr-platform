@@ -80,7 +80,12 @@ public class KiteHistoricalClient {
         HttpHeaders h = new HttpHeaders();
         h.set("X-Kite-Version", "3");
         h.set("Authorization", "token " + zerodha.apiKey() + ":" + token);
-        return http.exchange(java.net.URI.create(url), HttpMethod.GET, new HttpEntity<>(h), String.class).getBody();
+        try {
+            return http.exchange(java.net.URI.create(url), HttpMethod.GET, new HttpEntity<>(h), String.class).getBody();
+        } catch (org.springframework.web.client.HttpClientErrorException e) {
+            if (e.getStatusCode().value() == 403 && e.getResponseBodyAsString().contains("TokenException")) zerodha.tokenRejected(token);
+            throw e;
+        }
     }
 
     /** Parses Kite's {"data":{"candles":[["2026-01-02T09:15:00+0530",o,h,l,c,v],...]}}. */

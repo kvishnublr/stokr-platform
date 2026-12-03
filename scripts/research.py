@@ -347,7 +347,7 @@ def swing(years=10):
         while time.time() - t_all < 5 * 3600:  # retry once the stored token changes (a new login)
             time.sleep(60)
             z2 = call("GET", "/api/zerodha/status")
-            if z2.get("tokenExpiry") != z.get("tokenExpiry") or z2.get("lastAutoLogin") != z.get("lastAutoLogin"):
+            if z2.get("connected") and (z2.get("tokenExpiry") != z.get("tokenExpiry") or z2.get("lastAutoLogin") != z.get("lastAutoLogin")):
                 print(f"== new login seen (expiry {z2.get('tokenExpiry')}), loading again")
                 break
     if not (st.get("bars") or 0):
