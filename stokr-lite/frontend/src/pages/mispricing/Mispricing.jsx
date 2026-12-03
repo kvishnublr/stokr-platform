@@ -50,12 +50,16 @@ function Leg({ l }) {
   );
 }
 
-function TicketCard({ d, threshold }) {
+function TicketCard({ d, threshold, confirmMs }) {
+  const pct = Math.min(100, ((d.ageMs || 0) / (confirmMs || 1500)) * 100);
   return (
-    <div className="panel panel-pad" style={{ borderLeft: `4px solid ${COLORS[d.detector]}` }}>
+    <div className="panel panel-pad" style={{ borderLeft: `4px solid ${COLORS[d.detector]}`, opacity: d.confirmed ? 1 : 0.75 }}>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="label">{NAMES[d.detector]}</div>
+          <div className="label flex items-center gap-2">
+            {NAMES[d.detector]}
+            {d.confirmed ? <Pill tone="green" live>Confirmed</Pill> : <Pill tone="amber">Confirming {Math.round(pct)}%</Pill>}
+          </div>
           <div className="font-bold t-text truncate">{d.description} <span className="t-muted font-normal">{d.details?.expiry}</span></div>
         </div>
         <div className="text-right shrink-0">
@@ -139,7 +143,7 @@ function Timeline({ rows, thresholds }) {
           />
           {series.map((s) => (
             <Scatter key={s.k} name={NAMES[s.k]} data={s.data} fill={COLORS[s.k]}>
-              {s.data.map((r, i) => <Cell key={i} fillOpacity={r.seconds >= 1 ? 0.9 : 0.35} />)}
+              {s.data.map((r, i) => <Cell key={i} fillOpacity={r.seconds >= 1.5 ? 0.9 : 0.3} />)}
             </Scatter>
           ))}
         </ScatterChart>
@@ -199,7 +203,7 @@ export default function Mispricing() {
             <h1 className="text-3xl font-extrabold t-text mt-1">Mispricing Monitor</h1>
             <div className="text-sm t-muted mt-1">
               Alerts only when net after brokerage, STT, exchange, stamp, SEBI and GST clears{' '}
-              <b className="t-text">{inr(th.BOX)}</b> on a box or <b className="t-text">{inr(th.CONVERSION)}</b> on a conversion, at the size the book actually shows.
+              <b className="t-text">{inr(th.BOX)}</b> on a box or <b className="t-text">{inr(th.CONVERSION)}</b> on a conversion, at the size the book actually shows — and only after it holds for {((set.confirmMs ?? 1500) / 1000).toFixed(1)} s, so every leg has refreshed (shorter blips are legs quoted at different moments).
             </div>
           </div>
           <div className="flex flex-wrap gap-2 items-center">
@@ -225,7 +229,7 @@ export default function Mispricing() {
       {/* live tickets */}
       <Panel title="Opportunities above the bar — live" right={<span className="text-xs t-muted">updates every second</span>}>
         {opps.length ? (
-          <div className="grid gap-4 lg:grid-cols-2">{opps.map((d) => <TicketCard key={d.key} d={d} threshold={th[d.detector]} />)}</div>
+          <div className="grid gap-4 lg:grid-cols-2">{opps.map((d) => <TicketCard key={d.key} d={d} threshold={th[d.detector]} confirmMs={set.confirmMs} />)}</div>
         ) : (
           <Empty>{running ? 'Nothing clears the bar right now — the closest gaps are below.' : 'The monitor runs 09:15–15:30 on trading days.'}</Empty>
         )}
@@ -253,12 +257,12 @@ export default function Mispricing() {
       )}
 
       <div className="grid gap-5 xl:grid-cols-5">
-        <Panel title="Today's opportunities" className="xl:col-span-3" right={<span className="text-xs t-muted">dot size = seconds open · faded = gone in &lt;1 s</span>}>
+        <Panel title="Today's opportunities" className="xl:col-span-3" right={<span className="text-xs t-muted">dot size = seconds open · faded = gone before confirmation</span>}>
           <Timeline rows={tl.data} thresholds={th} />
         </Panel>
         <Panel title="By kind (7 days)" className="xl:col-span-2">
           <table className="table-crystal text-sm">
-            <thead><tr><th>Kind</th><th className="text-right">Seen</th><th className="text-right">≥1 s</th><th className="text-right">Paper P&L</th></tr></thead>
+            <thead><tr><th>Kind</th><th className="text-right">Seen</th><th className="text-right">Confirmed</th><th className="text-right">Paper P&L</th></tr></thead>
             <tbody>{['BOX', 'CONVERSION', 'SETTLEMENT', 'MAKER_BOX', 'IV_OUTLIER'].map((k) => {
               const d = det[k] || {};
               const p = (paper.byDetector || []).find((x) => x.detector === k) || {};
@@ -280,7 +284,7 @@ export default function Mispricing() {
         <div className="flex gap-1">{[1, 7].map((d) => <button key={d} className={`pill ${days === d ? 'pill-accent' : 'pill-muted'}`} onClick={() => setDays(d)}>{d === 1 ? 'Today' : '7 days'}</button>)}</div>
       }>
         <div className="text-xs t-muted mb-3">
-          Each new opportunity is re-priced {set.execDelayMs ?? 700} ms after it is seen — buys at the ask, sells at the bid, size limited by the book then. "Got" is what that would really have paid after all charges.
+          Each confirmed opportunity is sent at that moment's prices and re-priced {set.execDelayMs ?? 700} ms after it is seen — buys at the ask, sells at the bid, size limited by the book then. "Got" is what that would really have paid after all charges.
         </div>
         <Trades rows={tr.data} />
       </Panel>

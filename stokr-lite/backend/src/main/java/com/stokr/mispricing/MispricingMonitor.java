@@ -82,6 +82,10 @@ public class MispricingMonitor {
     double minNetIv;
     @Value("${stokr.mispricing.exec-delay-ms:700}")
     long execDelayMs;
+    /** An opportunity must stay above the bar this long before it counts: every leg streams ~1 update/s, so a shorter one
+     *  is usually legs quoted at different moments of a fast move (it was gone by execution in the first live test). */
+    @Value("${stokr.mispricing.confirm-ms:1500}")
+    long confirmMs;
     @Value("${stokr.mispricing.stt-option-sell:0.0015}")
     double sttOptionSell;
     @Value("${stokr.mispricing.stt-exercise:0.0015}")
@@ -101,6 +105,7 @@ public class MispricingMonitor {
     private final List<double[]> spotPath = new ArrayList<>(); // {epoch millis, spot} from 14:55
     private final Map<String, Integer> savedToday = new HashMap<>();
     private final List<Pending> pending = new ArrayList<>();
+    private final Set<String> executed = new HashSet<>();
     private int evaluationsToday, errorsToday, restSnapshots;
     private long lastRestAt;
     private String lastError;
@@ -131,6 +136,7 @@ public class MispricingMonitor {
         m.put("thresholds", thresholds());
         m.put("maxLots", maxLots);
         m.put("execDelayMs", execDelayMs);
+        m.put("confirmMs", confirmMs);
         m.put("rate", rate);
         m.put("charges", costs());
         return m;
@@ -214,9 +220,12 @@ public class MispricingMonitor {
         Map<String, Double> th = thresholds();
         List<Detection> hits = all.stream().filter(d -> d.netTotal() >= th.getOrDefault(d.detector(), 500.0)).toList();
 
-        // paper execution: every NEW opportunity (not already open) is re-priced execDelayMs later
+        // paper execution: once an opportunity has held above the bar for confirmMs, it is "sent" at that moment's prices
+        // and re-priced execDelayMs later (what a real order would meet). One execution per continuous opportunity.
         for (Detection d : hits) {
-            if (!tracker.isOpen(d.key()) && !d.detector().equals(Detection.IV_OUTLIER) && !d.legs().isEmpty()) {
+            LocalDateTime opened = tracker.openedAt(d.key());
+            if (opened != null && Duration.between(opened, now).toMillis() >= confirmMs && !d.detector().equals(Detection.IV_OUTLIER)
+                    && !d.legs().isEmpty() && executed.add(d.key())) {
                 pending.add(new Pending(d, now, System.currentTimeMillis() + execDelayMs, chain.lot()));
             }
         }
@@ -225,6 +234,7 @@ public class MispricingMonitor {
         List<Detection> fills = new ArrayList<>();
         for (Chain.Expiry e : chain.expiries()) fills.addAll(maker.step(chain, e, k, rate));
         save(tracker.update(hits, now));
+        executed.removeIf(key -> !tracker.isOpen(key));
         for (Detection f : fills) saveOne(f, now, now, 1, f, f);
 
         // live view
@@ -249,7 +259,11 @@ public class MispricingMonitor {
         m.put("maker", Map.of("resting", maker.open(), "placed", maker.placed, "filled", maker.filled, "expired", maker.expired));
         m.put("settlement", settlementState);
         m.put("opportunities", hits.stream().sorted(Comparator.comparingDouble(Detection::netTotal).reversed()).limit(12)
-                .map(d -> view(d, tracker.openedAt(d.key()), now)).toList());
+                .map(d -> {
+                    Map<String, Object> v = view(d, tracker.openedAt(d.key()), now);
+                    v.put("confirmed", ((Number) v.get("ageMs")).longValue() >= confirmMs);
+                    return v;
+                }).toList());
         Map<String, Object> near = new LinkedHashMap<>();
         for (String det : List.of(Detection.BOX, Detection.CONVERSION, Detection.SETTLEMENT, Detection.IV_OUTLIER)) {
             near.put(det, all.stream().filter(d -> d.detector().equals(det) && d.netTotal() < th.get(det))
@@ -327,6 +341,7 @@ public class MispricingMonitor {
         spotPath.clear();
         savedToday.clear();
         pending.clear();
+        executed.clear();
         evaluationsToday = errorsToday = restSnapshots = 0;
         lastError = null;
         last = null;

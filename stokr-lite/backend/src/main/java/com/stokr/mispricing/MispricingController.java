@@ -18,8 +18,8 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class MispricingController {
 
-    /** Seconds an opportunity must stay open to count as catchable by an automated order (round trip ~0.5 s). */
-    static final double CATCHABLE_SECONDS = 1.0;
+    /** Seconds an opportunity must stay open to count as real (every leg has refreshed) and catchable. */
+    static final double CATCHABLE_SECONDS = 1.5;
 
     private final MispricingMonitor monitor;
     private final JdbcTemplate jdbc;
