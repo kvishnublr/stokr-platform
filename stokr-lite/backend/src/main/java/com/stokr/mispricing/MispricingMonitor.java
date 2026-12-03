@@ -136,7 +136,8 @@ public class MispricingMonitor {
     }
 
     /** The legs of a 1-lot reversal at the monthly strike nearest the future (for the margin calculator). */
-    public List<KiteMargins.Order> sampleReversal() {
+    public synchronized List<KiteMargins.Order> sampleReversal() throws Exception {
+        if (universe.isEmpty() && zerodha.ready()) loadUniverse(LocalDate.now(MarketCalendar.IST));
         if (future == null || universe.isEmpty()) return List.of();
         TickFeed.Book fb = feed.book(future.token());
         double ref = fb != null && fb.ltp() > 0 ? fb.ltp() : center;
