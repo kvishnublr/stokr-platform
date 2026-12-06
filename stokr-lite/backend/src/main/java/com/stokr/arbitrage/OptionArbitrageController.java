@@ -1823,7 +1823,7 @@ public class OptionArbitrageController {
             if (anyHeld || legSymbols.isEmpty()) {
                 stillOpen.add(p);
             } else {
-                p.setStatus("CLOSED");
+                p.setStatus("CLOSED"); if (p.getExitReason() == null) p.setExitReason("RECONCILED_FLAT_AT_BROKER");
                 p.setExitedAt(LocalDateTime.now());
                 p.setErrorMessage("Auto-corrected: broker showed no matching position (likely closed manually outside the app)");
                 livePositionRepo.save(p);

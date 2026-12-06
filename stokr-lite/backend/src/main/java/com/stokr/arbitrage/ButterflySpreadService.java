@@ -350,6 +350,11 @@ public class ButterflySpreadService {
                                  double edgePoints, double stt, double turnover,
                                  int lotSize, double spot, double fut, String legs,
                                  List<Map<String, Object>> legList) {
+        if (ArbSanity.implausibleEdge("BUTTERFLY", edgePoints)) {
+            log.warn("BUTTERFLY_DATA_ERROR {} {} {}: {} pts arbitrage edge is not real -- quotes inconsistent, dropped",
+                underlying, direction, k1, Math.round(edgePoints * 100.0) / 100.0);
+            return;
+        }
         double grossEdge = edgePoints * lotSize;
 
         // 4-leg fee estimate (1 + 2 + 1 orders): real STT/brokerage/exchange/GST/stamp,

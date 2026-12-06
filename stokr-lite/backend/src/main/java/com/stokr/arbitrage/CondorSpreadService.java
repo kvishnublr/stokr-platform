@@ -345,6 +345,11 @@ public class CondorSpreadService {
                                  double edgePoints, double stt, double turnover,
                                  int lotSize, double spot, double fut, String legs,
                                  List<Map<String, Object>> legList, int step) {
+        if (ArbSanity.implausibleEdge("CONDOR", edgePoints)) {
+            log.warn("CONDOR_DATA_ERROR {} {} {}: {} pts arbitrage edge is not real -- quotes inconsistent, dropped",
+                underlying, direction, k1, Math.round(edgePoints * 100.0) / 100.0);
+            return;
+        }
         double grossEdge = edgePoints * lotSize;
 
         double brokerage = ArbitrageCosts.PER_LEG_BROKERAGE * 4;

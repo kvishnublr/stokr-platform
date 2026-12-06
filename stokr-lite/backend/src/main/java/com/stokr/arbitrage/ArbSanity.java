@@ -17,6 +17,10 @@ public final class ArbSanity {
         String s = strategyType == null ? "" : strategyType.toUpperCase();
         if (s.contains("BOX")) return Math.abs(edgePoints) > MAX_BOX_EDGE_PTS;
         if (s.contains("PARITY")) return Math.abs(edgePoints) > MAX_PARITY_EDGE_PTS;
+        // Butterfly / condor convexity "arbitrage" (bought for a net credit, or sold for more than
+        // the width): same mismatched-snapshot artefact as Box (21-Oct: 5-30 pt "edges").
+        // (Only the convexity scanners' own labels: iron condors, BWBs etc. are credit structures.)
+        if (s.equals("BUTTERFLY") || s.equals("CONDOR")) return Math.abs(edgePoints) > MAX_BOX_EDGE_PTS;
         return false;
     }
 

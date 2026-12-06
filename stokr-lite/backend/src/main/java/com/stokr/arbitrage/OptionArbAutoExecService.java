@@ -1179,7 +1179,7 @@ for (LivePosition pos : openPositions) {
                         squaredOff = isMultiLeg ? squareOffMultiLegPosition(account, adapter, pos) : squareOffPosition(account, adapter, pos);
                     }
                     if (squaredOff) {
-                        pos.setStatus("EXITED");
+                        pos.setStatus("EXITED"); pos.setExitReason("PROFIT_TRIGGER_EXIT");
                         positionRepo.save(pos);
                         opp.setStatus("EXITED");
                         opp.setExitTime(LocalDateTime.now());

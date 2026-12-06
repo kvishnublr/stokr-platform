@@ -176,7 +176,7 @@ public class AutoRollService {
             return;
         }
 
-        pos.setStatus("CLOSED");
+        pos.setStatus("CLOSED"); pos.setExitReason("AUTO_ROLL");
         pos.setExitedAt(LocalDateTime.now());
         pos.setCurrentPnl(BigDecimal.valueOf(pnl));
         positionRepo.save(pos);
