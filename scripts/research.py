@@ -342,6 +342,27 @@ def report(days=60):
             print(f"   trade {str(t_['detected_at'])[11:19]} {t_['detector']:10} {t_['description'][:40]:40} {t_['status']:8} lots {t_['lots_filled']}/{t_['lots_seen']} "
                   f"expected {t_['expected_net']:.0f} got {t_['realized_net']:.0f} legs {t_['legs']}"[:600])
         try:
+            bk = call("GET", "/api/mispricing/book?days=7")
+            sm = bk.get("summary") or {}
+            se = bk.get("settings") or {}
+            print(f"   validated book (capital {se.get('capital')}, margin/lot {se.get('marginPerLot')} {bk.get('marginSource')}, min {sm.get('minNet')}):")
+            print(f"     raw {sm.get('rawRealized')} -> achievable {sm.get('feasibleNet')} (cash at expiry {sm.get('feasibleCashAtExpiry')}), "
+                  f"peak margin {sm.get('peakMargin')}, cut by margin {sm.get('cutByMargin')}")
+            print(f"     counts {sm.get('counts')}")
+            print(f"     raw P&L by outcome {sm.get('rawByStatus')}")
+            fails = {}
+            for b_ in bk.get("trades") or []:
+                for c_ in b_.get("checks") or []:
+                    if c_.get("ok") is False:
+                        fails[c_["name"]] = fails.get(c_["name"], 0) + 1
+            print(f"     failed checks {fails}")
+            for b_ in [x for x in bk.get("trades") or [] if x.get("bookLots")][:12]:
+                t_ = b_["trade"]
+                print(f"     taken {str(t_['executedAt'])[:19]} {t_['description'][:32]:32} lots {b_['bookLots']}/{t_['lotsFilled']} net {b_['bookNet']:.0f} "
+                      f"cash {b_.get('cashAtExpiry')} margin after {b_['marginAfter']:.0f}")
+        except Exception as e3:
+            print("   book: unavailable", e3)
+        try:
             mg = call("GET", "/api/mispricing/margin")
             print(f"   margin for a 1-lot reversal (Zerodha calculator): {mg}"[:400])
         except Exception as e2:

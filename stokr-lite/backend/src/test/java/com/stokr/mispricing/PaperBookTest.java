@@ -120,4 +120,19 @@ class PaperBookTest {
         assertTrue(b.cashAtExpiry() < 0);
         assertFalse(b.valid());
     }
+
+    @Test
+    void aTradeThatFillsBelowTheMinimumIsNotCountedAndACutMustStillClearIt() {
+        PaperBook.Settings min = new PaperBook.Settings(500_000, 70_000, 65, 0.065, 1500, 15, java.util.Map.of("CONVERSION", 1000.0));
+        PaperBook.Trade small = good(1, LocalDateTime.of(2026, 12, 3, 11, 0), 26000, 1, 6);   // ~₹1 lot of 6 pts: under ₹1,000
+        assertTrue(small.realizedNet() < 1000);
+        PaperBook.Result r = PaperBook.run(List.of(small), min, K);
+        assertEquals(PaperBook.BELOW_MIN, r.trades().get(0).bookStatus());
+        assertEquals(0.0, (double) r.summary().get("feasibleNet"));
+        // 10 lots clear ₹1,000 but only 1 lot of margin is left: that 1 lot would not, so it is refused
+        PaperBook.Settings tight = new PaperBook.Settings(70_000, 70_000, 65, 0.065, 1500, 15, java.util.Map.of("CONVERSION", 1000.0));
+        PaperBook.Trade big = good(2, LocalDateTime.of(2026, 12, 3, 11, 0), 26000, 10, 6);
+        assertTrue(big.realizedNet() >= 1000);
+        assertEquals(PaperBook.NO_MARGIN, PaperBook.run(List.of(big), tight, K).trades().get(0).bookStatus());
+    }
 }

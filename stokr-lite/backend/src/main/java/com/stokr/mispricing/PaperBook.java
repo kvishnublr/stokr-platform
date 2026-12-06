@@ -25,7 +25,8 @@ import java.util.regex.Pattern;
 public final class PaperBook {
 
     public static final String TAKEN = "TAKEN", TAKEN_PARTIAL = "TAKEN_PARTIAL", REPEAT = "REPEAT", NO_MARGIN = "NO_MARGIN",
-            INVALID = "INVALID", NOT_FILLED = "NOT_FILLED";
+            INVALID = "INVALID", NOT_FILLED = "NOT_FILLED",
+            BELOW_MIN = "BELOW_MIN";
 
     /** One leg as recorded: price seen at detection, price filled after the delay, and how old each quote was. */
     public record Leg(String symbol, boolean buy, boolean future, double seen, double filled, long ageSeenMs, long ageFilledMs) {
@@ -42,7 +43,16 @@ public final class PaperBook {
                          Double charges, Double discountFactor, Double cashAtExpiry, List<Check> checks, boolean valid, String bookStatus, int bookLots, double bookNet, double marginAfter) {
     }
 
-    public record Settings(double capital, double marginPerLot, int lot, double rate, long maxLegAgeMs, double maxPlausibleEdgePts) {
+    /** {@code minNet}: minimum net after all charges at the fill, per detector (₹1,000 with a futures leg, ₹500 options-only). */
+    public record Settings(double capital, double marginPerLot, int lot, double rate, long maxLegAgeMs, double maxPlausibleEdgePts,
+                           Map<String, Double> minNet) {
+        public Settings(double capital, double marginPerLot, int lot, double rate, long maxLegAgeMs, double maxPlausibleEdgePts) {
+            this(capital, marginPerLot, lot, rate, maxLegAgeMs, maxPlausibleEdgePts, Map.of());
+        }
+
+        double min(String detector) {
+            return minNet == null ? 0 : minNet.getOrDefault(detector, 0.0);
+        }
     }
 
     public record Result(Settings settings, List<Booked> trades, Map<String, Object> summary, List<Map<String, Object>> byDay) {
@@ -63,7 +73,10 @@ public final class PaperBook {
         Map<LocalDate, double[]> days = new TreeMap<>();           // raw, feasible, taken
         double peakMargin = 0, raw = 0, feasible = 0, feasibleCash = 0;
         Map<String, Integer> counts = new LinkedHashMap<>();
-        for (String st : List.of(TAKEN, TAKEN_PARTIAL, REPEAT, NO_MARGIN, INVALID, NOT_FILLED)) counts.put(st, 0);
+        for (String st : List.of(TAKEN, TAKEN_PARTIAL, BELOW_MIN, REPEAT, NO_MARGIN, INVALID, NOT_FILLED)) counts.put(st, 0);
+        Map<String, Double> rawBy = new LinkedHashMap<>();
+        for (String st : counts.keySet()) rawBy.put(st, 0.0);
+        double cutAway = 0;
 
         for (Trade t : sorted) {
             LocalDate day = t.executedAt().toLocalDate();
@@ -80,15 +93,23 @@ public final class PaperBook {
             String key = b.kind() == null ? t.description() : b.kind() + " " + b.strike() + " " + b.expiry();
             String status;
             int lots = 0;
+            double min = s.min(t.detector());
             if (!filled) status = NOT_FILLED;
+            else if (t.realizedNet() < min) status = BELOW_MIN;
             else if (!b.valid()) status = INVALID;
             else if (open.containsKey(key)) status = REPEAT;
             else {
                 int fit = (int) Math.floor((s.capital() - used) / s.marginPerLot());
                 lots = Math.min(t.lotsFilled(), Math.max(0, fit));
+                // fewer lots than filled must still clear the minimum
+                if (lots > 0 && lots < t.lotsFilled() && t.realizedNet() * lots / t.lotsFilled() < min) lots = 0;
                 status = lots < 1 ? NO_MARGIN : lots < t.lotsFilled() ? TAKEN_PARTIAL : TAKEN;
             }
             double net = lots > 0 ? t.realizedNet() * lots / t.lotsFilled() : 0;
+            if (filled) {
+                rawBy.merge(status, t.realizedNet(), Double::sum);
+                if (lots > 0) cutAway += t.realizedNet() - net;
+            }
             if (lots > 0) {
                 open.put(key, b.expiry() != null ? b.expiry() : day);
                 openLots.put(key, lots);
@@ -115,6 +136,11 @@ public final class PaperBook {
         sum.put("feasiblePctOfCapital", s.capital() > 0 ? round(feasible / s.capital() * 100) : 0);
         sum.put("peakMargin", round(peakMargin));
         sum.put("counts", counts);
+        Map<String, Double> rb = new LinkedHashMap<>();
+        rawBy.forEach((k2, v) -> rb.put(k2, round(v)));
+        sum.put("rawByStatus", rb);
+        sum.put("cutByMargin", round(cutAway));
+        sum.put("minNet", s.minNet());
         sum.put("invalid", out.stream().filter(b -> !b.valid()).count());
         sum.put("openPositions", openLots.size());
         List<Map<String, Object>> byDay = new ArrayList<>();

@@ -161,7 +161,7 @@ public class MispricingController {
         double capital = coreSettings.risk().capital();
         Map<String, Object> s = monitor.settings();
         PaperBook.Settings ps = new PaperBook.Settings(capital, marginPerLot > 0 ? marginPerLot : FALLBACK_MARGIN_PER_LOT, 65,
-                ((Number) s.getOrDefault("rate", 0.065)).doubleValue(), 1500, 15);
+                ((Number) s.getOrDefault("rate", 0.065)).doubleValue(), 1500, 15, monitor.thresholds());
         PaperBook.Result res = PaperBook.run(trades, ps, monitor.costs());
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("from", from.toString());
