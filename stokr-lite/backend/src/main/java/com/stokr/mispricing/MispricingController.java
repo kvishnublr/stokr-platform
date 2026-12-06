@@ -1,5 +1,8 @@
 package com.stokr.mispricing;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stokr.core.live.CoreSettings;
 import com.stokr.marketdata.MarketCalendar;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -8,6 +11,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.sql.Date;
+import java.sql.Timestamp;
+import java.util.ArrayList;
 import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -24,6 +29,13 @@ public class MispricingController {
     private final MispricingMonitor monitor;
     private final JdbcTemplate jdbc;
     private final KiteMargins margins;
+    private final CoreSettings coreSettings;
+    private final ObjectMapper json = new ObjectMapper();
+
+    /** Zerodha's final margin per reversal lot, refreshed at most every 30 minutes. */
+    private volatile double marginPerLot = 0;
+    private volatile long marginAt = 0;
+    static final double FALLBACK_MARGIN_PER_LOT = 70_000;
 
     @GetMapping("/api/mispricing/status")
     public Map<String, Object> status() {
@@ -129,5 +141,75 @@ public class MispricingController {
                 SELECT detector, description, to_char(first_at, 'HH24:MI:SS') AS at, extract(epoch FROM first_at::time) / 3600 AS hour,
                        round(best_net::numeric) AS net, round(extract(epoch FROM last_at - first_at)::numeric, 1) AS seconds
                 FROM mispricing_events WHERE day = ? ORDER BY best_net DESC LIMIT 600""", Date.valueOf(LocalDate.now(MarketCalendar.IST)));
+    }
+
+    /**
+     * Every paper execution checked and replayed through one account with the risk capital: re-priced from its own
+     * leg prices, quotes freshness, market hours, edge plausibility; then taken only if no same strike/expiry is
+     * already held and its margin fits. Gives the honest "what ₹capital could actually have locked in" number.
+     */
+    @GetMapping("/api/mispricing/book")
+    public Map<String, Object> book(@RequestParam(defaultValue = "7") int days) {
+        Date from = Date.valueOf(LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1)));
+        List<PaperBook.Trade> trades = new ArrayList<>();
+        for (Map<String, Object> r : jdbc.queryForList("""
+                SELECT id, detector, description, detected_at, executed_at, delay_ms, lots_seen, lots_filled,
+                       expected_net, realized_net, status, legs
+                FROM mispricing_trades WHERE day >= ? AND rule = 'fresh-legs' ORDER BY executed_at LIMIT 2000""", from))
+            trades.add(toTrade(r));
+        String marginSource = refreshMargin();
+        double capital = coreSettings.risk().capital();
+        Map<String, Object> s = monitor.settings();
+        PaperBook.Settings ps = new PaperBook.Settings(capital, marginPerLot > 0 ? marginPerLot : FALLBACK_MARGIN_PER_LOT, 65,
+                ((Number) s.getOrDefault("rate", 0.065)).doubleValue(), 1500, 15);
+        PaperBook.Result res = PaperBook.run(trades, ps, monitor.costs());
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("from", from.toString());
+        m.put("settings", ps);
+        m.put("marginSource", marginSource);
+        m.put("summary", res.summary());
+        m.put("byDay", res.byDay());
+        m.put("trades", res.trades());
+        return m;
+    }
+
+    private String refreshMargin() {
+        long now = System.currentTimeMillis();
+        if (marginPerLot > 0 && now - marginAt < 30 * 60_000) return "zerodha";
+        try {
+            List<KiteMargins.Order> legs = monitor.sampleReversal();
+            if (!legs.isEmpty()) {
+                Object f = margins.basket(legs).get("final");
+                if (f instanceof Number n && n.doubleValue() > 0) {
+                    marginPerLot = n.doubleValue();
+                    marginAt = now;
+                    return "zerodha";
+                }
+            }
+        } catch (Exception ignored) {
+            // calculator unavailable (logged out / weekend): fall back below
+        }
+        return marginPerLot > 0 ? "zerodha (cached)" : "estimate";
+    }
+
+    PaperBook.Trade toTrade(Map<String, Object> r) {
+        List<PaperBook.Leg> legs = new ArrayList<>();
+        try {
+            Object raw = r.get("legs");
+            JsonNode arr = json.readTree(raw == null ? "[]" : raw.toString());
+            for (JsonNode l : arr)
+                legs.add(new PaperBook.Leg(l.path("symbol").asText(), "BUY".equals(l.path("side").asText()), l.path("future").asBoolean(),
+                        l.path("seen").asDouble(), l.path("filled").asDouble(), l.path("ageSeenMs").asLong(-1), l.path("ageFilledMs").asLong(-1)));
+        } catch (Exception ignored) {
+            // unreadable legs: the checks flag it
+        }
+        return new PaperBook.Trade(((Number) r.get("id")).longValue(), (String) r.get("detector"), (String) r.get("description"),
+                ((Timestamp) r.get("detected_at")).toLocalDateTime(), ((Timestamp) r.get("executed_at")).toLocalDateTime(),
+                num(r.get("delay_ms")).longValue(), num(r.get("lots_seen")).intValue(), num(r.get("lots_filled")).intValue(),
+                num(r.get("expected_net")).doubleValue(), num(r.get("realized_net")).doubleValue(), (String) r.get("status"), legs);
+    }
+
+    private static Number num(Object o) {
+        return o instanceof Number n ? n : 0;
     }
 }

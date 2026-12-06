@@ -1,9 +1,9 @@
-import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ResponsiveContainer, ScatterChart, Scatter, XAxis, YAxis, ZAxis, Tooltip, CartesianGrid, ReferenceLine, Cell } from 'recharts';
 import client from '../../api/client';
 import { Empty, Money, Panel, Pill, Progress, Stat } from '../../components/ui';
 import { errorText, inr, num, pnlClass } from '../../lib/format';
+import TradeBook, { istTime } from './TradeBook';
 
 const NAMES = {
   BOX: 'Box spread',
@@ -20,8 +20,7 @@ const HOW = {
   MAKER_BOX: 'A virtual limit on the widest leg; filled when the market reaches it.',
 };
 const COLORS = { BOX: 'var(--accent)', CONVERSION: 'var(--green)', SETTLEMENT: 'var(--amber)', IV_OUTLIER: 'var(--muted)', MAKER_BOX: 'var(--accent-2)' };
-const STATUS_TONE = { FILLED: 'green', PARTIAL: 'amber', MISSED: 'red', NO_PRICE: 'muted' };
-const hhmmss = (s) => (s ? String(s).slice(11, 19) : '—');
+const hhmmss = istTime;
 const ageText = (ms) => (ms < 1000 ? `${ms} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`);
 
 function FeedChip({ live }) {
@@ -43,7 +42,7 @@ function Leg({ l }) {
     <div className="flex items-center justify-between text-xs py-0.5">
       <span className="flex items-center gap-2 min-w-0">
         <span className={`font-bold w-9 ${buy ? 't-green' : 't-red'}`}>{l.side}</span>
-        <span className="t-text-2 truncate">{l.symbol}</span>
+        <span className="t-2 truncate">{l.symbol}</span>
       </span>
       <span className="font-mono t-text">{num(l.price)}</span>
     </div>
@@ -94,7 +93,7 @@ function NearMiss({ name, rows, threshold }) {
       ) : (
         <>
           <div className="mt-2 flex justify-between text-sm">
-            <span className="t-text-2 truncate pr-2">{best.description} <span className="t-muted">{best.details?.expiry}</span></span>
+            <span className="t-2 truncate pr-2">{best.description} <span className="t-muted">{best.details?.expiry}</span></span>
             <span className={`font-mono ${pnlClass(best.netTotal)}`}>{inr(best.netTotal)}</span>
           </div>
           <div className="mt-2"><Progress value={Math.max(0, best.netTotal)} max={threshold} tone={best.netTotal > threshold * 0.6 ? 'amber' : 'accent'} /></div>
@@ -152,33 +151,10 @@ function Timeline({ rows, thresholds }) {
   );
 }
 
-function Trades({ rows }) {
-  if (!rows?.length) return <Empty>No paper executions yet. Each opportunity above the bar is re-priced after the execution delay and logged here.</Empty>;
-  return (
-    <div className="overflow-x-auto">
-      <table className="table-crystal text-sm">
-        <thead><tr><th>Time</th><th>Trade</th><th className="text-right">Lots</th><th className="text-right">Seen</th><th className="text-right">Got</th><th>Result</th></tr></thead>
-        <tbody>{rows.map((t) => (
-          <tr key={t.id} title={t.legs}>
-            <td className="font-mono text-xs">{hhmmss(t.detected_at)}<div className="t-muted">+{t.delay_ms} ms</div></td>
-            <td><div className="t-text">{t.description}</div><div className="text-xs t-muted">{NAMES[t.detector]}</div></td>
-            <td className="text-right">{t.lots_filled}/{t.lots_seen}</td>
-            <td className="text-right font-mono">{inr(t.expected_net)}</td>
-            <td className={`text-right font-mono font-bold ${pnlClass(t.realized_net)}`}>{inr(t.realized_net)}</td>
-            <td><Pill tone={STATUS_TONE[t.status] || 'muted'}>{t.status}</Pill></td>
-          </tr>
-        ))}</tbody>
-      </table>
-    </div>
-  );
-}
-
 export default function Mispricing() {
-  const [days, setDays] = useState(1);
   const lv = useQuery({ queryKey: ['mispricing-live'], queryFn: () => client.get('/mispricing/live').then((r) => r.data), refetchInterval: 1000 });
   const st = useQuery({ queryKey: ['mispricing'], queryFn: () => client.get('/mispricing/status').then((r) => r.data), refetchInterval: 15000 });
   const tl = useQuery({ queryKey: ['mispricing-timeline'], queryFn: () => client.get('/mispricing/timeline').then((r) => r.data), refetchInterval: 15000 });
-  const tr = useQuery({ queryKey: ['mispricing-trades', days], queryFn: () => client.get('/mispricing/trades', { params: { days } }).then((r) => r.data), refetchInterval: 5000 });
 
   if (lv.isLoading) return <div className="t-muted">Loading…</div>;
   if (lv.isError) return <Panel><div className="t-red">{errorText(lv.error)}</div></Panel>;
@@ -217,8 +193,8 @@ export default function Mispricing() {
           </div>
         </div>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-5">
-          <Stat label="Paper P&L today" value={<span className={pnlClass(today.realized)}>{inr(today.realized ?? 0)}</span>} sub={`${today.trades ?? 0} trades · ${today.wins ?? 0} won · ${today.losses ?? 0} lost`} />
-          <Stat label="Paper P&L 7 days" value={<span className={pnlClass(period.realized)}>{inr(period.realized ?? 0)}</span>} sub={`expected ${inr(period.expected ?? 0)} when seen`} />
+          <Stat label="Raw log today" value={<span className={pnlClass(today.realized)}>{inr(today.realized ?? 0)}</span>} sub={`${today.trades ?? 0} trades · ${today.wins ?? 0} won · ${today.losses ?? 0} lost`} />
+          <Stat label="Raw log 7 days" value={<span className="t-2">{inr(period.realized ?? 0)}</span>} sub="every sighting, unlimited margin — see validated book below" />
           <Stat label="Fill rate today" value={fillRate == null ? '—' : `${fillRate}%`} sub={`still there ${set.execDelayMs ?? 700} ms after seen`} />
           <Stat label="Live now" value={opps.length} sub={`${l.evaluationsToday ?? 0} checks today · ${l.instruments ?? 0} contracts`} />
         </div>
@@ -280,14 +256,7 @@ export default function Mispricing() {
         </Panel>
       </div>
 
-      <Panel title="Paper executions" right={
-        <div className="flex gap-1">{[1, 7].map((d) => <button key={d} className={`pill ${days === d ? 'pill-accent' : 'pill-muted'}`} onClick={() => setDays(d)}>{d === 1 ? 'Today' : '7 days'}</button>)}</div>
-      }>
-        <div className="text-xs t-muted mb-3">
-          Each confirmed opportunity is sent at that moment's prices and re-priced {set.execDelayMs ?? 700} ms after it is seen — buys at the ask, sells at the bid, size limited by the book then. "Got" is what that would really have paid after all charges.
-        </div>
-        <Trades rows={tr.data} />
-      </Panel>
+      <TradeBook />
 
       <Panel title="How it decides">
         <div className="grid gap-4 md:grid-cols-2 text-sm">
