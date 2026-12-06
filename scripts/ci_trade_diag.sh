@@ -141,6 +141,46 @@ if [ -n "$LOGFILE" ] && [ -f "$LOGFILE" ]; then
   [ -n "$L" ] && tail -n 200000 "$LOGFILE" | sed -n "${L},$((L+40))p" | grep -E "Exception|Caused by|at com\.stokr" | head -15 | cut -c1-250
 fi
 echo
+echo "################ Recent period since 2026-10-21 ################"
+echo "=== F&O per day: broker / strategy / trades / P&L ==="
+q "select entered_at::date d, broker, strategy_type, count(*) n,
+          sum(case when current_pnl>0 then 1 else 0 end) wins, round(sum(current_pnl)) pnl
+     from live_positions where entered_at >= date '2026-10-21' and status <> 'VOID'
+    group by 1,2,3 order by 1,2,3;"
+echo
+echo "=== F&O since 21-Oct: by strategy / exit reason ==="
+q "select broker, strategy_type, exit_reason, count(*) n, round(sum(current_pnl)) pnl, round(avg(current_pnl)) avg,
+          round(min(current_pnl)) worst, round(avg(extract(epoch from (exited_at-entered_at))/60)) hold_m
+     from live_positions where entered_at >= date '2026-10-21' and status in ('CLOSED','EXITED')
+    group by 1,2,3 order by 1, 5;"
+echo
+echo "=== F&O: 15 worst trades since 21-Oct ==="
+q "select id, broker, strategy_type, underlying, to_char(entered_at,'DD-Mon HH24:MI') ent, to_char(exited_at,'DD-Mon HH24:MI') ex,
+          exit_reason, round(current_pnl) pnl, round(max_loss_amount) max_loss, hold_type
+     from live_positions where entered_at >= date '2026-10-21' and status in ('CLOSED','EXITED')
+    order by current_pnl asc nulls last limit 15;"
+echo
+echo "=== F&O: last trading day with any entry ==="
+q "select max(entered_at) last_entry, max(exited_at) last_exit, count(*) filter (where status='OPEN') open_now from live_positions;"
+echo
+echo "=== Cash per day since 21-Oct ==="
+q "select coalesce(exited_at, entered_at)::date d, broker, strategy_type, status, error_message reason, count(*) n, round(sum(current_pnl)) pnl
+     from cash_positions where entered_at >= date '2026-10-21' or exited_at >= date '2026-10-21'
+    group by 1,2,3,4,5 order by 1,2,3;"
+echo
+echo "=== Any NON-PAPER (live broker) activity since 21-Oct ==="
+q "select 'fno' t, broker, status, count(*) from live_positions where entered_at >= date '2026-10-21' and coalesce(broker,'PAPER') <> 'PAPER' group by 1,2,3
+   union all
+   select 'cash', broker, status, count(*) from cash_positions where entered_at >= date '2026-10-21' and coalesce(broker,'PAPER') <> 'PAPER' group by 1,2,3;"
+if [ -n "$LOGFILE" ] && [ -f "$LOGFILE" ]; then
+  echo
+  echo "=== Service log: market-data health per day (counts only, last 12 log days) ==="
+  for D in $(grep -oE "^20[0-9]{2}-[0-9]{2}-[0-9]{2}" "$LOGFILE" | sort -u | tail -12); do
+    c() { grep "^$D" "$LOGFILE" | grep -ciE "$1"; }
+    echo "$D  invalid_api_key=$(c 'Invalid .?api_key|InputException')  token_err=$(c 'TokenException|No valid Zerodha access token|token unavailable')  yahoo_fallback=$(c 'Live fallback spot')  quote_fetch_fail=$(c 'Failed to fetch quotes|Failed batch fetch')  entries=$(c 'SMART_AUTO_ENTRY|Auto-executed PAPER|SNIPER.*ENTR')  exits=$(c 'PER_POS_SL:|TIME_EXIT:|AUTO_EXIT:|TRAILING_SL_HIT|EOD_320')"
+  done
+fi
+echo
 echo "=== Open positions right now ==="
 q "select broker, strategy_type, count(*) n, min(expiry_date) nearest_expiry from live_positions where status='OPEN' group by 1,2 order by 1,2;"
 echo
