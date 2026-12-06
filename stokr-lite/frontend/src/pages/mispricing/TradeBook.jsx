@@ -1,7 +1,7 @@
 // Validated paper trade book. Every logged execution is re-checked and replayed through one ₹-capital account
 // (minimum net at the fill, one position per strike/expiry, margin must fit). Shows why the raw log shrinks,
 // how capital is tied up over time, when trades happened, and per trade: timing, P&L build-up, payoff, checks, legs.
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, ZAxis, Cell,
@@ -350,7 +350,7 @@ function Row({ b, open, onToggle }) {
       <div className="min-w-0">
         <div className="t-text font-semibold truncate"><span className={b.kind === 'REVERSAL' ? 't-green' : 't-amber'}>{kind}</span> {b.strike ?? t.description}</div>
         <div className="text-[11px] t-muted truncate">
-          exp {b.expiry ? istDay(b.expiry) : '—'} · {num(b.edgePts)} pts · <span className="sm:hidden">{t.lotsFilled}/{t.lotsSeen} lots · </span>seen→fill {t.delayMs} ms
+          <LegsChip b={b} /> {b.expiry && <>exp {istDay(b.expiry)} · </>}{b.edgePts != null && <>{num(b.edgePts)} pts · </>}<span className="sm:hidden">{t.lotsFilled}/{t.lotsSeen} lots · </span>seen→fill {t.delayMs} ms
         </div>
       </div>
       <div className="text-right text-xs hidden sm:block">
@@ -416,19 +416,256 @@ function Hero({ data }) {
   );
 }
 
+
+// ---------------------------------------------------------------- executions: filters, sort, groups
+
+const hasFuture = (b) => (b.trade.legs || []).some((l) => l.future);
+function LegsChip({ b }) {
+  const legs = b.trade.legs || [];
+  const fut = hasFuture(b);
+  const parts = legs.map((l) => (l.future ? 'FUT' : /CE$/.test(l.symbol) ? 'CE' : /PE$/.test(l.symbol) ? 'PE' : '?'));
+  return (
+    <span className="inline-flex items-center gap-1 mr-1 px-1.5 rounded text-[10px] font-bold align-middle"
+      style={{ background: fut ? 'var(--accent-soft)' : 'var(--amber-soft)', color: fut ? 'var(--accent)' : 'var(--amber)' }}
+      title={fut ? 'Uses a futures leg (minimum ₹1,000 net)' : 'Options only (minimum ₹500 net)'}>
+      {parts.join('+') || '—'}
+    </span>
+  );
+}
+
+const SORTS = {
+  NEW: ['Newest first', (a, b) => epoch(b.trade.executedAt) - epoch(a.trade.executedAt)],
+  OLD: ['Oldest first', (a, b) => epoch(a.trade.executedAt) - epoch(b.trade.executedAt)],
+  GOT: ['Highest P&L at fill', (a, b) => b.trade.realizedNet - a.trade.realizedNet],
+  BOOK: ['Highest booked', (a, b) => (b.bookNet || 0) - (a.bookNet || 0) || b.trade.realizedNet - a.trade.realizedNet],
+  PERLOT: ['Highest P&L per lot', (a, b) => b.trade.realizedNet / Math.max(1, b.trade.lotsFilled) - a.trade.realizedNet / Math.max(1, a.trade.lotsFilled)],
+  EDGE: ['Biggest edge (pts)', (a, b) => (b.edgePts || 0) - (a.edgePts || 0)],
+  LOTS: ['Most lots', (a, b) => b.trade.lotsFilled - a.trade.lotsFilled],
+  SLIP: ['Biggest slippage (seen − got)', (a, b) => (b.trade.expectedNet - b.trade.realizedNet) - (a.trade.expectedNet - a.trade.realizedNet)],
+  FAST: ['Fastest fill', (a, b) => a.trade.delayMs - b.trade.delayMs],
+  STRIKE: ['Strike', (a, b) => (a.strike || 0) - (b.strike || 0) || epoch(a.trade.executedAt) - epoch(b.trade.executedAt)],
+};
+const DEFAULTS = { outcome: 'QUALIFYING', legs: 'ALL', kind: 'ALL', day: 'ALL', strike: 'ALL', q: '', minGot: '', sort: 'NEW', group: true };
+const STORE = 'stokr.mispricing.executions.v1';
+function loadPrefs() {
+  try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(STORE) || '{}') }; } catch { return DEFAULTS; }
+}
+
+function Chips({ value, onChange, options }) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      {options.map(([k, t, n]) => (
+        <button key={k} type="button" className={`pill ${value === k ? 'pill-accent' : 'pill-muted'}`} onClick={() => onChange(k)}>
+          {t}{n != null && <span className="opacity-70 font-normal">{n}</span>}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Select({ label, value, onChange, children }) {
+  return (
+    <label className="flex items-center gap-1.5 text-xs t-muted">
+      {label}
+      <select value={value} onChange={(e) => onChange(e.target.value)} className="rounded-lg px-2 py-1 text-xs t-text"
+        style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>{children}</select>
+    </label>
+  );
+}
+
+function Stat2({ label, value, tone }) {
+  return (
+    <div className="px-3 py-2 rounded-lg" style={{ background: 'var(--panel-2)' }}>
+      <div className="text-[10px] uppercase font-bold tracking-wider t-muted">{label}</div>
+      <div className={`font-extrabold num ${tone || 't-text'}`}>{value}</div>
+    </div>
+  );
+}
+
+function toCsv(rows) {
+  const head = ['executed_at_ist', 'detected_at_ist', 'delay_ms', 'kind', 'strike', 'expiry', 'legs', 'lots_seen', 'lots_filled', 'edge_pts',
+    'expected_net', 'got_net', 'cash_at_expiry', 'charges', 'book_status', 'book_lots', 'book_net',
+    ...[0, 1, 2].flatMap((i) => [`leg${i + 1}_symbol`, `leg${i + 1}_side`, `leg${i + 1}_seen`, `leg${i + 1}_filled`, `leg${i + 1}_age_ms`])];
+  const esc = (v) => (v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
+  const lines = rows.map((b) => {
+    const t = b.trade;
+    const legs = t.legs || [];
+    return [`${istDate(t.executedAt)} ${istTime(t.executedAt)}`, `${istDate(t.detectedAt)} ${istTime(t.detectedAt)}`, t.delayMs, b.kind, b.strike, b.expiry,
+      hasFuture(b) ? 'with future' : 'options only', t.lotsSeen, t.lotsFilled, b.edgePts, t.expectedNet, t.realizedNet, b.cashAtExpiry, b.charges,
+      b.bookStatus, b.bookLots, b.bookNet,
+      ...[0, 1, 2].flatMap((i) => (legs[i] ? [legs[i].symbol, legs[i].buy ? 'BUY' : 'SELL', legs[i].seen, legs[i].filled, legs[i].ageFilledMs] : ['', '', '', '', '']))].map(esc).join(',');
+  });
+  return [head.join(','), ...lines].join('\n');
+}
+
+function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
+  const [f, setF] = useState(loadPrefs);
+  const [limit, setLimit] = useState(60);
+  useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify(f)); } catch { /* private mode */ } }, [f]);
+  const up = (k) => (v) => { setF((x) => ({ ...x, [k]: v })); setLimit(60); };
+
+  const days = useMemo(() => [...new Set(all.map((b) => istDate(b.trade.executedAt)))].sort().reverse(), [all]);
+  const strikes = useMemo(() => [...new Set(all.map((b) => b.strike).filter(Boolean))].sort((a, b) => a - b), [all]);
+
+  // every filter except the one being counted, so chip counts show what you would get
+  const pass = (b, skip) => {
+    if (skip !== 'outcome' && !match(f.outcome, b.bookStatus)) return false;
+    if (skip !== 'legs' && f.legs !== 'ALL' && (f.legs === 'FUT') !== hasFuture(b)) return false;
+    if (skip !== 'kind' && f.kind !== 'ALL' && b.kind !== f.kind) return false;
+    if (f.day !== 'ALL' && istDate(b.trade.executedAt) !== f.day) return false;
+    if (f.strike !== 'ALL' && String(b.strike) !== String(f.strike)) return false;
+    if (f.minGot !== '' && b.trade.realizedNet < Number(f.minGot)) return false;
+    if (f.q) {
+      const hay = `${b.trade.description} ${(b.trade.legs || []).map((l) => l.symbol).join(' ')} ${b.bookStatus} ${istTime(b.trade.executedAt)}`.toLowerCase();
+      if (!f.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) return false;
+    }
+    return true;
+  };
+  // a dot clicked on the timing map must be visible: clear whatever filter hides it
+  useEffect(() => {
+    if (!focus) return;
+    if (!pass(focus)) setF((x) => ({ ...DEFAULTS, outcome: 'ALL', sort: x.sort, group: x.group }));
+    setLimit((n) => Math.max(n, all.length));
+  }, [focus]); // eslint-disable-line react-hooks/exhaustive-deps
+  const count = (skip, pred) => all.filter((b) => pass(b, skip) && pred(b)).length;
+  const list = useMemo(() => all.filter((b) => pass(b)).sort(SORTS[f.sort]?.[1] || SORTS.NEW[1]), [all, f]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const sum = useMemo(() => {
+    const filled = list.filter((b) => b.trade.lotsFilled > 0);
+    const got = filled.reduce((a, b) => a + b.trade.realizedNet, 0);
+    return {
+      n: list.length,
+      lots: filled.reduce((a, b) => a + b.trade.lotsFilled, 0),
+      got,
+      booked: list.reduce((a, b) => a + (b.bookNet || 0), 0),
+      edge: (() => { const e = filled.filter((b) => b.edgePts != null); return e.length ? e.reduce((a, b) => a + b.edgePts, 0) / e.length : null; })(),
+      perLot: filled.length ? got / Math.max(1, filled.reduce((a, b) => a + b.trade.lotsFilled, 0)) : null,
+      slip: filled.length ? filled.reduce((a, b) => a + (b.trade.expectedNet - b.trade.realizedNet), 0) / filled.length : null,
+      delay: list.length ? list.reduce((a, b) => a + b.trade.delayMs, 0) / list.length : null,
+      wins: filled.filter((b) => b.trade.realizedNet > 0).length,
+      filled: filled.length,
+    };
+  }, [list]);
+
+  const grouped = f.group && (f.sort === 'NEW' || f.sort === 'OLD');
+  const shown = list.slice(0, limit);
+  const dayTotals = useMemo(() => {
+    const m = {};
+    for (const b of list) {
+      const d = istDate(b.trade.executedAt);
+      m[d] = m[d] || { n: 0, got: 0, booked: 0 };
+      m[d].n++; m[d].got += b.trade.realizedNet; m[d].booked += b.bookNet || 0;
+    }
+    return m;
+  }, [list]);
+  const changed = JSON.stringify({ ...f, group: DEFAULTS.group, sort: DEFAULTS.sort }) !== JSON.stringify({ ...DEFAULTS });
+  const download = () => {
+    const blob = new Blob([toCsv(list)], { type: 'text/csv' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `mispricing-executions-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
+  let lastDay = null;
+  return (
+    <Panel pad={false}>
+      <div className="px-4 pt-4 pb-3 space-y-3" style={{ borderBottom: '1px solid var(--panel-border)' }}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-bold t-text text-[15px]">Executions <span className="t-muted font-normal text-sm">· {list.length} of {all.length} · tap one for timing, payoff, legs and checks</span></div>
+          <div className="flex gap-1">
+            {changed && <button type="button" className="pill pill-muted" onClick={() => setF({ ...DEFAULTS, sort: f.sort, group: f.group })}>Reset filters</button>}
+            <button type="button" className="pill pill-muted" onClick={download} disabled={!list.length}>⤓ CSV</button>
+          </div>
+        </div>
+
+        <div className="grid gap-2 lg:grid-cols-[auto_1fr] items-center text-xs">
+          <span className="t-muted font-semibold">Outcome</span>
+          <Chips value={f.outcome} onChange={up('outcome')} options={FILTERS.map(([k, t]) => [k, t, count('outcome', (b) => match(k, b.bookStatus))])} />
+          <span className="t-muted font-semibold">Legs</span>
+          <div className="flex flex-wrap items-center gap-3">
+            <Chips value={f.legs} onChange={up('legs')} options={[['ALL', 'All', count('legs', () => true)], ['FUT', 'With future', count('legs', hasFuture)], ['OPT', 'Options only', count('legs', (b) => !hasFuture(b))]]} />
+            <span className="t-muted">·</span>
+            <Chips value={f.kind} onChange={up('kind')} options={[['ALL', 'Any kind'], ['REVERSAL', 'Reversal', count('kind', (b) => b.kind === 'REVERSAL')], ['CONVERSION', 'Conversion', count('kind', (b) => b.kind === 'CONVERSION')]]} />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <Select label="Day" value={f.day} onChange={up('day')}>
+            <option value="ALL">All days</option>
+            {days.map((d) => <option key={d} value={d}>{istDay(d, IST_WD)}</option>)}
+          </Select>
+          <Select label="Strike" value={f.strike} onChange={up('strike')}>
+            <option value="ALL">All strikes</option>
+            {strikes.map((k) => <option key={k} value={k}>{k}</option>)}
+          </Select>
+          <label className="flex items-center gap-1.5 text-xs t-muted">P&L at fill ≥ ₹
+            <input type="number" inputMode="numeric" value={f.minGot} onChange={(e) => up('minGot')(e.target.value)} placeholder="any"
+              className="w-20 rounded-lg px-2 py-1 text-xs t-text" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }} />
+          </label>
+          <input type="search" value={f.q} onChange={(e) => up('q')(e.target.value)} placeholder="Search symbol, strike, time…"
+            className="flex-1 min-w-[160px] rounded-lg px-3 py-1 text-xs t-text" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }} />
+          <Select label="Sort" value={f.sort} onChange={up('sort')}>
+            {Object.entries(SORTS).map(([k, [t]]) => <option key={k} value={k}>{t}</option>)}
+          </Select>
+          <label className="flex items-center gap-1.5 text-xs t-muted cursor-pointer">
+            <input type="checkbox" checked={f.group} onChange={(e) => up('group')(e.target.checked)} /> Group by day
+          </label>
+        </div>
+
+        <div className="grid grid-cols-3 md:grid-cols-5 xl:grid-cols-9 gap-2">
+          <Stat2 label="Shown" value={sum.n} />
+          <Stat2 label="Lots filled" value={sum.lots} />
+          <Stat2 label="P&L at fill" value={inr(sum.got)} tone={pnlClass(sum.got)} />
+          <Stat2 label={`Booked (₹${num((set.capital || 500000) / 100000, 1)}L book)`} value={inr(sum.booked)} tone={pnlClass(sum.booked)} />
+          <Stat2 label="Per lot" value={sum.perLot == null ? '—' : inr(sum.perLot)} />
+          <Stat2 label="Avg edge" value={sum.edge == null ? '—' : `${num(sum.edge)} pts`} />
+          <Stat2 label="Avg slippage" value={sum.slip == null ? '—' : inr(sum.slip)} tone={sum.slip > 0 ? 't-amber' : 't-text'} />
+          <Stat2 label="Avg seen→fill" value={sum.delay == null ? '—' : `${Math.round(sum.delay)} ms`} />
+          <Stat2 label="Profitable fills" value={sum.filled ? `${Math.round((sum.wins / sum.filled) * 100)}%` : '—'} />
+        </div>
+      </div>
+
+      {!list.length ? <Empty>No executions match these filters.</Empty> : shown.map((b) => {
+        const d = istDate(b.trade.executedAt);
+        const header = grouped && d !== lastDay;
+        lastDay = d;
+        const t = dayTotals[d];
+        return (
+          <div key={b.trade.id}>
+            {header && (
+              <div className="flex flex-wrap justify-between gap-2 px-4 py-2 text-xs font-semibold sticky top-0 z-[1]" style={{ background: 'var(--panel-2)', borderTop: '1px solid var(--panel-border)' }}>
+                <span className="t-text">{istDay(d, IST_WD)}</span>
+                <span className="t-muted">{t.n} execution{t.n === 1 ? '' : 's'} · at fill <b className={pnlClass(t.got)}>{inr(t.got)}</b> · booked <b className={pnlClass(t.booked)}>{inr(t.booked)}</b></span>
+              </div>
+            )}
+            <Row b={b} open={open === b.trade.id} onToggle={() => setOpen(open === b.trade.id ? null : b.trade.id)} />
+            {open === b.trade.id && <Detail b={b} set={set} costs={costs} position={posByTrade[b.trade.id]} />}
+          </div>
+        );
+      })}
+      {list.length > limit && (
+        <div className="p-3 text-center" style={{ borderTop: '1px solid var(--panel-border)' }}>
+          <button type="button" className="pill pill-accent" onClick={() => setLimit((n) => n + 60)}>Show {Math.min(60, list.length - limit)} more · {list.length - limit} hidden</button>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
 export default function TradeBook({ costs }) {
   const [days, setDays] = useState(7);
-  const [filter, setFilter] = useState('QUALIFYING');
+  const [focus, setFocus] = useState(null);
   const [open, setOpen] = useState(null);
   const q = useQuery({ queryKey: ['mispricing-book', days], queryFn: () => client.get('/mispricing/book', { params: { days } }).then((r) => r.data), refetchInterval: 15000 });
   const set = useMemo(() => ({ ...(q.data?.settings || {}), minNet: q.data?.summary?.minNet || q.data?.settings?.minNet || {} }), [q.data]);
   const all = q.data?.trades || [];
   const pq = useQuery({ queryKey: ['mispricing-positions'], queryFn: () => client.get('/mispricing/positions', { params: { days: 30 } }).then((r) => r.data), refetchInterval: 10000 });
   const posByTrade = useMemo(() => Object.fromEntries((pq.data?.positions || []).filter((p) => p.trade_id).map((p) => [p.trade_id, p])), [pq.data]);
-  const list = useMemo(() => all.filter((b) => match(filter, b.bookStatus)), [all, filter]);
   const pick = (b) => {
     if (!b) return;
-    if (!match(filter, b.bookStatus)) setFilter('ALL');
+    setFocus(b);
     setOpen(b.trade.id);
     setTimeout(() => document.getElementById(`trade-${b.trade.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   };
@@ -454,20 +691,7 @@ export default function TradeBook({ costs }) {
               <CapitalChart trades={all} set={set} />
             </Panel>
           </div>
-          <Panel pad={false}>
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 pb-3">
-              <div className="font-bold t-text text-[15px]">Executions <span className="t-muted font-normal text-sm">· {list.length} shown · tap for timing, payoff, checks and legs</span></div>
-              <div className="flex flex-wrap gap-1">
-                {FILTERS.map(([k, t]) => <button key={k} type="button" className={`pill ${filter === k ? 'pill-accent' : 'pill-muted'}`} onClick={() => setFilter(k)}>{t}</button>)}
-              </div>
-            </div>
-            {!list.length ? <Empty>No executions in this view.</Empty> : list.map((b) => (
-              <div key={b.trade.id}>
-                <Row b={b} open={open === b.trade.id} onToggle={() => setOpen(open === b.trade.id ? null : b.trade.id)} />
-                {open === b.trade.id && <Detail b={b} set={set} costs={costs} position={posByTrade[b.trade.id]} />}
-              </div>
-            ))}
-          </Panel>
+          <Executions all={all} set={set} costs={costs} posByTrade={posByTrade} open={open} setOpen={setOpen} focus={focus} />
         </>
       )}
     </div>
