@@ -28,6 +28,20 @@ HOSTPORT=$(echo "$URL" | sed -E 's#jdbc:postgresql://([^/]+)/.*#\1#'); DB=$(echo
 export PGHOST=${HOSTPORT%%:*} PGPORT=${HOSTPORT##*:} PGDATABASE=$DB PGUSER=${USER_:-stokr} PGPASSWORD=${PASS:-stokr_pass}
 q() { psql -X -q -P pager=off -c "$1" 2>&1; }
 
+# Kite Connect check: does Kite accept the API key the running app uses? (key masked)
+KK=$(get ZERODHA_API_KEY zerodha_api_key); [ -z "$KK" ] && KK=$(echo "$ENV" | sed -n 's/^BROKER_ZERODHA_API_KEY=//p' | head -1)
+if [ -n "$KK" ]; then
+  R=$(curl -s -m 15 -o /tmp/kc.html -w '%{http_code}' "https://kite.zerodha.com/connect/login?v=3&api_key=$KK")
+  if grep -q "Invalid .api_key" /tmp/kc.html 2>/dev/null; then V="REJECTED (Invalid api_key)"; else V="accepted (HTTP $R, login page served)"; fi
+  echo "Kite API key ...${KK: -4} (len ${#KK}): $V"; rm -f /tmp/kc.html
+else
+  echo "Kite API key: NOT SET in the running app's environment"
+fi
+KLOG=$(systemctl cat stokr-lite 2>/dev/null | sed -n "s/^StandardOutput=append://p" | tail -1)
+if [ -n "$KLOG" ] && [ -f "$KLOG" ]; then
+  echo "Kite in today's log: $(grep "^$(date +%F)" "$KLOG" | grep -ciE 'No valid Zerodha access token|TokenException|token unavailable|Invalid .api_key') token/key errors; last Kite auth lines:"
+  grep -iE "zerodha|kite" "$KLOG" | grep -iE "token|login|auth|api_key" | tail -5 | sed -E 's/(token|key|secret)[=:][^ ,]+/\1=***/Ig' | cut -c1-200
+fi
 echo "server time: $(date)   db now(): $(psql -X -tA -c 'select now()' 2>&1 | head -1)"
 echo "datasource from: $([ -n "$URL$USER_$PASS" ] && echo 'running app' || echo 'defaults')"
 
