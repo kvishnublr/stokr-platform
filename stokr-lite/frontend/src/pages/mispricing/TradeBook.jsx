@@ -4,11 +4,12 @@
 import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Area, AreaChart, CartesianGrid, ComposedChart, Line, ReferenceDot, ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, ZAxis, Cell,
+  Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, ZAxis, Cell,
 } from 'recharts';
 import client from '../../api/client';
 import { Empty, Panel, Pill } from '../../components/ui';
 import { errorText, inr, num, pnlClass } from '../../lib/format';
+import Payoff from './Payoff';
 
 // ---------------------------------------------------------------- time (always IST)
 
@@ -64,119 +65,6 @@ function legType(l) {
   if (/CE$/.test(l.symbol)) return 'CE';
   if (/PE$/.test(l.symbol)) return 'PE';
   return '?';
-}
-
-/** Rupee P&L of one leg at expiry settlement S, for `units` units. */
-function legPayoff(l, strike, S, units) {
-  const t = legType(l);
-  const px = Number(l.filled || l.seen || 0);
-  let v = 0;
-  if (t === 'FUT') v = S - px;
-  else if (t === 'CE') v = Math.max(S - strike, 0) - px;
-  else if (t === 'PE') v = Math.max(strike - S, 0) - px;
-  return (l.buy ? v : -v) * units;
-}
-
-function payoffRows(b, lots, lot) {
-  const legs = b.trade.legs || [];
-  const strike = b.strike;
-  const fut = legs.find((l) => l.future);
-  const centre = Number(fut?.filled || strike);
-  const units = lot * lots;
-  const charges = (b.charges || 0) * (lots / Math.max(1, b.trade.lotsFilled));
-  const lo = Math.floor((Math.min(centre, strike) * 0.95) / 50) * 50;
-  const hi = Math.ceil((Math.max(centre, strike) * 1.05) / 50) * 50;
-  const rows = [];
-  for (let S = lo; S <= hi; S += 25) {
-    const r = { S };
-    let tot = 0;
-    legs.forEach((l, i) => {
-      const v = legPayoff(l, strike, S, units);
-      r[`l${i}`] = Math.round(v);
-      tot += v;
-    });
-    r.gross = Math.round(tot);
-    r.total = Math.round(tot - charges);
-    rows.push(r);
-  }
-  return { rows, centre, charges };
-}
-
-const LEG_COLORS = ['var(--accent)', 'var(--amber)', 'var(--accent-2)', 'var(--muted)'];
-const legLabel = (l) => `${l.buy ? 'Long' : 'Short'} ${legType(l)} @ ${num(l.filled)}`;
-
-function PayoffChart({ b, lot, lots }) {
-  const [view, setView] = useState('locked');
-  const { rows, centre, charges } = useMemo(() => payoffRows(b, Math.max(lots, 1), lot), [b, lots, lot]);
-  const legs = b.trade.legs || [];
-  const total = rows.length ? rows[Math.floor(rows.length / 2)].total : 0;
-  const gross = rows.length ? rows[Math.floor(rows.length / 2)].gross : 0;
-  const good = total >= 0;
-  const tone = good ? 'var(--green)' : 'var(--red)';
-  const span = Math.max(Math.abs(gross), Math.abs(total), 1);
-  const lockedDomain = [Math.min(0, total) - span * 0.35, Math.max(0, gross) + span * 0.35];
-  return (
-    <div>
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-        <div className="flex gap-1">
-          {[['locked', 'Locked profit'], ['legs', 'With each leg']].map(([k, t]) => (
-            <button key={k} type="button" className={`pill ${view === k ? 'pill-accent' : 'pill-muted'}`} onClick={() => setView(k)}>{t}</button>
-          ))}
-        </div>
-        <div className="text-xs t-muted">NIFTY at expiry {istDay(b.expiry)} 15:30 →</div>
-      </div>
-      <div style={{ height: 290 }}>
-        <ResponsiveContainer>
-          <ComposedChart data={rows} margin={{ top: 22, right: 18, bottom: 4, left: 6 }}>
-            <defs>
-              <linearGradient id={`lock-${b.trade.id}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={tone} stopOpacity={0.45} />
-                <stop offset="100%" stopColor={tone} stopOpacity={0.04} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid stroke="var(--panel-border)" strokeDasharray="3 3" />
-            <XAxis dataKey="S" type="number" domain={['dataMin', 'dataMax']} stroke="var(--muted)" fontSize={11} tickFormatter={(v) => v.toLocaleString('en-IN')} />
-            <YAxis stroke="var(--muted)" fontSize={11} tickFormatter={kfmt} width={64} domain={view === 'locked' ? lockedDomain : ['auto', 'auto']} allowDataOverflow={view === 'locked'} />
-            <ReferenceLine y={0} stroke="var(--muted)" />
-            <ReferenceLine x={b.strike} stroke="var(--text-2)" strokeDasharray="4 4" label={{ value: `Strike ${b.strike}`, fill: 'var(--text-2)', fontSize: 11, position: 'insideBottomLeft' }} />
-            <ReferenceLine x={Math.round(centre)} stroke="var(--accent)" strokeDasharray="2 4" label={{ value: `Fut ${num(centre, 1)}`, fill: 'var(--accent)', fontSize: 11, position: 'top' }} />
-            {view === 'locked' && <ReferenceLine y={gross} stroke="var(--muted)" strokeDasharray="6 4" label={{ value: `before charges ${inr(gross)}`, fill: 'var(--muted)', fontSize: 11, position: 'insideTopRight' }} />}
-            <Tooltip
-              content={({ payload, label: S }) => {
-                if (!payload?.length) return null;
-                const r = payload[0].payload;
-                return (
-                  <div className="panel panel-pad text-xs" style={{ minWidth: 220 }}>
-                    <div className="font-bold t-text mb-1">If NIFTY settles at {Number(S).toLocaleString('en-IN')}</div>
-                    {legs.map((l, i) => (
-                      <div key={i} className="flex justify-between gap-3"><span style={{ color: LEG_COLORS[i] }}>{legLabel(l)}</span><span className={`font-mono ${pnlClass(r[`l${i}`])}`}>{inr(r[`l${i}`])}</span></div>
-                    ))}
-                    <div className="flex justify-between gap-3 t-muted"><span>Charges + exercise STT</span><span className="font-mono">-{inr(charges)}</span></div>
-                    <div className="flex justify-between gap-3 border-t mt-1 pt-1 font-bold" style={{ borderColor: 'var(--panel-border)' }}><span>You keep</span><span className={pnlClass(r.total)}>{inr(r.total)}</span></div>
-                  </div>
-                );
-              }}
-            />
-            {view === 'legs' && legs.map((l, i) => (
-              <Line key={i} dataKey={`l${i}`} name={legLabel(l)} stroke={LEG_COLORS[i]} strokeWidth={1.6} strokeDasharray="5 4" dot={false} isAnimationActive={false} />
-            ))}
-            <Area dataKey="total" name="You keep" stroke={tone} strokeWidth={3} fill={`url(#lock-${b.trade.id})`} baseValue={0} isAnimationActive={false} />
-            <ReferenceDot x={rows[Math.floor(rows.length * 0.2)]?.S} y={total} r={0} label={{ value: `${inr(total)} locked`, fill: tone, fontSize: 13, fontWeight: 800, position: 'top' }} />
-          </ComposedChart>
-        </ResponsiveContainer>
-      </div>
-      {view === 'legs' ? (
-        <div className="flex flex-wrap gap-3 text-[11px] mt-1">
-          {legs.map((l, i) => <span key={i} style={{ color: LEG_COLORS[i] }}>– – {legLabel(l)}</span>)}
-          <span style={{ color: tone }}>━ whole position</span>
-        </div>
-      ) : (
-        <div className="text-[11px] t-muted mt-1">
-          Flat line = the result is fixed when all three legs fill: the future's move is cancelled by the call and put, so wherever NIFTY settles you keep the same amount. No stop-loss, no early exit — it settles at the expiry close.
-        </div>
-      )}
-    </div>
-  );
 }
 
 // ---------------------------------------------------------------- per-trade numbers
@@ -286,29 +174,24 @@ function Checks({ b }) {
 
 function LegsTable({ b }) {
   return (
-    <div className="overflow-x-auto">
-      <table className="table-crystal text-xs">
-        <thead><tr><th>Side</th><th>Contract</th><th className="text-right">Seen</th><th className="text-right">Filled</th><th className="text-right">Slip</th><th className="text-right">Quote age seen</th><th className="text-right">Quote age at fill</th></tr></thead>
-        <tbody>{(b.trade.legs || []).map((l, i) => {
-          const slip = (l.buy ? -1 : 1) * (Number(l.filled) - Number(l.seen));
-          return (
-            <tr key={i}>
-              <td><span className={`font-bold ${l.buy ? 't-green' : 't-red'}`}>{l.buy ? 'BUY' : 'SELL'}</span></td>
-              <td className="t-text">{l.symbol} <span className="t-muted">{l.future ? 'future' : legType(l)}</span></td>
-              <td className="text-right font-mono">{num(l.seen)}</td>
-              <td className="text-right font-mono t-text font-bold">{num(l.filled)}</td>
-              <td className={`text-right font-mono ${pnlClass(slip)}`}>{Math.abs(slip) < 0.005 ? '0' : num(slip)}</td>
-              <td className="text-right font-mono">{ms(l.ageSeenMs)}</td>
-              <td className={`text-right font-mono ${l.ageFilledMs > 1500 ? 't-red' : ''}`}>{ms(l.ageFilledMs)}</td>
-            </tr>
-          );
-        })}</tbody>
-      </table>
-    </div>
+    <table className="table-crystal text-xs">
+      <thead><tr><th>Leg</th><th className="text-right">Slip</th><th className="text-right">Age seen</th><th className="text-right">Age at fill</th></tr></thead>
+      <tbody>{(b.trade.legs || []).map((l, i) => {
+        const slip = (l.buy ? -1 : 1) * (Number(l.filled) - Number(l.seen));
+        return (
+          <tr key={i}>
+            <td className="t-text">{l.buy ? 'Buy' : 'Sell'} {legType(l)}</td>
+            <td className={`text-right font-mono ${pnlClass(slip)}`}>{Math.abs(slip) < 0.005 ? '0' : num(slip)}</td>
+            <td className="text-right font-mono">{ms(l.ageSeenMs)}</td>
+            <td className={`text-right font-mono ${l.ageFilledMs > 1500 ? 't-red' : ''}`}>{ms(l.ageFilledMs)}</td>
+          </tr>
+        );
+      })}</tbody>
+    </table>
   );
 }
 
-function Detail({ b, set }) {
+function Detail({ b, set, costs, position }) {
   const lot = set.lot || 65;
   const [mode, setMode] = useState(b.bookLots > 0 ? 'book' : 'filled');
   const lots = Math.max(1, mode === 'lot' ? 1 : mode === 'book' ? b.bookLots || 1 : b.trade.lotsFilled || 1);
@@ -334,14 +217,15 @@ function Detail({ b, set }) {
         <Kpi label="Fill vs seen" value={inr(b.trade.realizedNet)} sub={`expected ${inr(b.trade.expectedNet)}`} />
       </div>
       <TimingTrack b={b} m={m} />
-      <div className="grid gap-4 xl:grid-cols-5">
-        <div className="xl:col-span-3 panel panel-pad"><div className="label mb-2">Payoff at expiry</div><PayoffChart b={b} lot={lot} lots={lots} /></div>
-        <div className="xl:col-span-2 space-y-4">
+      <div className="grid gap-4 xl:grid-cols-3">
+        <div className="xl:col-span-2"><Payoff b={b} lot={lot} lots={lots} costs={costs} position={position} part="chart" /></div>
+        <div className="space-y-4">
           <div className="panel panel-pad"><div className="label mb-2">Where the money comes from</div><Buildup m={m} /></div>
-          <div className="panel panel-pad"><div className="label mb-2">Validation</div><Checks b={b} /></div>
+          <div className="panel panel-pad"><div className="label mb-2">Trade validation</div><Checks b={b} /></div>
+          <div className="panel panel-pad"><div className="label mb-2">Quote freshness</div><LegsTable b={b} /></div>
         </div>
       </div>
-      <div className="panel panel-pad"><div className="label mb-2">Legs — seen vs filled</div><LegsTable b={b} /></div>
+      <Payoff b={b} lot={lot} lots={lots} costs={costs} position={position} part="details" />
     </div>
   );
 }
@@ -532,13 +416,15 @@ function Hero({ data }) {
   );
 }
 
-export default function TradeBook() {
+export default function TradeBook({ costs }) {
   const [days, setDays] = useState(7);
   const [filter, setFilter] = useState('QUALIFYING');
   const [open, setOpen] = useState(null);
   const q = useQuery({ queryKey: ['mispricing-book', days], queryFn: () => client.get('/mispricing/book', { params: { days } }).then((r) => r.data), refetchInterval: 15000 });
   const set = useMemo(() => ({ ...(q.data?.settings || {}), minNet: q.data?.summary?.minNet || q.data?.settings?.minNet || {} }), [q.data]);
   const all = q.data?.trades || [];
+  const pq = useQuery({ queryKey: ['mispricing-positions'], queryFn: () => client.get('/mispricing/positions', { params: { days: 30 } }).then((r) => r.data), refetchInterval: 10000 });
+  const posByTrade = useMemo(() => Object.fromEntries((pq.data?.positions || []).filter((p) => p.trade_id).map((p) => [p.trade_id, p])), [pq.data]);
   const list = useMemo(() => all.filter((b) => match(filter, b.bookStatus)), [all, filter]);
   const pick = (b) => {
     if (!b) return;
@@ -578,7 +464,7 @@ export default function TradeBook() {
             {!list.length ? <Empty>No executions in this view.</Empty> : list.map((b) => (
               <div key={b.trade.id}>
                 <Row b={b} open={open === b.trade.id} onToggle={() => setOpen(open === b.trade.id ? null : b.trade.id)} />
-                {open === b.trade.id && <Detail b={b} set={set} />}
+                {open === b.trade.id && <Detail b={b} set={set} costs={costs} position={posByTrade[b.trade.id]} />}
               </div>
             ))}
           </Panel>

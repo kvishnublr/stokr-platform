@@ -49,6 +49,9 @@ class PaperBookTest {
         assertEquals(2, b.bookLots());
         assertEquals(6.0, b.edgePts(), 0.05);
         assertTrue(b.cashAtExpiry() > 0 && b.cashAtExpiry() < b.recomputedNet());
+        // the per-leg charges and exercise STT add up to the total the page shows
+        assertEquals(3, b.legCharges().size());
+        assertEquals(b.charges(), b.legCharges().values().stream().mapToDouble(Double::doubleValue).sum() + b.exerciseStt(), 0.05);
         assertEquals(b.trade().realizedNet(), b.recomputedNet(), 1);
         assertEquals("REVERSAL", b.kind());
         assertEquals(26000, b.strike());

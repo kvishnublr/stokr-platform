@@ -259,7 +259,7 @@ export default function Mispricing() {
 
       <Positions live={l} />
 
-      <TradeBook />
+      <TradeBook costs={set.charges} />
 
       <Panel title="How it decides">
         <div className="grid gap-4 md:grid-cols-2 text-sm">

@@ -40,7 +40,7 @@ public final class PaperBook {
     }
 
     public record Booked(Trade trade, String kind, Integer strike, LocalDate expiry, Double recomputedNet, Double edgePts,
-                         Double charges, Double discountFactor, Double cashAtExpiry, List<Check> checks, boolean valid, String bookStatus, int bookLots, double bookNet, double marginAfter) {
+                         Double charges, Double discountFactor, Double cashAtExpiry, Map<String, Double> legCharges, Double exerciseStt, List<Check> checks, boolean valid, String bookStatus, int bookLots, double bookNet, double marginAfter) {
     }
 
     /** {@code minNet}: minimum net after all charges at the fill, per detector (₹1,000 with a futures leg, ₹500 options-only). */
@@ -124,7 +124,7 @@ public final class PaperBook {
             if (filled) d[0] += t.realizedNet();
             d[1] += net;
             if (lots > 0) d[2]++;
-            out.add(new Booked(t, b.kind(), b.strike(), b.expiry(), b.recomputedNet(), b.edgePts(), b.charges(), b.discountFactor(), b.cashAtExpiry(), b.checks(), b.valid(),
+            out.add(new Booked(t, b.kind(), b.strike(), b.expiry(), b.recomputedNet(), b.edgePts(), b.charges(), b.discountFactor(), b.cashAtExpiry(), b.legCharges(), b.exerciseStt(), b.checks(), b.valid(),
                     status, lots, round(net), round(used)));
         }
 
@@ -156,7 +156,8 @@ public final class PaperBook {
         String kind = null;
         Integer strike = null;
         LocalDate expiry = null;
-        Double recomputed = null, edge = null, charges = null, df = null, cash = null;
+        Double recomputed = null, edge = null, charges = null, df = null, cash = null, exercise = null;
+        Map<String, Double> legCharges = null;
         if (m.find()) {
             kind = m.group(1).toUpperCase();
             strike = Integer.parseInt(m.group(2));
@@ -168,6 +169,10 @@ public final class PaperBook {
                 charges = round(r[2]);
                 df = r[3];
                 cash = round(r[4]);
+                exercise = round(r[8]);
+                legCharges = new LinkedHashMap<>();
+                for (Leg l : t.legs())
+                    legCharges.put(l.symbol(), round(l.future() ? r[5] : l.symbol().endsWith("CE") ? r[6] : r[7]));
             }
         }
         boolean filled = ("FILLED".equals(t.status()) || "PARTIAL".equals(t.status())) && t.lotsFilled() > 0;
@@ -194,7 +199,7 @@ public final class PaperBook {
             checks.add(new Check("Edge size plausible", edge <= s.maxPlausibleEdgePts(),
                     edge + " pts per unit (liquid NIFTY parity gaps are a few points; above " + s.maxPlausibleEdgePts() + " is suspect)"));
         boolean valid = checks.stream().allMatch(c -> c.ok() == null || c.ok());
-        return new Booked(t, kind, strike, expiry, recomputed, edge, charges, df, cash, checks, valid, null, 0, 0, 0);
+        return new Booked(t, kind, strike, expiry, recomputed, edge, charges, df, cash, legCharges, exercise, checks, valid, null, 0, 0, 0);
     }
 
     /**
@@ -215,10 +220,11 @@ public final class PaperBook {
         double pts = rev ? df * strike - df * fut.filled() + call.filled() - put.filled()
                          : df * fut.filled() - df * strike - call.filled() + put.filled();
         int units = s.lot() * t.lotsFilled();
-        double charges = k.future(fut.buy(), fut.filled(), units) + k.option(call.buy(), call.filled(), units) + k.option(put.buy(), put.filled(), units);
+        double cf = k.future(fut.buy(), fut.filled(), units), cc = k.option(call.buy(), call.filled(), units), cp = k.option(put.buy(), put.filled(), units);
+        double charges = cf + cc + cp;
         double exercise = k.exercise(rev ? strike - fut.filled() : fut.filled() - strike, s.lot()) * t.lotsFilled();
         double cashPts = rev ? strike - fut.filled() + call.filled() - put.filled() : fut.filled() - strike - call.filled() + put.filled();
-        return new double[]{pts * units - charges - exercise, pts, charges + exercise, df, cashPts * units - charges - exercise};
+        return new double[]{pts * units - charges - exercise, pts, charges + exercise, df, cashPts * units - charges - exercise, cf, cc, cp, exercise};
     }
 
     static double round(double v) {
