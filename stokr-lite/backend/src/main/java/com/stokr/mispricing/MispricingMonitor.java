@@ -59,6 +59,7 @@ public class MispricingMonitor {
     private final TickFeed feed;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    private final PaperPositions positions;
 
     @Value("${stokr.mispricing.enabled:true}")
     boolean enabled;
@@ -119,6 +120,7 @@ public class MispricingMonitor {
     private String lastError;
     private Chain last;
     private volatile Map<String, Object> live = Map.of("state", "NOT_STARTED");
+    private boolean seeded;
 
     record Pending(Detection d, LocalDateTime detectedAt, long dueAt, int lot, Map<String, Long> agesMs) {
     }
@@ -190,6 +192,11 @@ public class MispricingMonitor {
         if (!enabled) return;
         LocalDateTime now = LocalDateTime.now(MarketCalendar.IST).truncatedTo(ChronoUnit.MILLIS);
         LocalDate today = now.toLocalDate();
+        try {
+            positions.expireDue(now);
+        } catch (Exception e) {
+            log.warn("paper position expiry failed: {}", e.getMessage());
+        }
         boolean open = MarketCalendar.isTradingDay(today) && !now.toLocalTime().isBefore(OPEN) && !now.toLocalTime().isAfter(CLOSE);
         if (!open) {
             if (tracker.openCount() > 0) save(tracker.closeAll());
@@ -219,11 +226,26 @@ public class MispricingMonitor {
             return;
         }
         if (universe.isEmpty()) loadUniverse(today);
+        positions.refreshMargin(() -> {
+            try {
+                return sampleReversal();
+            } catch (Exception e) {
+                return List.of();
+            }
+        });
+        if (!seeded) {
+            seeded = true;
+            positions.seedFromHistory(today, rate, thresholds(), costs(), future.lotSize());
+        }
         List<KiteInstruments.IndexDerivative> watched = watched();
         Set<Long> tokens = new HashSet<>();
         tokens.add(SPOT_TOKEN);
         tokens.add(future.token());
         for (KiteInstruments.IndexDerivative d : watched) tokens.add(d.token());
+        for (String sym : positions.symbols()) {
+            Long t = symbolToken.get(sym);
+            if (t != null) tokens.add(t);
+        }
         feed.ensure(tokens);
 
         Chain chain;
@@ -274,6 +296,12 @@ public class MispricingMonitor {
             }
         }
         settlePending(chain, now, k);
+        // early unwinds of open paper positions, on the live stream only (REST snapshots are too coarse to confirm)
+        if ("STREAM".equals(source)) positions.step(now, wall, sym -> {
+            Long t = symbolToken.get(sym);
+            TickFeed.Book b = t == null ? null : feed.book(t);
+            return b == null ? null : new PositionBook.Quote(b.bid(), b.ask(), b.bidQty(), b.askQty(), b.at());
+        }, k, confirmMs, execDelayMs);
 
         List<Detection> fills = new ArrayList<>();
         if (boxesEnabled) for (Chain.Expiry e : chain.expiries()) fills.addAll(maker.step(chain, e, k, rate));
@@ -303,6 +331,7 @@ public class MispricingMonitor {
         m.put("pendingExecutions", pending.size());
         m.put("maker", Map.of("resting", maker.open(), "placed", maker.placed, "filled", maker.filled, "expired", maker.expired));
         m.put("settlement", settlementState);
+        m.put("positions", positions.view(now));
         m.put("opportunities", hits.stream().sorted(Comparator.comparingDouble(Detection::netTotal).reversed()).limit(12)
                 .map(d -> {
                     Map<String, Object> v = view(d, tracker.openedAt(d.key()), now);
@@ -385,15 +414,23 @@ public class MispricingMonitor {
             String status = !priced ? "NO_PRICE" : lots < 1 ? "MISSED" : lots < d.lots() ? "PARTIAL" : "FILLED";
             double realized = lots < 1 ? 0 : Ticket.net(d.constant(), d.fixedPerLot(), d.legs(), l -> px.get(l.symbol()), p.lot(), lots, k);
             List<Map<String, Object>> legs = new ArrayList<>();
-            for (Detection.LegSpec l : d.legs()) legs.add(Map.of("symbol", l.symbol(), "side", l.buy() ? "BUY" : "SELL",
-                    "seen", l.price(), "filled", px.getOrDefault(l.symbol(), 0.0), "future", l.future(),
-                    "ageSeenMs", p.agesMs().getOrDefault(l.symbol(), -1L), "ageFilledMs", agesNow.getOrDefault(l.symbol(), -1L)));
+            List<PaperBook.Leg> bookLegs = new ArrayList<>();
+            for (Detection.LegSpec l : d.legs()) {
+                double filled = px.getOrDefault(l.symbol(), 0.0);
+                long ageSeen = p.agesMs().getOrDefault(l.symbol(), -1L), ageFilled = agesNow.getOrDefault(l.symbol(), -1L);
+                legs.add(Map.of("symbol", l.symbol(), "side", l.buy() ? "BUY" : "SELL", "seen", l.price(), "filled", filled, "future", l.future(),
+                        "ageSeenMs", ageSeen, "ageFilledMs", ageFilled));
+                bookLegs.add(new PaperBook.Leg(l.symbol(), l.buy(), l.future(), l.price(), filled, ageSeen, ageFilled));
+            }
+            String description = d.description() + " " + d.details().getOrDefault("expiry", "");
             try {
-                jdbc.update("INSERT INTO mispricing_trades (day, detector, description, detected_at, executed_at, delay_ms, lots_seen, lots_filled, "
-                                + "expected_net, realized_net, status, legs, rule) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        Date.valueOf(now.toLocalDate()), d.detector(), d.description() + " " + d.details().getOrDefault("expiry", ""),
+                Long tradeId = jdbc.queryForObject("INSERT INTO mispricing_trades (day, detector, description, detected_at, executed_at, delay_ms, lots_seen, "
+                                + "lots_filled, expected_net, realized_net, status, legs, rule) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id", Long.class,
+                        Date.valueOf(now.toLocalDate()), d.detector(), description,
                         Timestamp.valueOf(p.detectedAt()), Timestamp.valueOf(now), Duration.between(p.detectedAt(), now).toMillis(), d.lots(), lots,
                         d.netTotal(), Detectors.round(realized), status, json.writeValueAsString(legs), RULE);
+                positions.onExecution(tradeId == null ? 0 : tradeId, d, description, p.detectedAt(), now, Duration.between(p.detectedAt(), now).toMillis(),
+                        lots, Detectors.round(realized), status, bookLegs, p.lot(), thresholds().getOrDefault(d.detector(), 500.0), rate, k);
             } catch (Exception ex) {
                 log.warn("paper execution not saved: {}", ex.getMessage());
             }

@@ -363,6 +363,16 @@ def report(days=60):
         except Exception as e3:
             print("   book: unavailable", e3)
         try:
+            po = call("GET", "/api/mispricing/positions?days=30")
+            print(f"   paper positions (early unwind): {po.get('summary')}")
+            bk_ = po.get("book") or {}
+            print(f"     margin used {bk_.get('marginUsed')} of {bk_.get('capital')} ({bk_.get('marginSource')} {bk_.get('marginPerLot')}/lot), unwind gain >= {bk_.get('unwindMinGain')}")
+            for p_ in (po.get("positions") or [])[:12]:
+                print(f"     {p_['status']:8} {p_['kind']} {p_['strike']} x{p_['lots']} exp {p_['expiry']} entry {str(p_['entry_at'])[:19]} hold {p_['hold_cash']} "
+                      f"exit {str(p_.get('exit_at'))[:19]} net {p_.get('exit_net')} best unwind {p_.get('best_unwind')} [{p_.get('source')}]")
+        except Exception as e4:
+            print("   positions: unavailable", e4)
+        try:
             mg = call("GET", "/api/mispricing/margin")
             print(f"   margin for a 1-lot reversal (Zerodha calculator): {mg}"[:400])
         except Exception as e2:

@@ -4,6 +4,7 @@ import client from '../../api/client';
 import { Empty, Money, Panel, Pill, Progress, Stat } from '../../components/ui';
 import { errorText, inr, num, pnlClass } from '../../lib/format';
 import TradeBook, { istTime } from './TradeBook';
+import Positions from './Positions';
 
 const NAMES = {
   BOX: 'Box spread',
@@ -255,6 +256,8 @@ export default function Mispricing() {
           {!set.boxesEnabled && <div className="text-xs t-muted mt-3">Box spreads are switched off: every one above ₹500 on 3 Dec was a stale quote, and real ones are taken by co-located firms in microseconds.</div>}
         </Panel>
       </div>
+
+      <Positions live={l} />
 
       <TradeBook />
 

@@ -30,6 +30,7 @@ public class MispricingController {
     private final JdbcTemplate jdbc;
     private final KiteMargins margins;
     private final CoreSettings coreSettings;
+    private final PaperPositions positions;
     private final ObjectMapper json = new ObjectMapper();
 
     /** Zerodha's final margin per reversal lot, refreshed at most every 30 minutes. */
@@ -211,5 +212,48 @@ public class MispricingController {
 
     private static Number num(Object o) {
         return o instanceof Number n ? n : 0;
+    }
+
+    /**
+     * Live paper positions with early unwind: open ones (with the live unwind value when the market is open) and those
+     * closed in the last {@code days}, unwound early or settled at expiry.
+     */
+    @GetMapping("/api/mispricing/positions")
+    public Map<String, Object> positions(@RequestParam(defaultValue = "30") int days) {
+        Date from = Date.valueOf(LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1)));
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT id, trade_id, detector, kind, strike, expiry, lots, lot, legs, entry_at, entry_net, hold_cash, margin, status,
+                       exit_at, exit_legs, exit_net, exit_reason, best_unwind, best_unwind_at, source
+                FROM mispricing_positions WHERE status = 'OPEN' OR exit_at >= ? ORDER BY entry_at DESC LIMIT 500""", from);
+        double realized = 0, holdOfClosed = 0, openHold = 0, marginDays = 0;
+        int unwound = 0, expired = 0;
+        for (Map<String, Object> r : rows) {
+            String st = (String) r.get("status");
+            double hold = ((Number) r.get("hold_cash")).doubleValue();
+            if ("OPEN".equals(st)) {
+                openHold += hold;
+                continue;
+            }
+            realized += ((Number) r.get("exit_net")).doubleValue();
+            holdOfClosed += hold;
+            if ("UNWOUND".equals(st)) unwound++;
+            else expired++;
+            Timestamp a = (Timestamp) r.get("entry_at"), b = (Timestamp) r.get("exit_at");
+            marginDays += ((Number) r.get("margin")).doubleValue() * Math.max(0, b.getTime() - a.getTime()) / 86_400_000.0;
+        }
+        Map<String, Object> sum = new LinkedHashMap<>();
+        sum.put("realized", PaperBook.round(realized));
+        sum.put("holdValueOfClosed", PaperBook.round(holdOfClosed));
+        sum.put("gainFromUnwinding", PaperBook.round(realized - holdOfClosed));
+        sum.put("openLockedAtExpiry", PaperBook.round(openHold));
+        sum.put("unwound", unwound);
+        sum.put("expired", expired);
+        sum.put("annualReturnOnMarginPct", marginDays > 0 ? PaperBook.round(realized / marginDays * 365 * 100) : null);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("from", from.toString());
+        m.put("book", positions.view(java.time.LocalDateTime.now(MarketCalendar.IST)));
+        m.put("summary", sum);
+        m.put("positions", rows);
+        return m;
     }
 }
