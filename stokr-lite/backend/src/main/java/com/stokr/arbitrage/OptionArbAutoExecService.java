@@ -601,6 +601,9 @@ public synchronized void evaluateAndExecute(List<OptionArbOpportunity> newOpps) 
             if (openPositions.stream()
                     .anyMatch(p -> ("PAPER".equalsIgnoreCase(p.getBroker()) || p.getBroker() == null) && opp.getId() != null && opp.getId().equals(p.getOpportunityId()))) continue;
 
+            if (EntryCooldown.blocked(positionRepo.findEnteredSince(LocalDateTime.now().minus(EntryCooldown.WINDOW)),
+                    opp.getStrategyType(), opp.getUnderlying(), true, LocalDateTime.now())) continue;
+
             String stratBreach = strategyLimitBreach(opp.getStrategyType(), true);
             if (stratBreach != null) {
                 tradeSupervisorService.recordRejectedSignal(opp.getUnderlying(), opp.getStrategyType(), opp.getStrike(), opp.getAction(),
@@ -898,6 +901,9 @@ public synchronized void evaluateAndExecute(List<OptionArbOpportunity> newOpps) 
 
             if (positionRepo.findByUserIdAndStatusOrderByEnteredAtDesc(userId, "OPEN").stream()
                     .anyMatch(p -> opp.getId() != null && opp.getId().equals(p.getOpportunityId()))) continue;
+
+            if (EntryCooldown.blocked(positionRepo.findEnteredSince(LocalDateTime.now().minus(EntryCooldown.WINDOW)),
+                    opp.getStrategyType(), opp.getUnderlying(), false, LocalDateTime.now())) continue;
 
             String stratBreach = strategyLimitBreach(opp.getStrategyType(), false);
             if (stratBreach != null) {
@@ -1315,8 +1321,11 @@ for (LivePosition pos : openPositions) {
             boolean inGracePeriod = entryTime != null &&
                 java.time.Duration.between(entryTime, java.time.LocalDateTime.now()).getSeconds() < 120;
 
-            if (!inGracePeriod && !shouldExit && pos.getSlPct() != null && pos.getSlPct() > 0 && pos.getMaxLossAmount() != null && pos.getMaxLossAmount() > 0) {
-                double slThreshold = pos.getMaxLossAmount() * pos.getSlPct() / 100.0;
+            // Max loss from the legs' expiry payoff when computable (what these fills can really
+            // lose), otherwise the scanner's stored maxLossAmount.
+            double maxLossRs = effectiveMaxLoss(pos);
+            if (!inGracePeriod && !shouldExit && pos.getSlPct() != null && pos.getSlPct() > 0 && maxLossRs > 0) {
+                double slThreshold = maxLossRs * pos.getSlPct() / 100.0;
                 if (pnl < 0 && Math.abs(pnl) >= slThreshold) {
                     shouldExit = true;
                     exitReason = "PER_POSITION_SL";
@@ -2922,6 +2931,18 @@ for (LivePosition pos : openPositions) {
     }
 
     /** Canonical Strategy Control Center id for a strategy type (same mapping as minEdge). */
+    /**
+     * Max loss in rupees for SL sizing: the legs' expiry payoff when computable, otherwise the
+     * stored maxLossAmount, otherwise 0 (no SL).
+     */
+    static double effectiveMaxLoss(LivePosition pos) {
+        Double perUnit = PayoffMath.maxLossPerUnit(pos.getLegs());
+        int lotSize = pos.getLotSize() != null ? pos.getLotSize() : 0;
+        int lots = pos.getLots() != null ? pos.getLots() : 1;
+        if (perUnit != null && perUnit > 0 && lotSize > 0) return perUnit * lotSize * lots;
+        return pos.getMaxLossAmount() != null && pos.getMaxLossAmount() > 0 ? pos.getMaxLossAmount() : 0;
+    }
+
     public static String normalizeStrategyId(String stratId) {
         if (stratId == null) return null;
         String norm = stratId.toUpperCase().trim().replace(" ", "_");

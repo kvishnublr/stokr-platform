@@ -86,14 +86,14 @@ public class ZerodhaSpotPriceFetcher {
             if (token == null) {
                 log.warn("Zerodha auth token unavailable for quote fetch — spot/futures will be 0");
                         double fallbackSpot = getFallbackSpot(spotKey);
-        double fallbackFut = futCached != null && futCached > 0 ? futCached : fallbackSpot;
+        double fallbackFut = usable(futCached, futTime) ? futCached : 0; // never pass the spot off as the future
         return new double[]{fallbackSpot, fallbackFut};
             }
 
             if (apiKey == null || apiKey.isBlank()) {
                 log.warn("Zerodha API key not configured (broker.zerodha.api-key) — quote fetch will fail");
                         double fallbackSpot = getFallbackSpot(spotKey);
-        double fallbackFut = futCached != null && futCached > 0 ? futCached : fallbackSpot;
+        double fallbackFut = usable(futCached, futTime) ? futCached : 0; // never pass the spot off as the future
         return new double[]{fallbackSpot, fallbackFut};
             }
 
@@ -146,13 +146,30 @@ public class ZerodhaSpotPriceFetcher {
             log.error("Failed batch fetch for {} / {}: {}", spotKey, futuresKey, e.getMessage());
         }
                 double fallbackSpot = getFallbackSpot(spotKey);
-        double fallbackFut = futCached != null && futCached > 0 ? futCached : fallbackSpot;
+        double fallbackFut = usable(futCached, futTime) ? futCached : 0; // never pass the spot off as the future
         return new double[]{fallbackSpot, fallbackFut};
     }
 
+    /**
+     * Max age of a fallback price while the market is open. A failed Kite fetch used to fall back
+     * to a cached price of any age, then to hard-coded index levels: trades and exits ran on
+     * invented prices. When closed, the last price is the close and age does not matter.
+     */
+    static final long MAX_FALLBACK_AGE_MS = 120_000;
+
+    private boolean usable(Double price, Long at) {
+        return usable(price, at, System.currentTimeMillis(), com.stokr.marketdata.MarketCalendar.isMarketOpenNow());
+    }
+
+    static boolean usable(Double price, Long at, long now, boolean marketOpen) {
+        if (price == null || price <= 0 || at == null) return false;
+        return !marketOpen || now - at <= MAX_FALLBACK_AGE_MS;
+    }
+
+    /** Fallback spot after a failed Kite fetch: a recent cached price, else the public index feed, else 0 (no price). */
     private double getFallbackSpot(String spotKey) {
         Double spotCached = cache.get(spotKey);
-        if (spotCached != null && spotCached > 0) return spotCached;
+        if (usable(spotCached, cacheTimestamps.get(spotKey))) return spotCached;
 
         try {
             String ticker = null;
@@ -167,24 +184,23 @@ public class ZerodhaSpotPriceFetcher {
                 h.set("User-Agent", "Mozilla/5.0");
                 ResponseEntity<String> r = restTemplate.exchange(url, HttpMethod.GET, new HttpEntity<>(h), String.class);
                 if (r.getStatusCode().is2xxSuccessful() && r.getBody() != null) {
-                    JsonNode node = mapper.readTree(r.getBody());
-                    double p = node.path("chart").path("result").path(0).path("meta").path("regularMarketPrice").asDouble(0);
-                    if (p > 0) {
-                        log.info("Live fallback spot for {} via public feed: {}", spotKey, p);
+                    JsonNode meta = mapper.readTree(r.getBody()).path("chart").path("result").path(0).path("meta");
+                    double p = meta.path("regularMarketPrice").asDouble(0);
+                    // Stamp the price with the feed's own quote time, so a delayed or stale public
+                    // quote is never treated as fresh.
+                    long quotedAt = meta.path("regularMarketTime").asLong(0) * 1000;
+                    if (usable(p, quotedAt)) {
+                        log.info("Fallback spot for {} via public feed: {} (quoted {}s ago)", spotKey, p,
+                            (System.currentTimeMillis() - quotedAt) / 1000);
                         cache.put(spotKey, p);
-                        cacheTimestamps.put(spotKey, System.currentTimeMillis());
+                        cacheTimestamps.put(spotKey, quotedAt);
                         return p;
                     }
                 }
             }
         } catch (Exception e) {
-            log.debug("Live public spot fetch failed for {}: {}", spotKey, e.getMessage());
+            log.debug("Public spot fetch failed for {}: {}", spotKey, e.getMessage());
         }
-
-        if (spotKey.contains("BANK")) return 54300.0;
-        if (spotKey.contains("MID")) return 13300.0;
-        if (spotKey.contains("FIN")) return 24400.0;
-        if (spotKey.contains("NIFTY")) return 22700.0;
         return 0.0;
     }
 

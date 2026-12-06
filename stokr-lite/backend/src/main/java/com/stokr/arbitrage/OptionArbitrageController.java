@@ -1872,6 +1872,7 @@ public class OptionArbitrageController {
             int lots = p.getLots() != null ? p.getLots() : 1;
 
             double pnl;
+            boolean pnlEstimated = false;
             if (isMultiLeg) {
                 pnl = autoExecService.computeMultiLegPnl(p, quotes);
                 map.put("ceCurrent", 0);
@@ -1883,6 +1884,7 @@ public class OptionArbitrageController {
                         Map<String, Object> em = new LinkedHashMap<>(leg);
                         String sym = (String) leg.get("symbol");
                         OptionChainService.OptionQuote lq = sym != null ? quotes.get(sym) : null;
+                        if (lq == null || lq.lastPrice <= 0) pnlEstimated = true;
                         double entry = leg.get("price") instanceof Number n ? n.doubleValue() : (leg.get("entryPrice") instanceof Number n2 ? n2.doubleValue() : 0);
                         int qty = leg.get("qty") instanceof Number n ? n.intValue() : 1;
                         String side = (String) leg.get("side");
@@ -1929,7 +1931,9 @@ public class OptionArbitrageController {
                 map.put("futCurrent", futQ != null ? futQ.lastPrice : 0);
             }
             map.put("currentPnl", Math.round(pnl));
-            if (pnl != 0 && p.getCurrentPnl() == null) {
+            // A model-priced (THEORETICAL) mark is shown, flagged, but never stored as the position's P&L.
+            map.put("pnlEstimated", pnlEstimated);
+            if (!pnlEstimated && pnl != 0 && p.getCurrentPnl() == null) {
                 p.setCurrentPnl(java.math.BigDecimal.valueOf(pnl));
                 try { livePositionRepo.save(p); } catch (Exception ignored) {}
             }
