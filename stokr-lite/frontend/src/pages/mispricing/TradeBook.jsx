@@ -1,7 +1,7 @@
 // Validated paper trade book. Every logged execution is re-checked and replayed through one ₹-capital account
 // (minimum net at the fill, one position per strike/expiry, margin must fit). Shows why the raw log shrinks,
 // how capital is tied up over time, when trades happened, and per trade: timing, P&L build-up, payoff, checks, legs.
-import { useEffect, useMemo, useState } from 'react';
+import { Component, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, ZAxis, Cell,
@@ -61,9 +61,10 @@ const match = (f, s) => f === 'ALL' || (f === 'QUALIFYING' ? QUALIFYING.has(s) :
 // ---------------------------------------------------------------- payoff maths
 
 function legType(l) {
-  if (l.future) return 'FUT';
-  if (/CE$/.test(l.symbol)) return 'CE';
-  if (/PE$/.test(l.symbol)) return 'PE';
+  const sym = String(l?.symbol || '').toUpperCase();
+  if (l?.future || /FUT$/.test(sym)) return 'FUT';
+  if (/CE$/.test(sym)) return 'CE';
+  if (/PE$/.test(sym)) return 'PE';
   return '?';
 }
 
@@ -417,13 +418,23 @@ function Hero({ data }) {
 }
 
 
+/** One trade's detail failing (odd data) must not take the whole page down. */
+class Guard extends Component {
+  constructor(p) { super(p); this.state = { err: null }; }
+  static getDerivedStateFromError(err) { return { err }; }
+  render() {
+    if (this.state.err) return <div className="p-4 text-xs t-red">Could not show this trade's detail: {String(this.state.err?.message || this.state.err)}</div>;
+    return this.props.children;
+  }
+}
+
 // ---------------------------------------------------------------- executions: filters, sort, groups
 
-const hasFuture = (b) => (b.trade.legs || []).some((l) => l.future);
+const hasFuture = (b) => (b.trade.legs || []).some((l) => legType(l) === 'FUT');
 function LegsChip({ b }) {
   const legs = b.trade.legs || [];
   const fut = hasFuture(b);
-  const parts = legs.map((l) => (l.future ? 'FUT' : /CE$/.test(l.symbol) ? 'CE' : /PE$/.test(l.symbol) ? 'PE' : '?'));
+  const parts = legs.map(legType);
   return (
     <span className="inline-flex items-center gap-1 mr-1 px-1.5 rounded text-[10px] font-bold align-middle"
       style={{ background: fut ? 'var(--accent-soft)' : 'var(--amber-soft)', color: fut ? 'var(--accent)' : 'var(--amber)' }}
@@ -641,7 +652,7 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
               </div>
             )}
             <Row b={b} open={open === b.trade.id} onToggle={() => setOpen(open === b.trade.id ? null : b.trade.id)} />
-            {open === b.trade.id && <Detail b={b} set={set} costs={costs} position={posByTrade[b.trade.id]} />}
+            {open === b.trade.id && <Guard><Detail b={b} set={set} costs={costs} position={posByTrade[b.trade.id]} /></Guard>}
           </div>
         );
       })}

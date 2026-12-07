@@ -356,6 +356,19 @@ def report(days=60):
                     if c_.get("ok") is False:
                         fails[c_["name"]] = fails.get(c_["name"], 0) + 1
             print(f"     failed checks {fails}")
+            shapes = {}
+            for b_ in bk.get("trades") or []:
+                legs_ = (b_.get("trade") or {}).get("legs") or []
+                sig = "+".join(("FUT" if l.get("future") else ("FUT?" if str(l.get("symbol", "")).endswith("FUT") else str(l.get("symbol", ""))[-2:])) + ("B" if l.get("buy") else "S") for l in legs_) or "no-legs"
+                key = f"{(b_.get('trade') or {}).get('detector')} {b_.get('kind')} {sig}"
+                shapes[key] = shapes.get(key, 0) + 1
+            print(f"     leg shapes {shapes}")
+            lots_ = {}
+            for b_ in bk.get("trades") or []:
+                n_ = (b_.get("trade") or {}).get("lotsFilled")
+                lots_[n_] = lots_.get(n_, 0) + 1
+            print(f"     lots filled distribution {dict(sorted(lots_.items(), key=lambda x: (x[0] is None, x[0])))}")
+
             for b_ in [x for x in bk.get("trades") or [] if x.get("bookLots")][:12]:
                 t_ = b_["trade"]
                 print(f"     taken {str(t_['executedAt'])[:19]} {t_['description'][:32]:32} lots {b_['bookLots']}/{t_['lotsFilled']} net {b_['bookNet']:.0f} "

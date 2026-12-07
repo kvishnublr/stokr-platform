@@ -275,7 +275,7 @@ public class PaperPositions {
             for (Map<String, Object> r : jdbc.queryForList("SELECT * FROM mispricing_positions WHERE status = 'OPEN' ORDER BY entry_at")) {
                 List<PositionBook.Leg> legs = new ArrayList<>();
                 for (JsonNode l : json.readTree((String) r.get("legs")))
-                    legs.add(new PositionBook.Leg(l.path("symbol").asText(), l.path("buy").asBoolean(), l.path("future").asBoolean(), l.path("entry").asDouble()));
+                    legs.add(new PositionBook.Leg(l.path("symbol").asText(), l.path("buy").asBoolean(), (l.path("future").asBoolean() || l.path("symbol").asText().endsWith("FUT")), l.path("entry").asDouble()));
                 out.add(new PositionBook.Position(((Number) r.get("id")).longValue(), (String) r.get("detector"), (String) r.get("kind"),
                         ((Number) r.get("strike")).intValue(), ((Date) r.get("expiry")).toLocalDate(), ((Number) r.get("lots")).intValue(),
                         ((Number) r.get("lot")).intValue(), legs, ((Timestamp) r.get("entry_at")).toLocalDateTime(),
@@ -292,7 +292,7 @@ public class PaperPositions {
         try {
             Object raw = r.get("legs");
             for (JsonNode l : json.readTree(raw == null ? "[]" : raw.toString()))
-                legs.add(new PaperBook.Leg(l.path("symbol").asText(), "BUY".equals(l.path("side").asText()), l.path("future").asBoolean(),
+                legs.add(new PaperBook.Leg(l.path("symbol").asText(), "BUY".equals(l.path("side").asText()), (l.path("future").asBoolean() || l.path("symbol").asText().endsWith("FUT")),
                         l.path("seen").asDouble(), l.path("filled").asDouble(), l.path("ageSeenMs").asLong(-1), l.path("ageFilledMs").asLong(-1)));
         } catch (Exception ignored) {
             // unreadable legs: the checks flag it

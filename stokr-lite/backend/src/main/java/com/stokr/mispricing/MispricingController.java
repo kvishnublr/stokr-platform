@@ -199,7 +199,7 @@ public class MispricingController {
             Object raw = r.get("legs");
             JsonNode arr = json.readTree(raw == null ? "[]" : raw.toString());
             for (JsonNode l : arr)
-                legs.add(new PaperBook.Leg(l.path("symbol").asText(), "BUY".equals(l.path("side").asText()), l.path("future").asBoolean(),
+                legs.add(new PaperBook.Leg(l.path("symbol").asText(), "BUY".equals(l.path("side").asText()), (l.path("future").asBoolean() || l.path("symbol").asText().endsWith("FUT")),
                         l.path("seen").asDouble(), l.path("filled").asDouble(), l.path("ageSeenMs").asLong(-1), l.path("ageFilledMs").asLong(-1)));
         } catch (Exception ignored) {
             // unreadable legs: the checks flag it

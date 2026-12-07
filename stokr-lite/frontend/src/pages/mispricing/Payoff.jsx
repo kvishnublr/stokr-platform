@@ -14,12 +14,13 @@ const rs = (v) => `${v < 0 ? '−' : ''}₹${Math.abs(v).toLocaleString('en-IN',
 const pts = (v) => `${v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}`;
 
 export function legType(l) {
-  if (l.future) return 'FUT';
-  if (/CE$/.test(l.symbol)) return 'CE';
-  if (/PE$/.test(l.symbol)) return 'PE';
+  const sym = String(l?.symbol || '').toUpperCase();
+  if (l?.future || /FUT$/.test(sym)) return 'FUT';
+  if (/CE$/.test(sym)) return 'CE';
+  if (/PE$/.test(sym)) return 'PE';
   return '?';
 }
-const NAME = { FUT: 'Future', CE: 'Call', PE: 'Put' };
+const NAME = { FUT: 'Future', CE: 'Call', PE: 'Put', '?': 'Leg' };
 const COLOR = { FUT: 'var(--accent)', CE: 'var(--amber)', PE: 'var(--accent-2)' };
 
 /** Rupee P&L of one leg held to expiry if NIFTY settles at S. */
@@ -54,7 +55,7 @@ const kfRaw = (rev, K, F) => (rev ? K - F : F - K);
 function exerciseAt(legs, K, S, units, rate) {
   let v = 0;
   for (const l of legs) {
-    if (!l.buy || l.future) continue;
+    if (!l.buy || legType(l) === 'FUT') continue;
     const t = legType(l);
     v += rate * Math.max(0, t === 'CE' ? S - K : K - S) * units;
   }
@@ -66,7 +67,7 @@ function useModel(b, lot, lots, costs) {
     const legs = b.trade.legs || [];
     const units = lot * lots;
     const scale = lots / Math.max(1, b.trade.lotsFilled);
-    const fut = legs.find((l) => l.future);
+    const fut = legs.find((l) => legType(l) === 'FUT');
     const call = legs.find((l) => legType(l) === 'CE');
     const put = legs.find((l) => legType(l) === 'PE');
     const rev = b.kind === 'REVERSAL';
@@ -135,7 +136,7 @@ function legSentence(l, K, units) {
 /** One small chart per leg, then their sum: shows how the three swings cancel into the flat line. */
 function LegByLeg({ m }) {
   const panels = [
-    ...m.legs.map((l, i) => ({ key: `l${i}`, title: `${l.buy ? 'Long' : 'Short'} ${NAME[legType(l)]}${legType(l) === 'FUT' ? '' : ` ${m.K}`} @ ${num(l.filled)}`, color: COLOR[legType(l)], text: legSentence(l, m.K, m.units) })),
+    ...m.legs.map((l, i) => ({ key: `l${i}`, title: `${l.buy ? 'Long' : 'Short'} ${NAME[legType(l)] || legType(l)}${legType(l) === 'FUT' ? '' : ` ${m.K}`} @ ${num(l.filled)}`, color: COLOR[legType(l)], text: legSentence(l, m.K, m.units) })),
     { key: 'total', title: 'All three together, after charges', color: m.keep >= 0 ? 'var(--green)' : 'var(--red)', text: `The future's gain or loss is offset by the call and put. Only the exercise STT on the long ${m.rev ? 'put (below' : 'call (above'} ${m.K}) moves it: ${inr(m.minKeep)} to ${inr(m.maxKeep)} across this range.` },
   ];
   const yMax = Math.max(...m.rows.flatMap((r) => m.legs.map((_, i) => Math.abs(r[`l${i}`])))) * 1.05;
@@ -223,7 +224,7 @@ function LegSheet({ m, b, lots, lot, position }) {
           return (
             <tr key={i}>
               <td className="t-muted">{i + 1}</td>
-              <td className="font-semibold" style={{ color: COLOR[t] }}>{NAME[t]}{t !== 'FUT' ? ` ${m.K}` : ''}</td>
+              <td className="font-semibold" style={{ color: COLOR[t] }}>{NAME[t] || t}{t !== 'FUT' ? ` ${m.K}` : ''}</td>
               <td className="t-text font-mono">{l.symbol}</td>
               <td>{day(b.expiry)}</td>
               <td><span className={`font-bold ${l.buy ? 't-green' : 't-red'}`}>{l.buy ? 'BUY' : 'SELL'}</span></td>
@@ -248,11 +249,11 @@ function LegSheet({ m, b, lots, lot, position }) {
 
 function MathCheck({ m, b, costs, lots, lot }) {
   const k = costsOf(costs);
-  const indep = k ? m.legs.map((l) => (l.future ? k.future(l.buy, Number(l.filled), m.units) : k.option(l.buy, Number(l.filled), m.units))) : null;
+  const indep = k ? m.legs.map((l) => (legType(l) === 'FUT' ? k.future(l.buy, Number(l.filled), m.units) : k.option(l.buy, Number(l.filled), m.units))) : null;
   const indepEx = k ? k.exercise(m.rev ? m.K - m.F : m.F - m.K, lot) * lots : null;
   const indepKeep = indep ? m.gross - indep.reduce((a, x) => a + x, 0) - indepEx : null;
   const server = b.cashAtExpiry != null ? b.cashAtExpiry * (lots / Math.max(1, b.trade.lotsFilled)) : null;
-  const fut = m.legs.find((l) => l.future), call = m.legs.find((l) => legType(l) === 'CE'), put = m.legs.find((l) => legType(l) === 'PE');
+  const fut = m.legs.find((l) => legType(l) === 'FUT'), call = m.legs.find((l) => legType(l) === 'CE'), put = m.legs.find((l) => legType(l) === 'PE');
   const sameStrike = call && put && call.symbol.endsWith(`${m.K}CE`) && put.symbol.endsWith(`${m.K}PE`);
   const legsOk = m.legs.length === 3 && fut && sameStrike && (m.rev ? fut.buy && !call.buy && put.buy : !fut.buy && call.buy && !put.buy);
   const legsCancel = m.rows.every((r) => Math.abs(m.legs.reduce((a, _, i) => a + r[`l${i}`], 0) - m.gross) < m.legs.length);
@@ -280,7 +281,7 @@ function MathCheck({ m, b, costs, lots, lot }) {
         {line(m.rev ? 'Call received − put paid' : 'Put received − call paid', m.rev ? `${num(m.C)} − ${num(m.P)}` : `${num(m.P)} − ${num(m.C)}`, pts(m.cp))}
         {line('Locked per unit', '', `${pts(m.lockedPts)} pts`, true)}
         {line('× quantity', `${pts(m.lockedPts)} × ${m.units}`, rs(m.gross))}
-        {m.legs.map((l, i) => line(`− charges, ${l.buy ? 'buy' : 'sell'} ${NAME[legType(l)].toLowerCase()}`, '', `−${rs(m.legCharges[i])}`))}
+        {m.legs.map((l, i) => line(`− charges, ${l.buy ? 'buy' : 'sell'} ${(NAME[legType(l)] || legType(l)).toLowerCase()}`, '', `−${rs(m.legCharges[i])}`))}
         {line('− exercise STT', `if NIFTY settles at ${num(m.F)} (entry future)`, `−${rs(m.exercise)}`)}
         {line('You keep at expiry', '', <span className={pnlClass(m.keep)}>{rs(m.keep)}</span>, true)}
         <div className="text-[11px] t-muted mt-1">Exercise STT depends on where NIFTY settles, so the result ranges {inr(m.minKeep)}–{inr(m.maxKeep)} over {m.lo.toLocaleString('en-IN')}–{m.hi.toLocaleString('en-IN')}.</div>
