@@ -138,4 +138,47 @@ class PaperBookTest {
         assertTrue(big.realizedNet() >= 1000);
         assertEquals(PaperBook.NO_MARGIN, PaperBook.run(List.of(big), tight, K).trades().get(0).bookStatus());
     }
+
+    /** Buy box 25800/26000 in the detector's leg order: long C1, short C2, long P2, short P1. */
+    static PaperBook.Trade buyBox(double c1, double c2, double p2, double p1, int lots) {
+        LocalDateTime at = LocalDateTime.of(2026, 12, 8, 11, 0);
+        List<PaperBook.Leg> legs = List.of(new PaperBook.Leg("NIFTY26DEC25800CE", true, false, c1, c1, 100, 300),
+                new PaperBook.Leg("NIFTY26DEC26000CE", false, false, c2, c2, 100, 300), new PaperBook.Leg("NIFTY26DEC26000PE", true, false, p2, p2, 100, 300),
+                new PaperBook.Leg("NIFTY26DEC25800PE", false, false, p1, p1, 100, 300));
+        // what the monitor would have logged: Ticket.net with the detector's constant (w*df) and exercise STT on the width
+        double years = java.time.Duration.between(at, EXP.atTime(15, 30)).toSeconds() / 60.0 / (365.0 * 24 * 60);
+        double df = Math.exp(-0.065 * years);
+        List<Detection.LegSpec> specs = legs.stream().map(l -> new Detection.LegSpec(l.symbol(), l.buy(), false, 1, l.filled(), 99999)).toList();
+        double net = Ticket.net(200 * df, K.exercise(200, 65), specs, Detection.LegSpec::price, 65, lots, K);
+        return new PaperBook.Trade(50, "BOX", "Buy box 25800/26000 " + EXP, at.minusNanos(700_000_000), at, 700, lots, lots, net, net, "FILLED", legs);
+    }
+
+    @Test
+    void boxesAreRepricedLikeTheDetectorAndUseTheirOwnCapital() {
+        PaperBook.Trade t = buyBox(420, 290, 360, 300, 3);   // debit 420-290+360-300 = 190 for a 200-wide box
+        PaperBook.Booked b = PaperBook.check(t, S, K);
+        assertEquals("BUY_BOX", b.kind());
+        assertEquals(25800, b.strike());
+        assertEquals(26000, b.strike2());
+        assertEquals(t.realizedNet(), b.recomputedNet(), 0.5, b.checks().toString());
+        assertEquals(190 * 65, b.capitalPerLot(), 0.01);              // a buy box ties up its debit, not a reversal's margin
+        assertEquals(4, b.legCharges().size());
+        assertEquals(26000, b.legStrikes().get("NIFTY26DEC26000PE"));
+        assertTrue(b.checks().stream().anyMatch(c -> c.name().equals("Legs form a proper box") && Boolean.TRUE.equals(c.ok())));
+        // cash at expiry = (200 - 190) * 195 units - charges - exercise STT on the width
+        assertEquals(10 * 195 - b.charges(), b.cashAtExpiry(), 0.05);
+        PaperBook.Result r = PaperBook.run(List.of(t), new PaperBook.Settings(500_000, 70_000, 65, 0.065, 1500, 15, java.util.Map.of("BOX", 500.0)), K);
+        assertEquals(PaperBook.TAKEN, r.trades().get(0).bookStatus());
+        assertEquals(3 * 190 * 65, (double) r.summary().get("peakMargin"), 0.5);
+    }
+
+    @Test
+    void aBoxWithLegsOnTheWrongSidesFailsTheShapeCheck() {
+        PaperBook.Trade t = buyBox(420, 290, 360, 300, 1);
+        List<PaperBook.Leg> wrong = new java.util.ArrayList<>(t.legs());
+        PaperBook.Leg p1 = wrong.get(3);
+        wrong.set(3, new PaperBook.Leg(p1.symbol(), true, false, p1.seen(), p1.filled(), 100, 300));
+        PaperBook.Trade bad = new PaperBook.Trade(51, "BOX", t.description(), t.detectedAt(), t.executedAt(), 700, 1, 1, t.expectedNet(), t.realizedNet(), "FILLED", wrong);
+        assertFalse(PaperBook.check(bad, S, K).valid());
+    }
 }

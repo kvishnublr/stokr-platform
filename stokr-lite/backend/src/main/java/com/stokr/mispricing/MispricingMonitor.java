@@ -73,8 +73,9 @@ public class MispricingMonitor {
     double boxMaxWidth;
     @Value("${stokr.mispricing.iv-min-vol-pts:1.5}")
     double ivMinVolPts;
-    /** Off: every box above the bar on 3 Dec 2026 was stale-quote artefact; real ones go to co-located firms in microseconds. */
-    @Value("${stokr.mispricing.boxes-enabled:false}")
+    /** Paper only. Off from 3 Dec 2026 (every box above the bar that day was a stale-quote artefact); back on 7 Dec now that a
+     *  gap counts only after every leg has a fresh quote since it appeared. Real boxes mostly go to co-located firms. */
+    @Value("${stokr.mispricing.boxes-enabled:true}")
     boolean boxesEnabled;
     @Value("${stokr.mispricing.max-lots:10}")
     int maxLots;

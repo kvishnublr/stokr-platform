@@ -75,7 +75,7 @@ function tradeMath(b, set, lots) {
   const cash = b.cashAtExpiry != null ? b.cashAtExpiry * scale : b.trade.realizedNet * scale;
   const charges = (b.charges || 0) * scale;
   const logged = (b.recomputedNet ?? b.trade.realizedNet) * scale;
-  const margin = (set.marginPerLot || 0) * lots;
+  const margin = (b.capitalPerLot > 0 ? b.capitalPerLot : set.marginPerLot || 0) * lots;
   const exp = b.expiry ? new Date(`${b.expiry}T15:30:00+05:30`).getTime() : null;
   const days = exp ? Math.max(0.1, (exp - epoch(b.trade.executedAt)) / 86400000) : null;
   const rom = margin ? (cash / margin) * 100 : null;
@@ -133,7 +133,7 @@ const Dot = ({ color }) => <span className="w-3.5 h-3.5 rounded-full shrink-0" s
 /** Gross edge → charges → what you keep, as proportional bars. */
 function Buildup({ m }) {
   const rows = [
-    { k: 'Edge locked by the three fills', v: m.gross, c: 'var(--accent)' },
+    { k: 'Edge locked by the fills', v: m.gross, c: 'var(--accent)' },
     { k: 'Brokerage, STT, exchange, GST, stamp, exercise STT', v: -m.charges, c: 'var(--red)' },
     { k: 'You keep at expiry (cash)', v: m.cash, c: m.cash >= 0 ? 'var(--green)' : 'var(--red)', bold: true },
   ];
@@ -213,7 +213,7 @@ function Detail({ b, set, costs, position }) {
         <Kpi label="You keep at expiry" value={inr(m.cash)} tone={pnlClass(m.cash)} sub={min ? `minimum ${inr(min)}` : `${lots} lot${lots > 1 ? 's' : ''}`} />
         <Kpi label="Per lot" value={inr(m.cash / lots)} sub={`${num(b.edgePts)} pts edge`} />
         <Kpi label="Charges" value={inr(m.charges)} sub={`${m.gross ? Math.round((m.charges / m.gross) * 100) : 0}% of the edge`} />
-        <Kpi label="Margin blocked" value={inr(m.margin)} sub={`${num(m.days, 1)} days to expiry`} />
+        <Kpi label={b.capitalPerLot > 0 ? 'Capital blocked' : 'Margin blocked'} value={inr(m.margin)} sub={`${num(m.days, 1)} days to expiry`} />
         <Kpi label="Return on margin" value={pct(m.rom)} sub={`${pct(m.annual, 1)} a year`} tone={m.annual > 6.5 ? 't-green' : 't-amber'} />
         <Kpi label="Fill vs seen" value={inr(b.trade.realizedNet)} sub={`expected ${inr(b.trade.expectedNet)}`} />
       </div>
@@ -339,7 +339,7 @@ function Row({ b, open, onToggle }) {
   const t = b.trade;
   const s = BOOK[b.bookStatus] || { label: b.bookStatus, tone: 'muted' };
   const failed = (b.checks || []).filter((c) => c.ok === false).length;
-  const kind = b.kind === 'REVERSAL' ? 'Reversal' : b.kind === 'CONVERSION' ? 'Conversion' : t.detector;
+  const kind = b.kind === 'REVERSAL' ? 'Reversal' : b.kind === 'CONVERSION' ? 'Conversion' : b.kind === 'BUY_BOX' ? 'Buy box' : b.kind === 'SELL_BOX' ? 'Sell box' : t.detector;
   return (
     <button type="button" id={`trade-${t.id}`} onClick={onToggle}
       className="w-full text-left grid items-center gap-3 px-4 py-3 hover:opacity-90 grid-cols-[auto_1fr_auto_14px] sm:grid-cols-[minmax(92px,auto)_1fr_auto_auto_auto_20px]"
@@ -349,7 +349,7 @@ function Row({ b, open, onToggle }) {
         <div className="text-[11px] t-muted">{istDay(t.executedAt, IST_WD)}</div>
       </div>
       <div className="min-w-0">
-        <div className="t-text font-semibold truncate"><span className={b.kind === 'REVERSAL' ? 't-green' : 't-amber'}>{kind}</span> {b.strike ?? t.description}</div>
+        <div className="t-text font-semibold truncate"><span className={b.kind === 'REVERSAL' ? 't-green' : /BOX/.test(b.kind || '') ? 't-accent' : 't-amber'}>{kind}</span> {b.strike2 != null ? `${b.strike}/${b.strike2}` : b.strike ?? t.description}</div>
         <div className="text-[11px] t-muted truncate">
           <LegsChip b={b} /> {b.expiry && <>exp {istDay(b.expiry)} · </>}{b.edgePts != null && <>{num(b.edgePts)} pts · </>}<span className="sm:hidden">{t.lotsFilled}/{t.lotsSeen} lots · </span>seen→fill {t.delayMs} ms
         </div>
@@ -598,7 +598,7 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
           <div className="flex flex-wrap items-center gap-3">
             <Chips value={f.legs} onChange={up('legs')} options={[['ALL', 'All', count('legs', () => true)], ['FUT', 'With future', count('legs', hasFuture)], ['OPT', 'Options only', count('legs', (b) => !hasFuture(b))]]} />
             <span className="t-muted">·</span>
-            <Chips value={f.kind} onChange={up('kind')} options={[['ALL', 'Any kind'], ['REVERSAL', 'Reversal', count('kind', (b) => b.kind === 'REVERSAL')], ['CONVERSION', 'Conversion', count('kind', (b) => b.kind === 'CONVERSION')]]} />
+            <Chips value={f.kind} onChange={up('kind')} options={[['ALL', 'Any kind'], ['REVERSAL', 'Reversal', count('kind', (b) => b.kind === 'REVERSAL')], ['CONVERSION', 'Conversion', count('kind', (b) => b.kind === 'CONVERSION')], ['BUY_BOX', 'Buy box', count('kind', (b) => b.kind === 'BUY_BOX')], ['SELL_BOX', 'Sell box', count('kind', (b) => b.kind === 'SELL_BOX')]]} />
           </div>
         </div>
 
