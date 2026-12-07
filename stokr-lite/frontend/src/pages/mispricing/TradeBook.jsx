@@ -9,7 +9,7 @@ import {
 import client from '../../api/client';
 import { Empty, Panel, Pill } from '../../components/ui';
 import { errorText, inr, num, pnlClass } from '../../lib/format';
-import Payoff from './Payoff';
+import Payoff, { legChargesAt } from './Payoff';
 
 // ---------------------------------------------------------------- time (always IST)
 
@@ -70,11 +70,17 @@ function legType(l) {
 
 // ---------------------------------------------------------------- per-trade numbers
 
-function tradeMath(b, set, lots) {
+function tradeMath(b, set, lots, costs) {
   const scale = lots / Math.max(1, b.trade.lotsFilled);
-  const cash = b.cashAtExpiry != null ? b.cashAtExpiry * scale : b.trade.realizedNet * scale;
-  const charges = (b.charges || 0) * scale;
-  const logged = (b.recomputedNet ?? b.trade.realizedNet) * scale;
+  const lot = set.lot || 65;
+  // locked points and exercise STT scale with size; brokerage does not, so trade charges are recomputed per size
+  const tradeCharges = legChargesAt(b, lot * lots, lot, costs).reduce((a, x) => a + x, 0);
+  const exercise = (b.exerciseStt || 0) * scale;
+  const serverTrade = (b.charges || 0) - (b.exerciseStt || 0);
+  const grossAll = b.cashAtExpiry != null ? b.cashAtExpiry + (b.charges || 0) : null;
+  const cash = grossAll != null ? grossAll * scale - tradeCharges - exercise : b.trade.realizedNet * scale - (tradeCharges - serverTrade * scale);
+  const charges = tradeCharges + exercise;
+  const logged = (b.recomputedNet ?? b.trade.realizedNet) * scale - (tradeCharges - serverTrade * scale);
   const margin = (b.capitalPerLot > 0 ? b.capitalPerLot : set.marginPerLot || 0) * lots;
   const exp = b.expiry ? new Date(`${b.expiry}T15:30:00+05:30`).getTime() : null;
   const days = exp ? Math.max(0.1, (exp - epoch(b.trade.executedAt)) / 86400000) : null;
@@ -173,30 +179,68 @@ function Checks({ b }) {
   );
 }
 
-function LegsTable({ b }) {
+const family = (b) => (/_BOX$/.test(b.kind || '') ? 'BOX' : b.kind || b.trade.detector);
+
+/** Fill history of every paper trade of the same kind: how often the gap was really there when the order arrived. */
+function kindStats(all) {
+  const by = {};
+  for (const b of all) {
+    const f = family(b);
+    const t = b.trade;
+    if (!(t.lotsSeen > 0)) continue;
+    const x = (by[f] = by[f] || { n: 0, full: 0, ratio: 0, half: 0, loss: 0, slip: 0 });
+    x.n++;
+    if (t.lotsFilled >= t.lotsSeen) x.full++;
+    x.ratio += t.lotsFilled / t.lotsSeen;
+    if (t.realizedNet < 0.5 * t.expectedNet) x.half++;
+    if (t.realizedNet < 0) x.loss++;
+    x.slip += t.expectedNet - t.realizedNet;
+  }
+  return by;
+}
+
+function Risks({ b, stats, m }) {
+  const t = b.trade;
+  const st = stats?.[family(b)];
+  const box = family(b) === 'BOX';
+  const name = box ? 'box' : 'reversal / conversion';
+  const pctOf = (x) => (st?.n ? Math.round((x / st.n) * 100) : 0);
+  const ageMax = Math.max(...(t.legs || []).map((l) => l.ageFilledMs ?? -1), -1);
+  const tone = (bad, warn) => (bad ? 'var(--red)' : warn ? 'var(--amber)' : 'var(--green)');
+  const items = [
+    st && { c: tone(pctOf(st.loss) >= 25, pctOf(st.half) >= 25), t: `Gap gone by the time the order arrives`,
+      d: `Of your ${st.n} ${name} paper trades: ${pctOf(st.full)}% filled every lot seen, ${Math.round((st.ratio / st.n) * 100)}% of lots filled on average, ${pctOf(st.half)}% got less than half of what was seen, ${pctOf(st.loss)}% lost money. Average shortfall ${inr(st.slip / st.n)} a trade.` },
+    { c: tone(t.lotsFilled < t.lotsSeen * 0.5, t.lotsFilled < t.lotsSeen), t: 'This trade',
+      d: `${t.lotsFilled} of ${t.lotsSeen} lots filled; got ${inr(t.realizedNet)} vs ${inr(t.expectedNet)} seen; oldest quote at fill ${ageMax < 0 ? '—' : `${ageMax} ms`}.` },
+    { c: 'var(--red)', t: 'Legging (biggest real-money risk)',
+      d: `Paper fills all ${t.legs?.length || 0} legs at one instant. Real orders go one after another (Kite allows ~10 orders/s); if a later leg misses or moves, you hold an unhedged ${box ? 'option spread' : 'future or option'} until it is fixed. Mitigation: limit (IOC) orders, hardest leg first, cancel the rest if it misses.` },
+    { c: 'var(--amber)', t: 'Competition and speed',
+      d: box ? 'Box gaps last under a second (median 0 s in the monitor); co-located firms take the real ones. Most box sightings here are not catchable from a retail connection.'
+        : 'Reversal gaps last about a second (median 1.1 s); the 0.7 s paper delay is optimistic for four sequential retail orders.' },
+    { c: m.days != null && m.days < 2 ? 'var(--amber)' : 'var(--green)', t: 'Margin',
+      d: `${box ? 'Short legs are hedged, but Zerodha still blocks margin on them' : `About ${inr(m.margin / Math.max(1, m.lots || 1))} a lot is blocked until exit`}${m.days != null && m.days < 2 ? '; on expiry day SEBI adds 2% extra exposure margin on short options' : ''}. A margin call cannot happen once all legs are in, because the position is locked.` },
+    { c: 'var(--amber)', t: 'Exercise STT at expiry',
+      d: 'Long options that finish in the money pay STT on their intrinsic value; if NIFTY settles far from the strikes this grows (see Scenarios). Squaring those legs off on expiry day avoids it, for normal selling charges.' },
+    { c: 'var(--green)', t: 'Settlement and assignment',
+      d: 'NIFTY options and futures are European and cash-settled: no early assignment and no delivery. Once every leg is filled, the result at expiry does not depend on where NIFTY goes.' },
+  ].filter(Boolean);
   return (
-    <table className="table-crystal text-xs">
-      <thead><tr><th>Leg</th><th className="text-right">Slip</th><th className="text-right">Age seen</th><th className="text-right">Age at fill</th></tr></thead>
-      <tbody>{(b.trade.legs || []).map((l, i) => {
-        const slip = (l.buy ? -1 : 1) * (Number(l.filled) - Number(l.seen));
-        return (
-          <tr key={i}>
-            <td className="t-text">{l.buy ? 'Buy' : 'Sell'} {legType(l)}</td>
-            <td className={`text-right font-mono ${pnlClass(slip)}`}>{Math.abs(slip) < 0.005 ? '0' : num(slip)}</td>
-            <td className="text-right font-mono">{ms(l.ageSeenMs)}</td>
-            <td className={`text-right font-mono ${l.ageFilledMs > 1500 ? 't-red' : ''}`}>{ms(l.ageFilledMs)}</td>
-          </tr>
-        );
-      })}</tbody>
-    </table>
+    <div className="space-y-2">
+      {items.map((x) => (
+        <div key={x.t} className="text-xs pl-2" style={{ borderLeft: `3px solid ${x.c}` }}>
+          <div className="t-text font-semibold">{x.t}</div>
+          <div className="t-muted">{x.d}</div>
+        </div>
+      ))}
+    </div>
   );
 }
 
-function Detail({ b, set, costs, position }) {
+function Detail({ b, set, costs, position, stats }) {
   const lot = set.lot || 65;
   const [mode, setMode] = useState(b.bookLots > 0 ? 'book' : 'filled');
   const lots = Math.max(1, mode === 'lot' ? 1 : mode === 'book' ? b.bookLots || 1 : b.trade.lotsFilled || 1);
-  const m = tradeMath(b, set, lots);
+  const m = tradeMath(b, set, lots, costs);
   const s = BOOK[b.bookStatus] || {};
   const min = (set.minNet || {})[b.trade.detector];
   return (
@@ -223,10 +267,10 @@ function Detail({ b, set, costs, position }) {
         <div className="space-y-4">
           <div className="panel panel-pad"><div className="label mb-2">Where the money comes from</div><Buildup m={m} /></div>
           <div className="panel panel-pad"><div className="label mb-2">Trade validation</div><Checks b={b} /></div>
-          <div className="panel panel-pad"><div className="label mb-2">Quote freshness</div><LegsTable b={b} /></div>
+          <div className="panel panel-pad"><div className="label mb-2">Risks — what can go wrong</div><Risks b={b} stats={stats} m={{ ...m, lots }} /></div>
         </div>
       </div>
-      <Payoff b={b} lot={lot} lots={lots} costs={costs} position={position} part="details" />
+      <Payoff b={b} lot={lot} lots={lots} costs={costs} position={position} part="details" minNet={min} />
     </div>
   );
 }
@@ -510,6 +554,7 @@ function toCsv(rows) {
 }
 
 function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
+  const stats = useMemo(() => kindStats(all), [all]);
   const [f, setF] = useState(loadPrefs);
   const [limit, setLimit] = useState(60);
   useEffect(() => { try { localStorage.setItem(STORE, JSON.stringify(f)); } catch { /* private mode */ } }, [f]);
@@ -652,7 +697,7 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
               </div>
             )}
             <Row b={b} open={open === b.trade.id} onToggle={() => setOpen(open === b.trade.id ? null : b.trade.id)} />
-            {open === b.trade.id && <Guard><Detail b={b} set={set} costs={costs} position={posByTrade[b.trade.id]} /></Guard>}
+            {open === b.trade.id && <Guard><Detail b={b} set={set} costs={costs} position={posByTrade[b.trade.id]} stats={stats} /></Guard>}
           </div>
         );
       })}

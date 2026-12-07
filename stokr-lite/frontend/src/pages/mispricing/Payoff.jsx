@@ -49,6 +49,19 @@ function costsOf(c) {
   };
 }
 
+/**
+ * Each leg's charges at `units`: the server's figure when it is the size that filled, else recomputed from the fee
+ * schedule (brokerage is flat per order, so charges do not scale with size). Falls back to scaling if no schedule.
+ */
+export function legChargesAt(b, units, lot, costs) {
+  const legs = b.trade.legs || [];
+  const serverLeg = b.legCharges || {};
+  const filledUnits = lot * Math.max(1, b.trade.lotsFilled);
+  const k = costsOf(costs);
+  if (units === filledUnits || !k) return legs.map((l) => Number(serverLeg[l.symbol] ?? 0) * (units / filledUnits));
+  return legs.map((l) => (legType(l) === 'FUT' ? k.future(l.buy, Number(l.filled), units) : k.option(l.buy, Number(l.filled), units)));
+}
+
 const kfRaw = (rev, K, F) => (rev ? K - F : F - K);
 
 /** Exercise STT at settlement S: charged on each LONG option that finishes in the money, on its intrinsic value. */
@@ -83,7 +96,7 @@ function useModel(b, lot, lots, costs) {
     const cp = rev ? C - P : P - C;
     const lockedPts = box ? (buyBox ? w - prem : prem - w) : kf + cp;
     const serverLeg = b.legCharges || {};
-    const legCharges = legs.map((l) => Number(serverLeg[l.symbol] ?? 0) * scale);
+    const legCharges = legChargesAt(b, units, lot, costs);
     const exercise = Number(b.exerciseStt ?? 0) * scale;
     const tradeCharges = legCharges.reduce((a, x) => a + x, 0);
     const charges = tradeCharges + exercise;
@@ -219,44 +232,131 @@ function Scenarios({ m }) {
 
 // ---------------------------------------------------------------- leg sheet + math check
 
+const IST_FULL = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hour12: false });
+/** "07 Dec, 12:32:52.598" in IST; server LocalDateTime strings are already IST. */
+function stamp(s) {
+  if (!s) return '—';
+  const str = String(s);
+  if (/Z$|[+-]\d\d:?\d\d$/.test(str)) return IST_FULL.format(new Date(str));
+  const d = IST_DAY.format(new Date(`${str.slice(0, 10)}T12:00:00+05:30`)).slice(0, 6);
+  const t = str.slice(11, 23);
+  return `${d}, ${t.length > 8 ? t : `${t}.000`}`;
+}
+
 function LegSheet({ m, b, lots, lot, position }) {
   const exitLegs = useMemo(() => {
     try { return position?.exit_legs ? JSON.parse(position.exit_legs) : null; } catch { return null; }
   }, [position]);
   const unwound = position?.status === 'UNWOUND' && exitLegs;
+  const t = b.trade;
+  const exitAt = unwound ? stamp(position.exit_at) : `${day(b.expiry).slice(0, 6)}, 15:30:00 · expiry`;
+  const totalPrem = m.legs.reduce((a, l) => a + (legType(l) === 'FUT' ? 0 : (l.buy ? -1 : 1) * Number(l.filled) * m.units), 0);
+  const totalSlip = m.legs.reduce((a, l) => a + (l.buy ? -1 : 1) * (Number(l.filled) - Number(l.seen)) * m.units, 0);
+  const steps = [
+    { k: 'Seen', v: stamp(t.detectedAt), sub: `gap held ≥1.5 s on fresh quotes · ${t.lotsSeen} lots on the book`, c: 'var(--accent)' },
+    { k: 'Entry · all legs filled', v: stamp(t.executedAt), sub: `+${t.delayMs} ms · ${t.lotsFilled} of ${t.lotsSeen} lots · buys at ask, sells at bid`, c: 'var(--green)' },
+    { k: unwound ? 'Exit · unwound early' : 'Exit · expiry settlement', v: exitAt, sub: unwound ? 'legs closed at the live bid/ask' : 'cash-settled at NIFTY\'s final settlement price, no order needed', c: 'var(--amber)' },
+  ];
   return (
-    <div className="overflow-x-auto">
-      <table className="table-crystal text-xs">
-        <thead><tr>
-          <th>#</th><th>Leg</th><th>Contract</th><th>Expiry</th><th>Side</th><th className="text-right">Qty</th>
-          <th className="text-right">Seen</th><th className="text-right">Entry (filled)</th><th className="text-right">Exit</th>
-          <th className="text-right">Premium / value</th><th className="text-right">Charges</th>
-        </tr></thead>
-        <tbody>{m.legs.map((l, i) => {
-          const t = legType(l);
-          const ex = unwound ? exitLegs.find((e) => e.symbol === l.symbol) : null;
-          const cash = (l.buy ? -1 : 1) * Number(l.filled) * m.units;
-          return (
-            <tr key={i}>
-              <td className="t-muted">{i + 1}</td>
-              <td className="font-semibold" style={{ color: COLOR[t] }}>{NAME[t] || t}{t !== 'FUT' ? ` ${m.ks(l)}` : ''}</td>
-              <td className="t-text font-mono">{l.symbol}</td>
-              <td>{day(b.expiry)}</td>
-              <td><span className={`font-bold ${l.buy ? 't-green' : 't-red'}`}>{l.buy ? 'BUY' : 'SELL'}</span></td>
-              <td className="text-right font-mono">{lots} × {lot} = {m.units}</td>
-              <td className="text-right font-mono t-muted">{num(l.seen)}</td>
-              <td className="text-right font-mono font-bold t-text">{num(l.filled)}</td>
-              <td className="text-right font-mono">{ex ? <span className="font-bold t-text">{num(ex.exit)}</span> : <span className="t-muted">settles {day(b.expiry).slice(0, 6)}</span>}</td>
-              <td className={`text-right font-mono ${t === 'FUT' ? 't-muted' : pnlClass(cash)}`}>{t === 'FUT' ? `${inr(Number(l.filled) * m.units)} notional` : `${cash > 0 ? 'receive' : 'pay'} ${inr(Math.abs(cash))}`}</td>
-              <td className="text-right font-mono">{rs(m.legCharges[i])}</td>
+    <div className="space-y-3">
+      <div className="grid gap-2 md:grid-cols-3">
+        {steps.map((x) => (
+          <div key={x.k} className="rounded-lg p-3" style={{ background: 'var(--panel-2)', borderLeft: `3px solid ${x.c}` }}>
+            <div className="text-[10px] uppercase font-bold tracking-wider t-muted">{x.k}</div>
+            <div className="font-mono font-bold t-text">{x.v} <span className="text-[10px] t-muted font-normal">IST</span></div>
+            <div className="text-[11px] t-muted">{x.sub}</div>
+          </div>
+        ))}
+      </div>
+      <div className="overflow-x-auto">
+        <table className="table-crystal text-xs whitespace-nowrap">
+          <thead><tr>
+            <th>#</th><th>Leg</th><th>Contract</th><th>Side</th><th className="text-right">Qty</th>
+            <th className="text-right">Seen @</th><th className="text-right">Entry @</th><th className="text-right">Slip</th><th>Entry time</th>
+            <th className="text-right">Exit @</th><th>Exit time</th><th className="text-right">Quote age at fill</th>
+            <th className="text-right">Premium</th><th className="text-right">Charges</th>
+          </tr></thead>
+          <tbody>{m.legs.map((l, i) => {
+            const ty = legType(l);
+            const ex = unwound ? exitLegs.find((e) => e.symbol === l.symbol) : null;
+            const cash = (l.buy ? -1 : 1) * Number(l.filled) * m.units;
+            const slip = (l.buy ? -1 : 1) * (Number(l.filled) - Number(l.seen)) * m.units;
+            return (
+              <tr key={i}>
+                <td className="t-muted">{i + 1}</td>
+                <td className="font-semibold" style={{ color: COLOR[ty] }}>{NAME[ty] || ty}{ty !== 'FUT' ? ` ${m.ks(l)}` : ''}<div className="t-muted font-normal">exp {day(b.expiry).slice(0, 6)}</div></td>
+                <td className="t-text font-mono">{l.symbol}</td>
+                <td><span className={`font-bold ${l.buy ? 't-green' : 't-red'}`}>{l.buy ? 'BUY' : 'SELL'}</span></td>
+                <td className="text-right font-mono">{lots}×{lot} = {m.units}</td>
+                <td className="text-right font-mono t-muted">{num(l.seen)}</td>
+                <td className="text-right font-mono font-bold t-text">{num(l.filled)}</td>
+                <td className={`text-right font-mono ${Math.abs(slip) < 0.5 ? 't-muted' : pnlClass(slip)}`}>{Math.abs(slip) < 0.5 ? '₹0' : inr(slip)}</td>
+                <td className="font-mono">{stamp(t.executedAt).split(', ')[1]}</td>
+                <td className="text-right font-mono">{ex ? <b className="t-text">{num(ex.exit)}</b> : <span className="t-muted">settlement</span>}</td>
+                <td className="font-mono">{unwound ? stamp(position.exit_at).split(', ')[1] : <span className="t-muted">{day(b.expiry).slice(0, 6)} 15:30</span>}</td>
+                <td className={`text-right font-mono ${l.ageFilledMs > 1500 ? 't-red' : l.ageFilledMs > 900 ? 't-amber' : ''}`}>{l.ageFilledMs == null || l.ageFilledMs < 0 ? '—' : `${l.ageFilledMs} ms`}</td>
+                <td className={`text-right font-mono ${ty === 'FUT' ? 't-muted' : pnlClass(cash)}`}>{ty === 'FUT' ? `${inr(Number(l.filled) * m.units)} notional` : `${cash > 0 ? '+' : '−'}${inr(Math.abs(cash))}`}</td>
+                <td className="text-right font-mono">{rs(m.legCharges[i])}</td>
+              </tr>
+            );
+          })}</tbody>
+          <tfoot><tr className="font-bold">
+            <td colSpan={7} className="t-text">Totals</td>
+            <td className={`text-right font-mono ${pnlClass(totalSlip)}`}>{Math.abs(totalSlip) < 0.5 ? '₹0' : inr(totalSlip)}</td>
+            <td colSpan={4} className="t-muted font-normal">{m.exercise > 0 ? `+ exercise STT ${rs(m.exercise)} at settlement` : ''}</td>
+            <td className={`text-right font-mono ${pnlClass(totalPrem)}`}>{totalPrem >= 0 ? `+${inr(totalPrem)} net received` : `−${inr(-totalPrem)} net paid`}</td>
+            <td className="text-right font-mono">{rs(m.tradeCharges)}</td>
+          </tr></tfoot>
+        </table>
+      </div>
+      <div className="text-[11px] t-muted">
+        Slip = what the fill cost versus the price when seen (negative = worse). All legs are priced at the same paper fill moment; a real order sends them one after another (see Risks).
+        {unwound ? <> Unwound early: {position.exit_reason}.</> : <> Held to expiry: every leg is cash-settled at 15:30 IST on {day(b.expiry)}. {m.box ? 'Boxes are held to expiry.' : 'If an early unwind pays more, the live positions panel closes it sooner.'}</>}
+      </div>
+    </div>
+  );
+}
+
+/** Net after charges for 1..N lots: brokerage is flat per order, so small sizes can be wiped out. */
+function LotEconomics({ m, costs, lot, minNet, filledLots }) {
+  const k = costsOf(costs);
+  if (!k) return <div className="text-xs t-muted">Fee schedule not loaded yet.</div>;
+  const exBasis = m.box ? (m.buyBox ? m.w : 0) : Math.abs(m.rev ? m.K - m.F : m.F - m.K);
+  const rows = [];
+  const maxN = Math.max(10, filledLots || 0);
+  for (let n = 1; n <= maxN; n++) {
+    const units = lot * n;
+    const gross = m.lockedPts * units;
+    const charges = m.legs.reduce((a, l) => a + (legType(l) === 'FUT' ? k.future(l.buy, Number(l.filled), units) : k.option(l.buy, Number(l.filled), units)), 0);
+    const ex = k.exercise(exBasis, lot) * n;
+    rows.push({ n, gross, charges: charges + ex, net: gross - charges - ex });
+  }
+  const be = rows.find((r) => r.net > 0)?.n;
+  const ok = rows.find((r) => r.net >= (minNet || 0))?.n;
+  const fixed = m.legs.length * (costs.brokeragePerOrder || 20) * (1 + (costs.gst || 0.18));
+  const perLot = rows.length > 1 ? rows[1].net - rows[0].net : null;
+  return (
+    <div className="space-y-2">
+      <div className="text-xs t-text">
+        {m.legs.length} orders cost about <b>{inr(fixed)}</b> in flat brokerage + GST whatever the size, so each extra lot adds about <b>{inr(perLot)}</b>.{' '}
+        {rows[0].net > 0 ? <>1 lot keeps <b className={pnlClass(rows[0].net)}>{inr(rows[0].net)}</b>.</> : <>1 lot <b className="t-red">loses {inr(-rows[0].net)}</b>.</>}{' '}
+        {be ? <>Break-even at <b>{be} lot{be > 1 ? 's' : ''}</b>; </> : <>Not profitable at any size up to {maxN} lots; </>}
+        {ok ? <>clears the {inr(minNet)} minimum from <b>{ok} lots</b>.</> : <>never clears the {inr(minNet)} minimum within {maxN} lots.</>}
+      </div>
+      <div className="overflow-x-auto">
+        <table className="table-crystal text-xs whitespace-nowrap">
+          <thead><tr><th>Lots</th><th className="text-right">Locked</th><th className="text-right">Charges + STT</th><th className="text-right">You keep</th><th className="text-right">Per lot</th><th /></tr></thead>
+          <tbody>{rows.map((r) => (
+            <tr key={r.n} style={r.n === filledLots ? { background: 'var(--accent-soft)' } : undefined}>
+              <td className="font-mono">{r.n}</td>
+              <td className="text-right font-mono">{inr(r.gross)}</td>
+              <td className="text-right font-mono t-muted">−{inr(r.charges)}</td>
+              <td className={`text-right font-mono font-bold ${pnlClass(r.net)}`}>{inr(r.net)}</td>
+              <td className="text-right font-mono t-muted">{inr(r.net / r.n)}</td>
+              <td className="text-[10px]">{r.n === filledLots ? <span className="t-accent font-bold">filled</span> : r.n === ok ? <span className="t-green font-bold">minimum</span> : r.n === be ? <span className="t-amber font-bold">break-even</span> : ''}</td>
             </tr>
-          );
-        })}</tbody>
-      </table>
-      <div className="text-[11px] t-muted mt-2">
-        {unwound
-          ? <>Unwound early at {at(position.exit_at)} IST — each leg closed at the exit price shown (longs sold at the bid, shorts bought back at the ask). {position.exit_reason}.</>
-          : <>Exit: all {m.legs.length} legs are cash-settled at NIFTY's final settlement price at 15:30 IST on {day(b.expiry)}. No order is needed and the result is the same at any settlement level (see Scenarios). {m.box ? 'Boxes are held to expiry (early unwind covers conversions / reversals).' : 'If an early unwind pays more, the live positions panel above closes it before then.'}</>}
+          ))}</tbody>
+        </table>
       </div>
     </div>
   );
@@ -268,7 +368,8 @@ function MathCheck({ m, b, costs, lots, lot }) {
   const exBasis = m.box ? (m.buyBox ? m.w : 0) : m.rev ? m.K - m.F : m.F - m.K;
   const indepEx = k ? k.exercise(exBasis, lot) * lots : null;
   const indepKeep = indep ? m.gross - indep.reduce((a, x) => a + x, 0) - indepEx : null;
-  const server = b.cashAtExpiry != null ? b.cashAtExpiry * (lots / Math.max(1, b.trade.lotsFilled)) : null;
+  const atFill = lots === b.trade.lotsFilled;
+  const server = b.cashAtExpiry != null && atFill ? b.cashAtExpiry : null;
   const fut = m.legs.find((l) => legType(l) === 'FUT'), call = m.legs.find((l) => legType(l) === 'CE'), put = m.legs.find((l) => legType(l) === 'PE');
   const sameStrike = call && put && call.symbol.endsWith(`${m.K}CE`) && put.symbol.endsWith(`${m.K}PE`);
   const L = m.legs;
@@ -284,7 +385,8 @@ function MathCheck({ m, b, costs, lots, lot }) {
     </div>
   );
   const checks = [
-    { ok: server == null || Math.abs(m.keep - server) < 1, t: 'Locked profit: browser maths matches the server', d: `${rs(m.keep)} vs ${server == null ? '—' : rs(server)}` },
+    { ok: server == null || Math.abs(m.keep - server) < 1, t: 'Locked profit: browser maths matches the server',
+      d: server == null ? `server figure is for the ${b.trade.lotsFilled} lots filled — switch to "Filled" to compare` : `${rs(m.keep)} vs ${rs(server)}` },
     ...(indep ? [
       { ok: indep.every((v, i) => Math.abs(v - m.legCharges[i]) < 0.5), t: 'Each leg\'s charges recomputed from the fee schedule', d: indep.map((v) => rs(v)).join(' · ') },
       { ok: Math.abs(indepEx - m.exercise) < 0.5, t: 'Exercise STT on the in-the-money option', d: `${rs(indepEx)} (${num((costs.sttExercise || 0) * 100, 3)}% of intrinsic ${num(Math.abs(exBasis))} × ${lot} × ${lots})` },
@@ -328,7 +430,7 @@ function MathCheck({ m, b, costs, lots, lot }) {
   );
 }
 
-export default function Payoff({ b, lot, lots, costs, position, part = 'all' }) {
+export default function Payoff({ b, lot, lots, costs, position, part = 'all', minNet }) {
   const [view, setView] = useState('locked');
   const m = useModel(b, lot, lots, costs);
   if (!m.legs.length || !b.strike) return <div className="text-xs t-muted">No leg prices recorded for this trade.</div>;
@@ -351,7 +453,8 @@ export default function Payoff({ b, lot, lots, costs, position, part = 'all' }) 
         {view === 'table' && <Scenarios m={m} />}
       </div>}
       {part !== 'chart' && <>
-        <div className="panel panel-pad"><div className="label mb-2">Legs — contract, expiry, entry and exit</div><LegSheet m={m} b={b} lots={lots} lot={lot} position={position} /></div>
+        <div className="panel panel-pad"><div className="label mb-2">Legs — entry and exit, price and time</div><LegSheet m={m} b={b} lots={lots} lot={lot} position={position} /></div>
+        <div className="panel panel-pad"><div className="label mb-2">Does it work on fewer lots?</div><LotEconomics m={m} costs={costs} lot={lot} minNet={minNet} filledLots={b.trade.lotsFilled} /></div>
         <div className="panel panel-pad"><div className="label mb-2">Check the maths</div><MathCheck m={m} b={b} costs={costs} lots={lots} lot={lot} /></div>
       </>}
     </div>
