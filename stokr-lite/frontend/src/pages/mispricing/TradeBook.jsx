@@ -539,7 +539,7 @@ function Hero({ data }) {
           <div className="text-5xl font-extrabold num mt-1"><span className={pnlClass(feas)}>{inr(feas)}</span></div>
           <div className="text-sm t-muted mt-1">achievable with <b className="t-text">{inr(set.capital)}</b> · {pct(s.feasiblePctOfCapital)} of capital</div>
           <div className="flex flex-wrap gap-2 mt-3 text-xs">
-            <Pill tone="accent">Min net {inr(min.CONVERSION ?? 1000)} with a futures leg</Pill>
+            <Pill tone="accent">Min net {inr(min.CONVERSION ?? 1500)} with a futures leg</Pill>
             <Pill tone="accent">Min net {inr(min.BOX ?? 500)} options-only</Pill>
             <Pill tone={data.marginSource?.startsWith('zerodha') ? 'green' : 'amber'}>margin {inr(set.marginPerLot)}/lot · {data.marginSource}</Pill>
           </div>
@@ -590,7 +590,7 @@ function LegsChip({ b }) {
   return (
     <span className="inline-flex items-center gap-1 mr-1 px-1.5 rounded text-[10px] font-bold align-middle"
       style={{ background: fut ? 'var(--accent-soft)' : 'var(--amber-soft)', color: fut ? 'var(--accent)' : 'var(--amber)' }}
-      title={fut ? 'Uses a futures leg (minimum ₹1,000 net)' : 'Options only (minimum ₹500 net)'}>
+      title={fut ? 'Uses a futures leg' : 'Options only'}>
       {parts.join('+') || '—'}
     </span>
   );
@@ -798,7 +798,7 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus, marks =
       </div>
 
       <div className="px-4 py-2 text-[11px] t-muted grid gap-1 md:grid-cols-3" style={{ background: 'var(--panel-2)', borderTop: '1px solid var(--panel-border)' }}>
-        <span><b className="t-text">Locked · max at expiry</b> — net cash the trade pays if held to its expiry (15:30), at any NIFTY level: gross locked by the fills minus every charge on all legs (brokerage, exchange, SEBI, GST, stamp, STT incl. the future) and exercise STT. This is the most it can make; below ₹1,000 net it is not booked.</span>
+        <span><b className="t-text">Locked · max at expiry</b> — net cash the trade pays if held to its expiry (15:30), at any NIFTY level: gross locked by the fills minus every charge on all legs (brokerage, exchange, SEBI, GST, stamp, STT incl. the future) and exercise STT. This is the most it can make; below {inr((set.minNet || {}).CONVERSION ?? 1500)} net it is not booked.</span>
         <span><b className="t-text">If closed now</b> — exiting every leg at the live bid/ask after charges. Usually negative: closing pays the spread again plus STT on the future (~₹850 a lot), so these are held to expiry.</span>
         <span><b className="t-text">Red notes</b> — the gap had closed by the fill (0.7 s after seen), so entering would have locked a loss. Shown so nothing is hidden.</span>
       </div>

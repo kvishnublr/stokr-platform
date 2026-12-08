@@ -81,7 +81,8 @@ public class MispricingMonitor {
     int maxLots;
     @Value("${stokr.mispricing.min-net-box:500}")
     double minNetBox;
-    @Value("${stokr.mispricing.min-net-conversion:1000}")
+    /** Rs 1,500 from 8 Dec 2026 (was 1,000): margin holds only ~7 lots for weeks, so it goes to the larger gaps only. */
+    @Value("${stokr.mispricing.min-net-conversion:1500}")
     double minNetConversion;
     @Value("${stokr.mispricing.min-net-settlement:500}")
     double minNetSettlement;
