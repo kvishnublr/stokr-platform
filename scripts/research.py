@@ -418,6 +418,7 @@ def report(days=60):
             sw = ex.get("settlementWindow") or {}
             print(f"   EXPIRY STUDY settlement window: trades {sw.get('trades')} scored {sw.get('scored')} wins {sw.get('wins')} "
                   f"actual {sw.get('actualNet')} vs expected at fill {sw.get('expectedAtFill')} settlements {sw.get('settlements')}")
+            print(f"     DISTINCT (first per option+side per day): {sw.get('distinct')}")
             for d_ in (sw.get("detail") or [])[-25:]:
                 print(f"     settle {d_['at'][5:19]} {d_['description'][:38]:38} lots {d_['lots']:6} at fill {d_['expectedAtFill']} -> actual {d_['actual']} (S {d_['settlement']})")
             for g_ in ex.get("gaps") or []:

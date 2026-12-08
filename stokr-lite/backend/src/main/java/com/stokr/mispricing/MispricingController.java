@@ -32,6 +32,7 @@ public class MispricingController {
     private final CoreSettings coreSettings;
     private final PaperPositions positions;
     private final com.stokr.core.data.MarketDataStore bars;
+    private final com.stokr.core.data.BhavcopyLoader bhavcopy;
     private final ObjectMapper json = new ObjectMapper();
 
     /** Zerodha's final margin per reversal lot, refreshed at most every 30 minutes. */
@@ -374,14 +375,27 @@ public class MispricingController {
 
         // (1) settlement window
         Map<LocalDate, Double> settle = new java.util.TreeMap<>();
+        Map<LocalDate, String> source = new java.util.TreeMap<>();
         List<Map<String, Object>> scored = new ArrayList<>();
-        double total = 0, expected = 0;
-        int wins = 0, n = 0;
+        double total = 0, expected = 0, dTotal = 0, dExpected = 0, dLow = 0, dHigh = 0;
+        int wins = 0, n = 0, dWins = 0, dN = 0;
+        java.util.Set<String> seen = new java.util.HashSet<>();
         for (Map<String, Object> r : jdbc.queryForList("""
                 SELECT id, day, description, executed_at, lots_seen, lots_filled, expected_net, realized_net, status, legs
                 FROM mispricing_trades WHERE day >= ? AND detector = 'SETTLEMENT' AND rule = 'fresh-legs' ORDER BY executed_at""", from)) {
             LocalDate day = ((Date) r.get("day")).toLocalDate();
-            Double s = settle.computeIfAbsent(day, d -> ExpiryStudy.settlementAverage(bars.minuteBars("NIFTY_50", d.atTime(14, 59), d.atTime(15, 31))));
+            Double s = settle.computeIfAbsent(day, d -> {
+                Double official = officialSettlement(d);
+                if (official != null) {
+                    source.put(d, "NSE bhavcopy");
+                    return official;
+                }
+                source.put(d, "minute-close average (bhavcopy not loaded yet)");
+                LocalDate today0 = LocalDate.now(MarketCalendar.IST);
+                boolean published = d.isBefore(today0) || (d.equals(today0) && java.time.LocalTime.now(MarketCalendar.IST).isAfter(java.time.LocalTime.of(18, 0)));
+                if (published) bhavcopy.start(d, d);   // NSE publishes in the evening; loads in the background, the next call uses it
+                return ExpiryStudy.settlementAverage(bars.minuteBars("NIFTY_50", d.atTime(14, 59), d.atTime(15, 31)));
+            });
             PaperBook.Trade t = toTrade(r.containsKey("detector") ? r : withDetector(r));
             int lots = t.lotsFilled();
             double filled = t.legs().isEmpty() ? 0 : t.legs().get(0).filled();
@@ -401,6 +415,16 @@ public class MispricingController {
                 total += sc.net();
                 expected += t.realizedNet();
                 if (sc.net() > 0) wins++;
+                // distinct: the first trade per option and side per day (later ones are the same opportunity seen again)
+                String key = day + " " + t.description().replaceAll("\\s*\\(.*", "");
+                if (seen.add(key)) {
+                    dN++;
+                    dTotal += sc.net();
+                    dExpected += t.realizedNet();
+                    if (sc.net() > 0) dWins++;
+                    dLow += ExpiryStudy.score(t.description(), filled, lots, 65, s - 2, k).net();
+                    dHigh += ExpiryStudy.score(t.description(), filled, lots, 65, s + 2, k).net();
+                }
             }
         }
         Map<String, Object> sw = new LinkedHashMap<>();
@@ -409,7 +433,16 @@ public class MispricingController {
         sw.put("wins", wins);
         sw.put("actualNet", PaperBook.round(total));
         sw.put("expectedAtFill", PaperBook.round(expected));
-        sw.put("settlements", settle.entrySet().stream().map(e -> Map.of("day", e.getKey().toString(), "settlement", e.getValue() == null ? "no bars" : PaperBook.round(e.getValue()))).toList());
+        sw.put("settlements", settle.entrySet().stream().map(e -> Map.of("day", e.getKey().toString(), "settlement", e.getValue() == null ? "no bars" : PaperBook.round(e.getValue()),
+                "source", source.getOrDefault(e.getKey(), "?"))).toList());
+        Map<String, Object> distinct = new LinkedHashMap<>();
+        distinct.put("trades", dN);
+        distinct.put("wins", dWins);
+        distinct.put("actualNet", PaperBook.round(dTotal));
+        distinct.put("expectedAtFill", PaperBook.round(dExpected));
+        distinct.put("ifSettlement2ptsLower", PaperBook.round(dLow));
+        distinct.put("ifSettlement2ptsHigher", PaperBook.round(dHigh));
+        sw.put("distinct", distinct);
         sw.put("detail", scored.size() > 80 ? scored.subList(scored.size() - 80, scored.size()) : scored);
         m.put("settlementWindow", sw);
 
@@ -442,5 +475,22 @@ public class MispricingController {
         c.put("detected_at", r.get("executed_at"));
         c.putIfAbsent("delay_ms", 0);
         return c;
+    }
+
+    /**
+     * Official final settlement of NIFTY options expiring on {@code day}, from NSE's bhavcopy: an expiring call's settle
+     * price is its intrinsic value, so settlement = strike + settle price of in-the-money calls (median over them).
+     */
+    Double officialSettlement(LocalDate day) {
+        try {
+            List<Double> v = new ArrayList<>();
+            for (com.stokr.core.data.MarketDataStore.BhavRow r : bars.bhavcopy("NIFTY", day))
+                if (day.equals(r.expiry()) && "CE".equals(r.type()) && r.settle() > 0.5) v.add(r.strike() + r.settle());
+            if (v.size() < 3) return null;
+            v.sort(Double::compare);
+            return v.get(v.size() / 2);
+        } catch (Exception e) {
+            return null;
+        }
     }
 }
