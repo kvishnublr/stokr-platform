@@ -33,6 +33,9 @@ public class MispricingController {
     private final PaperPositions positions;
     private final com.stokr.core.data.MarketDataStore bars;
     private final com.stokr.core.data.BhavcopyLoader bhavcopy;
+    /** Estimated margin to sell one NIFTY option on expiry day, as a share of index notional (SPAN + 2% extra exposure). */
+    @org.springframework.beans.factory.annotation.Value("${stokr.mispricing.short-margin-pct:0.14}")
+    double shortMarginPct = 0.14;
     private final ObjectMapper json = new ObjectMapper();
 
     /** Zerodha's final margin per reversal lot, refreshed at most every 30 minutes. */
@@ -373,16 +376,17 @@ public class MispricingController {
         OptionCosts k = monitor.costs();
         Map<String, Object> m = new LinkedHashMap<>();
 
-        // (1) settlement window
+        // (1) settlement window: distinct trades (first per option and side per day) scored at the official settlement
         Map<LocalDate, Double> settle = new java.util.TreeMap<>();
         Map<LocalDate, String> source = new java.util.TreeMap<>();
-        List<Map<String, Object>> scored = new ArrayList<>();
-        double total = 0, expected = 0, dTotal = 0, dExpected = 0, dLow = 0, dHigh = 0;
-        int wins = 0, n = 0, dWins = 0, dN = 0;
         java.util.Set<String> seen = new java.util.HashSet<>();
+        List<ExpiryStudy.Item> items = new ArrayList<>();
+        int raw = 0;
         for (Map<String, Object> r : jdbc.queryForList("""
                 SELECT id, day, description, executed_at, lots_seen, lots_filled, expected_net, realized_net, status, legs
-                FROM mispricing_trades WHERE day >= ? AND detector = 'SETTLEMENT' AND rule = 'fresh-legs' ORDER BY executed_at""", from)) {
+                FROM mispricing_trades WHERE day >= ? AND detector = 'SETTLEMENT' AND rule = 'fresh-legs' AND lots_filled > 0
+                ORDER BY executed_at""", from)) {
+            raw++;
             LocalDate day = ((Date) r.get("day")).toLocalDate();
             Double s = settle.computeIfAbsent(day, d -> {
                 Double proxy = ExpiryStudy.settlementAverage(bars.minuteBars("NIFTY_50", d.atTime(14, 59), d.atTime(15, 31)));
@@ -395,56 +399,80 @@ public class MispricingController {
                 LocalDate today0 = LocalDate.now(MarketCalendar.IST);
                 boolean published = d.isBefore(today0) || (d.equals(today0) && java.time.LocalTime.now(MarketCalendar.IST).isAfter(java.time.LocalTime.of(18, 0)));
                 if (published) bhavcopy.start(d, d);   // NSE publishes in the evening; loads in the background, the next call uses it
-                return ExpiryStudy.settlementAverage(bars.minuteBars("NIFTY_50", d.atTime(14, 59), d.atTime(15, 31)));
+                return proxy;
             });
-            PaperBook.Trade t = toTrade(r.containsKey("detector") ? r : withDetector(r));
-            int lots = t.lotsFilled();
-            double filled = t.legs().isEmpty() ? 0 : t.legs().get(0).filled();
-            ExpiryStudy.Scored sc = s == null || lots < 1 ? null : ExpiryStudy.score(t.description(), filled, lots, 65, s, k);
+            if (s == null) continue;
+            PaperBook.Trade t = toTrade(withDetector(r));
+            String key = day + " " + t.description().replaceAll("\\s*\\(.*", "");
+            if (!seen.add(key) || t.legs().isEmpty()) continue;
+            ExpiryStudy.Scored sc = ExpiryStudy.score(t.description(), t.legs().get(0).filled(), t.lotsFilled(), 65, s, k);
+            if (sc == null) continue;
+            items.add(new ExpiryStudy.Item(day, t.executedAt(), t.description(), sc.buy(), sc.strike(), sc.type(), sc.price(), t.lotsFilled(), s));
+        }
+        double capital = coreSettings.risk().capital();
+        List<Map<String, Object>> dayRows = new ArrayList<>();
+        for (Map.Entry<LocalDate, Double> e : settle.entrySet()) {
+            LocalDate d = e.getKey();
+            List<ExpiryStudy.Item> di = items.stream().filter(i -> i.day().equals(d)).toList();
             Map<String, Object> v = new LinkedHashMap<>();
-            v.put("id", t.id());
-            v.put("day", day.toString());
-            v.put("at", t.executedAt().toString());
-            v.put("description", t.description());
-            v.put("lots", lots + "/" + t.lotsSeen());
-            v.put("expectedAtFill", PaperBook.round(t.realizedNet()));
-            v.put("settlement", s == null ? null : PaperBook.round(s));
-            v.put("actual", sc == null ? null : PaperBook.round(sc.net()));
-            scored.add(v);
-            if (sc != null) {
-                n++;
-                total += sc.net();
-                expected += t.realizedNet();
-                if (sc.net() > 0) wins++;
-                // distinct: the first trade per option and side per day (later ones are the same opportunity seen again)
-                String key = day + " " + t.description().replaceAll("\\s*\\(.*", "");
-                if (seen.add(key)) {
-                    dN++;
-                    dTotal += sc.net();
-                    dExpected += t.realizedNet();
-                    if (sc.net() > 0) dWins++;
-                    dLow += ExpiryStudy.score(t.description(), filled, lots, 65, s - 2, k).net();
-                    dHigh += ExpiryStudy.score(t.description(), filled, lots, 65, s + 2, k).net();
-                }
+            v.put("day", d.toString());
+            v.put("settlement", e.getValue() == null ? null : PaperBook.round(e.getValue()));
+            v.put("source", source.get(d));
+            v.put("distinct", di.size());
+            double all = 0, lo = 0, hi = 0;
+            int wins = 0, buys = 0;
+            for (ExpiryStudy.Item i : di) {
+                double net = ExpiryStudy.score(i.description(), i.filled(), i.lots(), 65, i.settlement(), k).net();
+                all += net;
+                lo += ExpiryStudy.score(i.description(), i.filled(), i.lots(), 65, i.settlement() - 2, k).net();
+                hi += ExpiryStudy.score(i.description(), i.filled(), i.lots(), 65, i.settlement() + 2, k).net();
+                if (net > 0) wins++;
+                if (i.buy() == "CE".equals(i.type())) buys++;   // bought calls / sold puts = betting settlement higher
             }
+            v.put("wins", wins);
+            v.put("netAllLots", PaperBook.round(all));
+            v.put("ifSettlement2ptsLower", PaperBook.round(lo));
+            v.put("ifSettlement2ptsHigher", PaperBook.round(hi));
+            v.put("betHigherShare", di.isEmpty() ? null : PaperBook.round(100.0 * buys / di.size()));
+            // entry-time buckets: later = more of the average already fixed
+            List<Map<String, Object>> buckets = new ArrayList<>();
+            for (int[] w : new int[][]{{0, 10}, {10, 20}, {20, 30}}) {
+                List<ExpiryStudy.Item> bi = di.stream().filter(i -> {
+                    int mn = i.at().getMinute();
+                    return i.at().getHour() == 15 && mn >= w[0] && mn < w[1];
+                }).toList();
+                double bn = 0, worst = 0;
+                int bw = 0;
+                for (ExpiryStudy.Item i : bi) {
+                    double net = ExpiryStudy.score(i.description(), i.filled(), i.lots(), 65, i.settlement(), k).net();
+                    bn += net;
+                    worst = Math.min(worst, net);
+                    if (net > 0) bw++;
+                }
+                buckets.add(Map.of("window", String.format("15:%02d-15:%02d", w[0], w[1]), "trades", bi.size(), "wins", bw,
+                        "net", PaperBook.round(bn), "worst", PaperBook.round(worst)));
+            }
+            v.put("byEntryTime", buckets);
+            // what the capital could actually have taken
+            for (String[] c : new String[][]{{"from1500", "15:00"}, {"from1515", "15:15"}}) {
+                List<ExpiryStudy.Booked> bk = ExpiryStudy.replay(di, capital, shortMarginPct, 65, java.time.LocalTime.parse(c[1]), k);
+                Map<String, Object> rb = new LinkedHashMap<>();
+                rb.put("taken", bk.stream().filter(x -> x.lots() > 0).count());
+                rb.put("lots", bk.stream().mapToInt(ExpiryStudy.Booked::lots).sum());
+                rb.put("net", PaperBook.round(bk.stream().mapToDouble(ExpiryStudy.Booked::net).sum()));
+                rb.put("worst", PaperBook.round(bk.stream().mapToDouble(ExpiryStudy.Booked::net).min().orElse(0)));
+                rb.put("trades", bk.stream().filter(x -> x.lots() > 0).map(x -> Map.of("at", x.item().at().toLocalTime().toString(),
+                        "trade", x.item().description().replaceAll("\\s*\\(.*", ""), "price", x.item().filled(), "lots", x.lots(),
+                        "capitalPerLot", PaperBook.round(x.capitalPerLot()), "net", PaperBook.round(x.net()), "note", x.note())).toList());
+                v.put(c[0], rb);
+            }
+            dayRows.add(v);
         }
         Map<String, Object> sw = new LinkedHashMap<>();
-        sw.put("trades", scored.size());
-        sw.put("scored", n);
-        sw.put("wins", wins);
-        sw.put("actualNet", PaperBook.round(total));
-        sw.put("expectedAtFill", PaperBook.round(expected));
-        sw.put("settlements", settle.entrySet().stream().map(e -> Map.of("day", e.getKey().toString(), "settlement", e.getValue() == null ? "no bars" : PaperBook.round(e.getValue()),
-                "source", source.getOrDefault(e.getKey(), "?"))).toList());
-        Map<String, Object> distinct = new LinkedHashMap<>();
-        distinct.put("trades", dN);
-        distinct.put("wins", dWins);
-        distinct.put("actualNet", PaperBook.round(dTotal));
-        distinct.put("expectedAtFill", PaperBook.round(dExpected));
-        distinct.put("ifSettlement2ptsLower", PaperBook.round(dLow));
-        distinct.put("ifSettlement2ptsHigher", PaperBook.round(dHigh));
-        sw.put("distinct", distinct);
-        sw.put("detail", scored.size() > 80 ? scored.subList(scored.size() - 80, scored.size()) : scored);
+        sw.put("rawSightings", raw);
+        sw.put("capital", capital);
+        sw.put("shortMarginPct", shortMarginPct);
+        sw.put("days", dayRows);
         m.put("settlementWindow", sw);
 
         // (2) same-day expiry vs other days

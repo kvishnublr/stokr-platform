@@ -45,4 +45,23 @@ class ExpiryStudyTest {
         assertEquals(3.0 * 65 - K.option(false, 3.0, 65), s.net(), 1e-6);
         assertNull(ExpiryStudy.score("Reversal 26000 2026-12-29", 1, 1, 65, 26000, K));
     }
+
+    @Test
+    void theReplayCutsLotsToCapitalAndSkipsEarlyEntries() {
+        java.time.LocalDate d = java.time.LocalDate.of(2026, 12, 8);
+        // buy 25800 CE at 120 (10 lots): ~7.8k a lot premium; sell 26000 PE at 75 (10 lots): 14% x 25930 x 65 ~ 2.36L a lot
+        List<ExpiryStudy.Item> items = List.of(
+                new ExpiryStudy.Item(d, d.atTime(15, 5), "Buy 25800 CE (settles ~130)", true, 25800, "CE", 120, 10, 25930),
+                new ExpiryStudy.Item(d, d.atTime(15, 20), "Buy 25850 CE (settles ~80)", true, 25850, "CE", 70, 10, 25930),
+                new ExpiryStudy.Item(d, d.atTime(15, 22), "Sell 26000 PE (settles ~70)", false, 26000, "PE", 75, 10, 25930));
+        List<ExpiryStudy.Booked> all = ExpiryStudy.replay(items, 500_000, 0.14, 65, java.time.LocalTime.of(15, 0), K);
+        assertEquals(10, all.get(0).lots());                       // 78k
+        assertEquals(10, all.get(1).lots());                       // 46k, 124k used
+        assertEquals(1, all.get(2).lots());                        // 376k left / 236k a lot -> 1 lot
+        assertEquals("cut to capital", all.get(2).note());
+        assertEquals((130 - 120) * 650 - K.option(true, 120, 650) - K.exercise(130, 65) * 10, all.get(0).net(), 1e-6);
+        List<ExpiryStudy.Booked> late = ExpiryStudy.replay(items, 500_000, 0.14, 65, java.time.LocalTime.of(15, 15), K);
+        assertEquals(0, late.get(0).lots());                       // 15:05 entry skipped
+        assertEquals(10, late.get(1).lots());
+    }
 }

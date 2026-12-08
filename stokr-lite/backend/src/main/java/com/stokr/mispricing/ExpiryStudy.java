@@ -58,4 +58,45 @@ public final class ExpiryStudy {
         double net = (buy ? payoff - filled : filled - payoff) * units - charges - exercise;
         return new Scored(buy, strike, type, filled, units, s, payoff, charges, exercise, net);
     }
+
+    /** One distinct settlement-window trade, ready for the capital replay. */
+    public record Item(java.time.LocalDate day, java.time.LocalDateTime at, String description, boolean buy, int strike, String type,
+                       double filled, int lots, double settlement) {
+    }
+
+    /** What the replay did with one item. */
+    public record Booked(Item item, int lots, double capitalPerLot, double net, String note) {
+    }
+
+    /**
+     * Replays distinct settlement-window trades through one account per expiry day: a bought option ties up its premium
+     * (plus charges), a sold option the estimated margin ({@code shortMarginPct} of the index notional, which should include
+     * the expiry-day extra exposure margin). Lots are cut to the capital still free; everything settles at 15:30, so the
+     * capital is free again the next expiry. Trades before {@code from} (time of day) are skipped.
+     */
+    public static List<Booked> replay(List<Item> items, double capital, double shortMarginPct, int lot, LocalTime from, OptionCosts k) {
+        List<Booked> out = new java.util.ArrayList<>();
+        java.time.LocalDate day = null;
+        double used = 0;
+        for (Item it : items) {
+            if (!it.day().equals(day)) {
+                day = it.day();
+                used = 0;
+            }
+            if (it.at().toLocalTime().isBefore(from)) {
+                out.add(new Booked(it, 0, 0, 0, "before " + from));
+                continue;
+            }
+            double perLot = it.buy() ? it.filled() * lot + k.option(true, it.filled(), lot) : shortMarginPct * it.settlement() * lot;
+            int lots = (int) Math.min(it.lots(), Math.floor((capital - used) / perLot));
+            if (lots < 1) {
+                out.add(new Booked(it, 0, perLot, 0, "no capital left"));
+                continue;
+            }
+            Scored sc = score(it.description(), it.filled(), lots, lot, it.settlement(), k);
+            used += lots * perLot;
+            out.add(new Booked(it, lots, perLot, sc == null ? 0 : sc.net(), lots < it.lots() ? "cut to capital" : "taken"));
+        }
+        return out;
+    }
 }

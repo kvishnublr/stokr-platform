@@ -416,11 +416,17 @@ def report(days=60):
         try:
             ex = call("GET", "/api/mispricing/expiry-study?days=30")
             sw = ex.get("settlementWindow") or {}
-            print(f"   EXPIRY STUDY settlement window: trades {sw.get('trades')} scored {sw.get('scored')} wins {sw.get('wins')} "
-                  f"actual {sw.get('actualNet')} vs expected at fill {sw.get('expectedAtFill')} settlements {sw.get('settlements')}")
-            print(f"     DISTINCT (first per option+side per day): {sw.get('distinct')}")
-            for d_ in (sw.get("detail") or [])[-25:]:
-                print(f"     settle {d_['at'][5:19]} {d_['description'][:38]:38} lots {d_['lots']:6} at fill {d_['expectedAtFill']} -> actual {d_['actual']} (S {d_['settlement']})")
+            print(f"   EXPIRY STUDY settlement window: raw sightings {sw.get('rawSightings')}, capital {sw.get('capital')}, short margin {sw.get('shortMarginPct')}")
+            for d_ in sw.get("days") or []:
+                print(f"     {d_['day']} S {d_['settlement']} ({d_['source']}): distinct {d_['distinct']} wins {d_['wins']} net {d_['netAllLots']} "
+                      f"(S-2 {d_['ifSettlement2ptsLower']}, S+2 {d_['ifSettlement2ptsHigher']}) bet-higher {d_['betHigherShare']}%")
+                for b_ in d_.get("byEntryTime") or []:
+                    print(f"       entry {b_}")
+                for c_ in ("from1500", "from1515"):
+                    rb = d_.get(c_) or {}
+                    print(f"       capital {c_}: taken {rb.get('taken')} lots {rb.get('lots')} net {rb.get('net')} worst {rb.get('worst')}")
+                    for t_ in (rb.get("trades") or [])[:12]:
+                        print(f"         {t_}")
             for g_ in ex.get("gaps") or []:
                 print(f"     gaps  {g_}")
             for f_ in ex.get("fills") or []:

@@ -5,6 +5,7 @@ import { Empty, Money, Panel, Pill, Progress, Stat } from '../../components/ui';
 import { errorText, inr, num, pnlClass } from '../../lib/format';
 import TradeBook, { istTime } from './TradeBook';
 import Positions from './Positions';
+import ExpiryPanel from './ExpiryPanel';
 
 const NAMES = {
   BOX: 'Box spread',
@@ -294,6 +295,8 @@ export default function Mispricing() {
       </div>
 
       <Positions live={l} />
+
+      <ExpiryPanel />
 
       <TradeBook costs={set.charges} />
 
