@@ -420,6 +420,14 @@ def report(days=60):
             for d_ in sw.get("days") or []:
                 print(f"     {d_['day']} S {d_['settlement']} ({d_['source']}): distinct {d_['distinct']} wins {d_['wins']} net {d_['netAllLots']} "
                       f"(S-2 {d_['ifSettlement2ptsLower']}, S+2 {d_['ifSettlement2ptsHigher']}) bet-higher {d_['betHigherShare']}%")
+                for p_ in d_.get("path") or []:
+                    print(f"       path {p_['t']} close {p_['close']} avg-so-far {p_['runningAvg']} ({p_['minutesIn']} min)")
+                try:
+                    for e_ in call("GET", "/api/mispricing/events?days=1&detector=SETTLEMENT"):
+                        if "26100PE" in str(e_.get("event_key", "")) + str(e_.get("description", "")) or "26100 PE" in str(e_.get("description", "")):
+                            print(f"       event {str(e_.get('first_at'))[11:19]}-{str(e_.get('last_at'))[11:19]} {e_.get('description')} net {e_.get('best_net')} details {e_.get('details')}"[:400])
+                except Exception as e6:
+                    print("       events: unavailable", e6)
                 for b_ in d_.get("byEntryTime") or []:
                     print(f"       entry {b_}")
                 for c_ in ("from1500", "from1515", "mid1510buy", "from1510buy"):

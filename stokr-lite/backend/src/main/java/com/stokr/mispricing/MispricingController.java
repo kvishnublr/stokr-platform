@@ -418,6 +418,19 @@ public class MispricingController {
             v.put("settlement", e.getValue() == null ? null : PaperBook.round(e.getValue()));
             v.put("source", source.get(d));
             v.put("distinct", di.size());
+            // the index in the settlement window: each minute's close and the running average so far
+            List<Map<String, Object>> path = new ArrayList<>();
+            double run = 0;
+            int nb = 0;
+            for (com.stokr.core.model.Bar b : bars.minuteBars("NIFTY_50", d.atTime(14, 55), d.atTime(15, 31))) {
+                java.time.LocalTime bt = b.time().toLocalTime();
+                if (!bt.isBefore(java.time.LocalTime.of(15, 0)) && bt.isBefore(java.time.LocalTime.of(15, 30))) {
+                    run += b.close();
+                    nb++;
+                }
+                path.add(Map.of("t", bt.toString(), "close", b.close(), "runningAvg", nb == 0 ? 0 : PaperBook.round(run / nb), "minutesIn", nb));
+            }
+            v.put("path", path);
             double all = 0, lo = 0, hi = 0;
             int wins = 0, buys = 0;
             for (ExpiryStudy.Item i : di) {
