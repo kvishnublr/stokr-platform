@@ -89,6 +89,9 @@ public class MispricingMonitor {
     double minNetIv;
     @Value("${stokr.mispricing.exec-delay-ms:700}")
     long execDelayMs;
+    /** Gap between the legs of the sequential paper fill (one order after another, as a retail account sends them). */
+    @Value("${stokr.mispricing.leg-gap-ms:250}")
+    long legGapMs;
     /** An opportunity must stay above the bar this long before it counts: every leg streams ~1 update/s, so a shorter one
      *  is usually legs quoted at different moments of a fast move (it was gone by execution in the first live test). */
     @Value("${stokr.mispricing.confirm-ms:1500}")
@@ -125,6 +128,12 @@ public class MispricingMonitor {
 
     record Pending(Detection d, LocalDateTime detectedAt, long dueAt, int lot, Map<String, Long> agesMs) {
     }
+
+    /** A sequential paper fill in progress: leg i is placed at {@code startMs + i * legGapMs}. */
+    record SeqJob(long tradeId, SequentialFill fill, long seenMs, long startMs) {
+    }
+
+    private final List<SeqJob> seqJobs = new ArrayList<>();
 
     /** How old each leg's streamed quote is (ms), by symbol; empty on REST snapshots. */
     Map<String, Long> legAges(Detection d, long wall) {
@@ -297,6 +306,7 @@ public class MispricingMonitor {
             }
         }
         settlePending(chain, now, k);
+        stepSequential(chain, k);
         // early unwinds of open paper positions, on the live stream only (REST snapshots are too coarse to confirm)
         if ("STREAM".equals(source)) positions.step(now, wall, sym -> {
             Long t = symbolToken.get(sym);
@@ -430,10 +440,47 @@ public class MispricingMonitor {
                         Date.valueOf(now.toLocalDate()), d.detector(), description,
                         Timestamp.valueOf(p.detectedAt()), Timestamp.valueOf(now), Duration.between(p.detectedAt(), now).toMillis(), d.lots(), lots,
                         d.netTotal(), Detectors.round(realized), status, json.writeValueAsString(legs), RULE);
+                if (tradeId != null && !d.legs().isEmpty())
+                    seqJobs.add(new SeqJob(tradeId, new SequentialFill(d, p.lot()), p.dueAt() - execDelayMs, p.dueAt()));
                 positions.onExecution(tradeId == null ? 0 : tradeId, d, description, p.detectedAt(), now, Duration.between(p.detectedAt(), now).toMillis(),
                         lots, Detectors.round(realized), status, bookLegs, p.lot(), thresholds().getOrDefault(d.detector(), 500.0), rate, k);
             } catch (Exception ex) {
                 log.warn("paper execution not saved: {}", ex.getMessage());
+            }
+        }
+    }
+
+    /** Places the next due leg of every sequential paper fill; saves the ones that are complete. */
+    private void stepSequential(Chain chain, OptionCosts k) {
+        if (seqJobs.isEmpty()) return;
+        long ms = System.currentTimeMillis();
+        Map<String, Chain.Leg> bySymbol = new HashMap<>();
+        if (chain.future() != null) bySymbol.put(chain.future().symbol(), chain.future());
+        for (Chain.Expiry e : chain.expiries()) for (Chain.Strike s : e.strikes().values()) {
+            bySymbol.put(s.call().symbol(), s.call());
+            bySymbol.put(s.put().symbol(), s.put());
+        }
+        for (Iterator<SeqJob> it = seqJobs.iterator(); it.hasNext(); ) {
+            SeqJob j = it.next();
+            SequentialFill f = j.fill();
+            if (!f.done() && ms >= j.startMs() + f.next() * legGapMs) {
+                String sym = f.nextLeg().symbol();
+                Chain.Leg q = bySymbol.get(sym);
+                if (q == null) {   // strike no longer in the watched window: read the stream directly
+                    Long token = f.nextLeg().future() ? Long.valueOf(future.token()) : symbolToken.get(sym);
+                    TickFeed.Book b = token == null ? null : feed.book(token);
+                    if (b != null) q = new Chain.Leg(sym, b.bid(), b.ask(), b.bidQty(), b.askQty());
+                }
+                f.fillNext(q, ms - j.seenMs());
+            }
+            if (!f.done()) continue;
+            it.remove();
+            SequentialFill.Result r = f.finish(bySymbol, k);
+            try {
+                jdbc.update("UPDATE mispricing_trades SET seq_status = ?, seq_lots = ?, seq_net = ?, seq_legging = ?, seq_legs = ?, seq_gap_ms = ? WHERE id = ?",
+                        r.status(), r.lots(), Detectors.round(r.net()), Detectors.round(r.leggingLoss()), json.writeValueAsString(r.legs()), (int) legGapMs, j.tradeId());
+            } catch (Exception ex) {
+                log.warn("sequential fill not saved: {}", ex.getMessage());
             }
         }
     }
@@ -446,6 +493,7 @@ public class MispricingMonitor {
         spotPath.clear();
         savedToday.clear();
         pending.clear();
+        seqJobs.clear();
         executed.clear();
         firstSeenMs.clear();
         evaluationsToday = errorsToday = restSnapshots = 0;

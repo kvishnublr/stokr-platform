@@ -86,6 +86,8 @@ public final class PaperBook {
         Map<String, Double> rawBy = new LinkedHashMap<>();
         for (String st : counts.keySet()) rawBy.put(st, 0.0);
         double cutAway = 0;
+        double capDays = 0;                                          // rupee-days of capital tied up by taken trades
+        LocalDateTime lastExpiry = null;
 
         for (Trade t : sorted) {
             LocalDate day = t.executedAt().toLocalDate();
@@ -123,6 +125,9 @@ public final class PaperBook {
             if (lots > 0) {
                 open.put(key, b.expiry() != null ? b.expiry() : day);
                 openCap.put(key, lots * perLot);
+                LocalDateTime until = (b.expiry() != null ? b.expiry() : day).atTime(15, 30);
+                capDays += lots * perLot * Math.max(0, Duration.between(t.executedAt(), until).toMinutes() / 1440.0);
+                if (lastExpiry == null || until.isAfter(lastExpiry)) lastExpiry = until;
                 used += lots * perLot;
                 peakMargin = Math.max(peakMargin, used);
             }
@@ -147,6 +152,22 @@ public final class PaperBook {
         sum.put("feasiblePctOfCapital", s.capital() > 0 ? round(feasible / s.capital() * 100) : 0);
         sum.put("peakMargin", round(peakMargin));
         sum.put("counts", counts);
+        // returns: arbitrage on the capital it actually tied up, and on all capital if that capital sits in a liquid ETF
+        // pledged as margin (earning about the same rate the parity discount uses) from the first trade to the last expiry
+        if (!sorted.isEmpty() && capDays > 0 && lastExpiry != null) {
+            double spanDays = Math.max(1, Duration.between(sorted.get(0).executedAt(), lastExpiry).toMinutes() / 1440.0);
+            double onMargin = feasibleCash / capDays * 365 * 100;
+            double onCapital = s.capital() > 0 ? feasibleCash / (s.capital() * spanDays) * 365 * 100 : 0;
+            Map<String, Object> ret = new LinkedHashMap<>();
+            ret.put("spanDays", round(spanDays));
+            ret.put("arbitrageOnMarginPct", round(onMargin));
+            ret.put("utilisationPct", round(capDays / (s.capital() * spanDays) * 100));
+            ret.put("arbitrageOnCapitalPct", round(onCapital));
+            ret.put("liquidPct", round(s.rate() * 100));
+            ret.put("liquidInterest", round(s.capital() * s.rate() * spanDays / 365));
+            ret.put("combinedPct", round(onCapital + s.rate() * 100));
+            sum.put("returns", ret);
+        }
         Map<String, Double> rb = new LinkedHashMap<>();
         rawBy.forEach((k2, v) -> rb.put(k2, round(v)));
         sum.put("rawByStatus", rb);

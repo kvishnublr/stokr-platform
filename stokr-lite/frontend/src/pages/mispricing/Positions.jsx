@@ -65,12 +65,13 @@ export default function Positions({ live }) {
         Qualifying trades open here within {inr(cap)} of margin. Every check (4× a second) prices closing all three legs at the live bid/ask after charges.
         When that beats holding to expiry by {inr(book.unwindMinGain)} on fresh quotes for 1.5 s, it is re-priced 0.7 s later and closed — profit booked now and the margin freed for the next trade.
       </div>
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-2 mb-4">
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-2 mb-4">
         <K label="Booked" v={<span className={pnlClass(s.realized)}>{inr(s.realized)}</span>} sub={`${s.unwound ?? 0} unwound · ${s.expired ?? 0} expired`} />
         <K label="Gain from unwinding" v={<span className={pnlClass(s.gainFromUnwinding)}>{inr(s.gainFromUnwinding)}</span>} sub="vs holding the same to expiry" />
         <K label="Locked in open" v={<span className="t-green">{inr(s.openLockedAtExpiry)}</span>} sub={`${open.length} open · paid at expiry if held`} />
         <K label="Margin in use" v={inr(used)} sub={`${cap ? Math.round((used / cap) * 100) : 0}% of ${inr(cap)} · ${inr(book.marginPerLot)}/lot`} />
         <K label="Return on margin" v={s.annualReturnOnMarginPct == null ? '—' : `${num(s.annualReturnOnMarginPct, 1)}%/yr`} sub="closed positions, by days held" />
+        <K label="Liquid ETF on blocked margin" v={<span className="t-green">{inr(s.liquidInterestOnBlockedMargin)}</span>} sub={`${num(s.liquidRatePct, 1)}%/yr if the margin is pledged LIQUIDBEES`} />
       </div>
       {open.length ? (
         <div className="grid gap-3 lg:grid-cols-2 mb-4">{open.map((p) => <OpenCard key={p.id} p={p} live={byId[p.id]} />)}</div>

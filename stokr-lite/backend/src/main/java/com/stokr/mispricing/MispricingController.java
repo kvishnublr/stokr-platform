@@ -153,11 +153,14 @@ public class MispricingController {
     public Map<String, Object> book(@RequestParam(defaultValue = "7") int days) {
         Date from = Date.valueOf(LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1)));
         List<PaperBook.Trade> trades = new ArrayList<>();
+        List<Map<String, Object>> seqRows = new ArrayList<>();
         for (Map<String, Object> r : jdbc.queryForList("""
                 SELECT id, detector, description, detected_at, executed_at, delay_ms, lots_seen, lots_filled,
-                       expected_net, realized_net, status, legs
-                FROM mispricing_trades WHERE day >= ? AND rule = 'fresh-legs' ORDER BY executed_at LIMIT 2000""", from))
+                       expected_net, realized_net, status, legs, seq_status, seq_lots, seq_net, seq_legging, seq_legs, seq_gap_ms
+                FROM mispricing_trades WHERE day >= ? AND rule = 'fresh-legs' ORDER BY executed_at LIMIT 2000""", from)) {
             trades.add(toTrade(r));
+            if (r.get("seq_status") != null) seqRows.add(r);
+        }
         String marginSource = refreshMargin();
         double capital = coreSettings.risk().capital();
         Map<String, Object> s = monitor.settings();
@@ -171,6 +174,7 @@ public class MispricingController {
         m.put("summary", res.summary());
         m.put("byDay", res.byDay());
         m.put("trades", res.trades());
+        m.put("sequential", sequential(seqRows));
         return m;
     }
 
@@ -225,11 +229,17 @@ public class MispricingController {
                 SELECT id, trade_id, detector, kind, strike, expiry, lots, lot, legs, entry_at, entry_net, hold_cash, margin, status,
                        exit_at, exit_legs, exit_net, exit_reason, best_unwind, best_unwind_at, source
                 FROM mispricing_positions WHERE status = 'OPEN' OR exit_at >= ? ORDER BY entry_at DESC LIMIT 500""", from);
-        double realized = 0, holdOfClosed = 0, openHold = 0, marginDays = 0;
+        double realized = 0, holdOfClosed = 0, openHold = 0, marginDays = 0, blockedDaysAll = 0;
+        long nowMs = System.currentTimeMillis();
         int unwound = 0, expired = 0;
         for (Map<String, Object> r : rows) {
             String st = (String) r.get("status");
             double hold = ((Number) r.get("hold_cash")).doubleValue();
+            Timestamp ea = (Timestamp) r.get("entry_at"), xa = (Timestamp) r.get("exit_at");
+            // stored as IST wall time: compare in the same frame
+            long entryMs = ea.toLocalDateTime().atZone(MarketCalendar.IST).toInstant().toEpochMilli();
+            long endMs = xa != null ? xa.toLocalDateTime().atZone(MarketCalendar.IST).toInstant().toEpochMilli() : nowMs;
+            blockedDaysAll += ((Number) r.get("margin")).doubleValue() * Math.max(0, endMs - entryMs) / 86_400_000.0;
             if ("OPEN".equals(st)) {
                 openHold += hold;
                 continue;
@@ -248,12 +258,60 @@ public class MispricingController {
         sum.put("openLockedAtExpiry", PaperBook.round(openHold));
         sum.put("unwound", unwound);
         sum.put("expired", expired);
+        double liquidRate = ((Number) monitor.settings().getOrDefault("rate", 0.065)).doubleValue();
+        sum.put("liquidRatePct", PaperBook.round(liquidRate * 100));
+        sum.put("liquidInterestOnBlockedMargin", PaperBook.round(blockedDaysAll * liquidRate / 365));
         sum.put("annualReturnOnMarginPct", marginDays > 0 ? PaperBook.round(realized / marginDays * 365 * 100) : null);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("from", from.toString());
         m.put("book", positions.view(java.time.LocalDateTime.now(MarketCalendar.IST)));
         m.put("summary", sum);
         m.put("positions", rows);
+        return m;
+    }
+
+    /**
+     * The leg-by-leg paper fill next to the simultaneous one, for the trades that have both: per trade by id, and totals
+     * (how much of the simultaneous result survives when legs go one after another).
+     */
+    Map<String, Object> sequential(List<Map<String, Object>> rows) {
+        Map<String, Object> byId = new LinkedHashMap<>();
+        double seq = 0, sim = 0, legging = 0;
+        int n = 0, full = 0, missed = 0, worse = 0;
+        for (Map<String, Object> r : rows) {
+            Map<String, Object> v = new LinkedHashMap<>();
+            v.put("status", r.get("seq_status"));
+            v.put("lots", r.get("seq_lots"));
+            v.put("net", r.get("seq_net"));
+            v.put("leggingLoss", r.get("seq_legging"));
+            v.put("gapMs", r.get("seq_gap_ms"));
+            try {
+                v.put("legs", json.readTree(String.valueOf(r.get("seq_legs"))));
+            } catch (Exception e) {
+                v.put("legs", List.of());
+            }
+            byId.put(String.valueOf(r.get("id")), v);
+            n++;
+            double sn = num(r.get("seq_net")).doubleValue(), rn = num(r.get("realized_net")).doubleValue();
+            seq += sn;
+            sim += rn;
+            legging += num(r.get("seq_legging")).doubleValue();
+            if ("FILLED".equals(r.get("seq_status"))) full++;
+            if ("MISSED".equals(r.get("seq_status")) || "NO_PRICE".equals(r.get("seq_status"))) missed++;
+            if (sn < rn - 1) worse++;
+        }
+        Map<String, Object> sum = new LinkedHashMap<>();
+        sum.put("trades", n);
+        sum.put("simultaneousNet", PaperBook.round(sim));
+        sum.put("sequentialNet", PaperBook.round(seq));
+        sum.put("leggingLoss", PaperBook.round(legging));
+        sum.put("keptPct", sim > 0 ? PaperBook.round(seq / sim * 100) : null);
+        sum.put("allLegsFilled", full);
+        sum.put("missed", missed);
+        sum.put("worse", worse);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("summary", sum);
+        m.put("byTrade", byId);
         return m;
     }
 }

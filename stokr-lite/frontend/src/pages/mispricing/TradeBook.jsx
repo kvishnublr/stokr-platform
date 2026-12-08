@@ -236,6 +236,38 @@ function Risks({ b, stats, m }) {
   );
 }
 
+/** The same trade filled one leg after another at each leg's own live price: what legging really costs. */
+function SeqPanel({ b }) {
+  const q = b.seq;
+  if (!q) return <div className="text-xs t-muted">Not measured for this trade — leg-by-leg fills are recorded for executions from 8 Dec onwards.</div>;
+  const legs = Array.isArray(q.legs) ? q.legs : [];
+  const sim = b.trade.realizedNet;
+  const diff = Number(q.net) - sim;
+  return (
+    <div className="space-y-2 text-xs">
+      <div className="grid grid-cols-3 gap-2">
+        <div className="rounded-lg p-2" style={{ background: 'var(--panel-2)' }}><div className="text-[10px] uppercase font-bold t-muted">All legs at once</div><div className={`font-extrabold num ${pnlClass(sim)}`}>{inr(sim)}</div><div className="t-muted">{b.trade.lotsFilled} lots</div></div>
+        <div className="rounded-lg p-2" style={{ background: 'var(--panel-2)' }}><div className="text-[10px] uppercase font-bold t-muted">Leg by leg</div><div className={`font-extrabold num ${pnlClass(q.net)}`}>{inr(q.net)}</div><div className="t-muted">{q.lots} lots · {q.status}</div></div>
+        <div className="rounded-lg p-2" style={{ background: 'var(--panel-2)' }}><div className="text-[10px] uppercase font-bold t-muted">Difference</div><div className={`font-extrabold num ${pnlClass(diff)}`}>{inr(diff)}</div><div className="t-muted">legging loss {inr(q.leggingLoss)}</div></div>
+      </div>
+      <div className="overflow-x-auto"><table className="table-crystal text-xs whitespace-nowrap">
+        <thead><tr><th>#</th><th>Leg</th><th className="text-right">Sent</th><th className="text-right">Price</th><th className="text-right">Lots</th><th className="text-right">Closed</th></tr></thead>
+        <tbody>{legs.map((l, i) => (
+          <tr key={i}>
+            <td className="t-muted">{i + 1}</td>
+            <td title={l.symbol}><span className={`font-bold ${l.buy ? 't-green' : 't-red'}`}>{l.buy ? 'B' : 'S'}</span> <span className="t-text">{legType(l)}</span></td>
+            <td className="text-right font-mono">+{l.afterMs} ms</td>
+            <td className="text-right font-mono">{l.price == null ? <span className="t-red">no price</span> : num(l.price)}</td>
+            <td className="text-right font-mono">{l.lots}</td>
+            <td className="text-right font-mono">{l.unwound ? <span className="t-red">{l.unwound} lots @ {num(l.unwindPrice)}</span> : '—'}</td>
+          </tr>
+        ))}</tbody>
+      </table></div>
+      <div className="t-muted">Options first, future last, {q.gapMs} ms apart (after seen). Each leg fills at its own live price and only the lots the legs before it got; extra lots are closed straight away and that cost is the legging loss.</div>
+    </div>
+  );
+}
+
 function Detail({ b, set, costs, position, stats }) {
   const lot = set.lot || 65;
   const [mode, setMode] = useState(b.bookLots > 0 ? 'book' : 'filled');
@@ -266,6 +298,7 @@ function Detail({ b, set, costs, position, stats }) {
         <div className="xl:col-span-2"><Payoff b={b} lot={lot} lots={lots} costs={costs} position={position} part="chart" /></div>
         <div className="space-y-4">
           <div className="panel panel-pad"><div className="label mb-2">Where the money comes from</div><Buildup m={m} /></div>
+          <div className="panel panel-pad"><div className="label mb-2">Filled leg by leg (real-order test)</div><SeqPanel b={b} /></div>
           <div className="panel panel-pad"><div className="label mb-2">Trade validation</div><Checks b={b} /></div>
           <div className="panel panel-pad"><div className="label mb-2">Risks — what can go wrong</div><Risks b={b} stats={stats} m={{ ...m, lots }} /></div>
         </div>
@@ -405,6 +438,7 @@ function Row({ b, open, onToggle }) {
       <div className="text-right">
         <div className={`font-mono font-bold ${pnlClass(t.realizedNet)}`}>{inr(t.realizedNet)}</div>
         <div className={`text-[11px] font-mono ${b.bookNet ? pnlClass(b.bookNet) : 't-muted'}`}>{b.bookLots ? `booked ${inr(b.bookNet)}` : 'not booked'}</div>
+        {b.seq && <div className={`text-[11px] font-mono ${pnlClass(b.seq.net)}`} title="Same trade filled leg by leg">leg-by-leg {inr(b.seq.net)}</div>}
         <div className="sm:hidden mt-1"><Pill tone={s.tone}>{s.label}</Pill></div>
       </div>
       <div className="hidden sm:flex flex-col items-end gap-1">
@@ -413,6 +447,38 @@ function Row({ b, open, onToggle }) {
       </div>
       <span className="t-muted text-lg">{open ? '▾' : '▸'}</span>
     </button>
+  );
+}
+
+/** Return of the book if the capital also earns liquid-fund interest while it is pledged as margin. */
+function Returns({ r, capital }) {
+  if (!r) return null;
+  return (
+    <div className="mt-4 rounded-xl p-3" style={{ background: 'var(--panel)' }}>
+      <div className="label mb-2">Return per year, capital in a liquid ETF pledged as margin</div>
+      <div className="grid grid-cols-3 gap-2 text-center">
+        <div><div className="text-[10px] t-muted uppercase font-bold">Liquid ETF</div><div className="font-extrabold t-text num">{num(r.liquidPct, 1)}%</div><div className="text-[10px] t-muted">{inr(r.liquidInterest)} over {num(r.spanDays, 0)} days</div></div>
+        <div><div className="text-[10px] t-muted uppercase font-bold">+ Arbitrage</div><div className="font-extrabold t-green num">{num(r.arbitrageOnCapitalPct, 2)}%</div><div className="text-[10px] t-muted">{num(r.arbitrageOnMarginPct, 1)}% on margin used · {num(r.utilisationPct, 0)}% used</div></div>
+        <div><div className="text-[10px] t-muted uppercase font-bold">= Combined</div><div className="font-extrabold t-accent num text-lg">{num(r.combinedPct, 2)}%</div><div className="text-[10px] t-muted">on {inr(capital)}</div></div>
+      </div>
+      <div className="text-[11px] t-muted mt-2">Assumes the whole capital is held in a liquid ETF (e.g. LIQUIDBEES) and pledged; SEBI counts it as cash for margin. Brokers apply a ~10% haircut, so pledged margin is a little lower than the capital.</div>
+    </div>
+  );
+}
+
+/** Totals of the leg-by-leg fills against the all-at-once fills of the same trades. */
+function SeqTest({ q }) {
+  if (!q) return null;
+  return (
+    <div className="mt-3 rounded-xl p-3" style={{ background: 'var(--panel)' }}>
+      <div className="label mb-1">Real-order test: legs filled one after another</div>
+      {!q.trades ? <div className="text-xs t-muted">Measuring from the next execution (started 8 Dec).</div> : (
+        <div className="text-xs t-text">
+          Of <b>{q.trades}</b> trades, leg by leg kept <b className={pnlClass(q.sequentialNet)}>{inr(q.sequentialNet)}</b> of the <b>{inr(q.simultaneousNet)}</b> an all-at-once fill shows
+          {q.keptPct != null && <> (<b>{num(q.keptPct, 0)}%</b>)</>}. Legging cost {inr(q.leggingLoss)}; every leg filled in {q.allLegsFilled}; {q.missed} missed a leg; {q.worse} came out worse.
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -455,6 +521,8 @@ function Hero({ data }) {
         <div>
           <div className="label mb-2">Why the raw {inr(raw)} is not the real number</div>
           <Shrink s={s} />
+          <Returns r={s.returns} capital={set.capital} />
+          <SeqTest q={data.sequential?.summary} />
         </div>
       </div>
     </div>
@@ -599,6 +667,8 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
       slip: filled.length ? filled.reduce((a, b) => a + (b.trade.expectedNet - b.trade.realizedNet), 0) / filled.length : null,
       delay: list.length ? list.reduce((a, b) => a + b.trade.delayMs, 0) / list.length : null,
       wins: filled.filter((b) => b.trade.realizedNet > 0).length,
+      seq: list.reduce((a, b) => a + (b.seq ? Number(b.seq.net) : 0), 0),
+      seqN: list.filter((b) => b.seq).length,
       filled: filled.length,
     };
   }, [list]);
@@ -670,7 +740,7 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
           </label>
         </div>
 
-        <div className="grid grid-cols-3 md:grid-cols-5 xl:grid-cols-9 gap-2">
+        <div className="grid grid-cols-3 md:grid-cols-5 xl:grid-cols-10 gap-2">
           <Stat2 label="Shown" value={sum.n} />
           <Stat2 label="Lots filled" value={sum.lots} />
           <Stat2 label="P&L at fill" value={inr(sum.got)} tone={pnlClass(sum.got)} />
@@ -679,6 +749,7 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
           <Stat2 label="Avg edge" value={sum.edge == null ? '—' : `${num(sum.edge)} pts`} />
           <Stat2 label="Avg slippage" value={sum.slip == null ? '—' : inr(sum.slip)} tone={sum.slip > 0 ? 't-amber' : 't-text'} />
           <Stat2 label="Avg seen→fill" value={sum.delay == null ? '—' : `${Math.round(sum.delay)} ms`} />
+          <Stat2 label="Leg by leg" value={sum.seqN ? inr(sum.seq) : '—'} tone={sum.seqN ? pnlClass(sum.seq) : 't-muted'} />
           <Stat2 label="Profitable fills" value={sum.filled ? `${Math.round((sum.wins / sum.filled) * 100)}%` : '—'} />
         </div>
       </div>
@@ -716,7 +787,10 @@ export default function TradeBook({ costs }) {
   const [open, setOpen] = useState(null);
   const q = useQuery({ queryKey: ['mispricing-book', days], queryFn: () => client.get('/mispricing/book', { params: { days } }).then((r) => r.data), refetchInterval: 15000 });
   const set = useMemo(() => ({ ...(q.data?.settings || {}), minNet: q.data?.summary?.minNet || q.data?.settings?.minNet || {} }), [q.data]);
-  const all = q.data?.trades || [];
+  const all = useMemo(() => {
+    const seq = q.data?.sequential?.byTrade || {};
+    return (q.data?.trades || []).map((b) => (seq[b.trade.id] ? { ...b, seq: seq[b.trade.id] } : b));
+  }, [q.data]);
   const pq = useQuery({ queryKey: ['mispricing-positions'], queryFn: () => client.get('/mispricing/positions', { params: { days: 30 } }).then((r) => r.data), refetchInterval: 10000 });
   const posByTrade = useMemo(() => Object.fromEntries((pq.data?.positions || []).filter((p) => p.trade_id).map((p) => [p.trade_id, p])), [pq.data]);
   const pick = (b) => {
