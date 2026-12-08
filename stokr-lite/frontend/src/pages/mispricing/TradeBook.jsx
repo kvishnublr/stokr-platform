@@ -427,7 +427,7 @@ function whyLow(b) {
   return null;
 }
 
-function Row({ b, open, onToggle, mark }) {
+function Row({ b, open, onToggle, mark, costs, lot }) {
   const t = b.trade;
   const s = BOOK[b.bookStatus] || { label: b.bookStatus, tone: 'muted' };
   const kind = b.kind === 'REVERSAL' ? 'Reversal' : b.kind === 'CONVERSION' ? 'Conversion' : b.kind === 'BUY_BOX' ? 'Buy box' : b.kind === 'SELL_BOX' ? 'Sell box' : t.detector;
@@ -465,6 +465,13 @@ function Row({ b, open, onToggle, mark }) {
           {left != null && left <= 0 ? <><div className="font-mono font-bold t-muted">—</div><div className="text-[11px] t-muted">expired, settled</div></>
             : close == null ? <><div className="font-mono font-bold t-muted">—</div><div className="text-[11px] t-muted">live during market hours</div></>
               : <><div className={`font-mono font-bold ${pnlClass(close)}`}>{inr(close)}</div>
+                {(() => {
+                  // the biggest exit cost: STT on selling the future (none if held, the future is cash-settled)
+                  const i = (t.legs || []).findIndex((l) => legType(l) === 'FUT');
+                  const px = i >= 0 && Array.isArray(mark.exitPrices) ? Number(mark.exitPrices[i]) : null;
+                  const stt = px && costs ? costs.sttFutureSell * px * (lot || 65) * t.lotsFilled : null;
+                  return stt ? <div className="text-[10px] t-muted font-mono">incl. {inr(stt)} STT selling the future</div> : null;
+                })()}
                 <div className="text-[11px] t-muted">bid/ask {mark.quotesAt ? istTime(new Date(mark.quotesAt).toISOString()) : ''}{mark.sizeOk ? '' : ' · thin book'}</div></>}
         </div>
         <div className="col-span-2 md:col-span-1 min-w-0">
@@ -808,7 +815,7 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus, marks =
                 <span className="t-muted">{t.n} execution{t.n === 1 ? '' : 's'} · at fill <b className={pnlClass(t.got)}>{inr(t.got)}</b> · booked <b className={pnlClass(t.booked)}>{inr(t.booked)}</b></span>
               </div>
             )}
-            <Row b={b} mark={marks[b.trade.id]} open={open === b.trade.id} onToggle={() => setOpen(open === b.trade.id ? null : b.trade.id)} />
+            <Row b={b} mark={marks[b.trade.id]} costs={costs} lot={set.lot || 65} open={open === b.trade.id} onToggle={() => setOpen(open === b.trade.id ? null : b.trade.id)} />
             {open === b.trade.id && <Guard><Detail b={b} set={set} costs={costs} position={posByTrade[b.trade.id]} stats={stats} /></Guard>}
           </div>
         );
