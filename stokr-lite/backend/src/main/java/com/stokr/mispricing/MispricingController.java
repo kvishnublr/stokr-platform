@@ -316,4 +316,47 @@ public class MispricingController {
         m.put("byTrade", byId);
         return m;
     }
+
+    /**
+     * Live mark of every filled trade that has not expired: what closing all its legs right now at the live bid/ask
+     * would leave after entry and exit charges ("if closed now"), next to the cash it locks if held to expiry. Contracts
+     * not yet streamed are subscribed so the next call can mark them.
+     */
+    @GetMapping("/api/mispricing/marks")
+    public Map<String, Object> marks(@RequestParam(defaultValue = "7") int days) {
+        Date from = Date.valueOf(LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1)));
+        LocalDate today = LocalDate.now(MarketCalendar.IST);
+        OptionCosts k = monitor.costs();
+        Map<String, Object> s = monitor.settings();
+        PaperBook.Settings ps = new PaperBook.Settings(coreSettings.risk().capital(), FALLBACK_MARGIN_PER_LOT, 65,
+                ((Number) s.getOrDefault("rate", 0.065)).doubleValue(), 1500, 15);
+        Map<String, Object> out = new LinkedHashMap<>();
+        java.util.Set<String> want = new java.util.LinkedHashSet<>();
+        for (Map<String, Object> r : jdbc.queryForList("""
+                SELECT id, detector, description, detected_at, executed_at, delay_ms, lots_seen, lots_filled,
+                       expected_net, realized_net, status, legs
+                FROM mispricing_trades WHERE day >= ? AND rule = 'fresh-legs' AND status IN ('FILLED','PARTIAL') AND lots_filled > 0
+                ORDER BY executed_at DESC LIMIT 300""", from)) {
+            PaperBook.Trade t = toTrade(r);
+            PaperBook.Booked b = PaperBook.check(t, ps, k);
+            if (b.kind() == null || b.expiry() == null || b.expiry().isBefore(today)) continue;
+            List<PositionBook.Leg> legs = t.legs().stream().map(l -> new PositionBook.Leg(l.symbol(), l.buy(), l.future(), l.filled())).toList();
+            legs.forEach(l -> want.add(l.symbol()));
+            PositionBook.Position p = new PositionBook.Position(t.id(), t.detector(), b.kind(), b.strike(), b.expiry(), t.lotsFilled(), 65, legs,
+                    t.executedAt(), t.realizedNet(), b.cashAtExpiry() == null ? 0 : b.cashAtExpiry(), 0);
+            PositionBook.Unwind u = PositionBook.unwind(p, monitor::liveQuote, k);
+            Map<String, Object> v = new LinkedHashMap<>();
+            v.put("closeNow", u == null ? null : PaperBook.round(u.net()));
+            v.put("sizeOk", u != null && u.sizeOk());
+            v.put("quotesAt", u == null || u.oldestQuoteAt() == Long.MAX_VALUE ? null : u.oldestQuoteAt());
+            v.put("exitPrices", u == null ? null : u.exitPrices());
+            out.put(String.valueOf(t.id()), v);
+        }
+        monitor.watchSymbols(want);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("asOf", System.currentTimeMillis());
+        m.put("live", monitor.live().get("state"));
+        m.put("marks", out);
+        return m;
+    }
 }

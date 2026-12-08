@@ -397,46 +397,83 @@ function TimingMap({ trades, onPick }) {
   );
 }
 
-function Row({ b, open, onToggle }) {
+const REASON = {
+  TAKEN: (b) => `In the ₹5L book: ${b.bookLots} lots`,
+  TAKEN_PARTIAL: (b) => `Book took ${b.bookLots} of ${b.trade.lotsFilled} lots (margin)`,
+  REPEAT: () => 'Same strike & expiry already held — not new money',
+  NO_MARGIN: () => 'Margin full — capital locked until expiry',
+  INVALID: (b) => `Failed: ${(b.checks || []).filter((c) => c.ok === false).map((c) => c.name.toLowerCase()).join(', ')}`,
+  BELOW_MIN: () => 'Under the minimum after charges at the fill',
+  NOT_FILLED: () => 'Gone before the order arrived',
+};
+
+function untilText(ms) {
+  if (ms <= 0) return 'settled';
+  const d = ms / 86400000;
+  return d >= 1 ? `in ${d.toFixed(d < 10 ? 1 : 0)} days` : `in ${Math.max(1, Math.round(ms / 3600000))} h`;
+}
+
+/** Plain-words explanation when a trade lost money or got much less than seen. */
+function whyLow(b) {
+  const t = b.trade;
+  const got = b.cashAtExpiry ?? t.realizedNet;
+  if (!(t.lotsFilled > 0)) return null;
+  const parts = [];
+  if (t.lotsFilled < t.lotsSeen) parts.push(`only ${t.lotsFilled} of ${t.lotsSeen} lots were still offered`);
+  const slipLegs = (t.legs || []).filter((l) => Math.abs(Number(l.filled) - Number(l.seen)) >= 0.05);
+  if (slipLegs.length) parts.push(`${slipLegs.length} leg${slipLegs.length > 1 ? 's' : ''} filled at a worse price`);
+  if (got < 0) return { bad: true, text: `Seen ${inr(t.expectedNet)} → ${inr(got)} at fill: the gap closed in the ${t.delayMs} ms before the order arrived${parts.length ? ` (${parts.join('; ')})` : ''}. Entering would have locked a loss.` };
+  if (got < 0.5 * t.expectedNet) return { bad: false, text: `Seen ${inr(t.expectedNet)} → ${inr(got)} at fill${parts.length ? `: ${parts.join('; ')}` : ''}.` };
+  return null;
+}
+
+function Row({ b, open, onToggle, mark }) {
   const t = b.trade;
   const s = BOOK[b.bookStatus] || { label: b.bookStatus, tone: 'muted' };
-  const failed = (b.checks || []).filter((c) => c.ok === false).length;
   const kind = b.kind === 'REVERSAL' ? 'Reversal' : b.kind === 'CONVERSION' ? 'Conversion' : b.kind === 'BUY_BOX' ? 'Buy box' : b.kind === 'SELL_BOX' ? 'Sell box' : t.detector;
+  const locked = b.cashAtExpiry ?? t.realizedNet;
+  const expMs = b.expiry ? new Date(`${b.expiry}T15:30:00+05:30`).getTime() : null;
+  const left = expMs ? expMs - Date.now() : null;
+  const why = whyLow(b);
+  const close = mark?.closeNow;
+  const reason = (REASON[b.bookStatus] || (() => ''))(b);
   return (
-    <button type="button" id={`trade-${t.id}`} onClick={onToggle}
-      className="w-full text-left grid items-center gap-3 px-4 py-3 hover:opacity-90 grid-cols-[auto_1fr_auto_14px] sm:grid-cols-[minmax(92px,auto)_1fr_auto_auto_auto_20px]"
-      style={{ background: open ? 'var(--accent-soft)' : 'transparent', borderTop: '1px solid var(--panel-border)', borderLeft: `3px solid ${s.color || 'transparent'}` }}>
-      <div>
-        <div className="text-[10px] uppercase font-bold tracking-wider t-muted">Entry</div>
-        <div className="font-mono font-bold t-text leading-tight">{istTime(t.executedAt)}</div>
-        <div className="text-[11px] t-muted">{istDay(t.executedAt, IST_WD)}</div>
-      </div>
-      <div className="min-w-0">
-        <div className="t-text font-semibold truncate"><span className={b.kind === 'REVERSAL' ? 't-green' : /BOX/.test(b.kind || '') ? 't-accent' : 't-amber'}>{kind}</span> {b.strike2 != null ? `${b.strike}/${b.strike2}` : b.strike ?? t.description}</div>
-        <div className="text-[11px] t-muted truncate">
-          <LegsChip b={b} /> {b.expiry && <>exit {istDay(b.expiry)} 15:30 (expiry) · </>}{b.edgePts != null && <>{num(b.edgePts)} pts · </>}<span className="sm:hidden">{t.lotsFilled}/{t.lotsSeen} lots · </span>seen→fill {t.delayMs} ms
+    <button type="button" id={`trade-${t.id}`} onClick={onToggle} className="w-full text-left px-4 py-3 hover:opacity-95 block"
+      style={{ background: open ? 'var(--accent-soft)' : 'transparent', borderTop: '1px solid var(--panel-border)', borderLeft: `4px solid ${s.color || 'transparent'}` }}>
+      <div className="grid gap-3 items-center grid-cols-2 md:grid-cols-[96px_minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.2fr)_16px]">
+        <div>
+          <div className="text-[10px] uppercase font-bold tracking-wider t-muted">Entry</div>
+          <div className="font-mono font-bold t-text leading-tight">{istTime(t.executedAt)}</div>
+          <div className="text-[11px] t-muted">{istDay(t.executedAt, IST_WD)}</div>
         </div>
+        <div className="min-w-0">
+          <div className="t-text font-semibold truncate"><span className={b.kind === 'REVERSAL' ? 't-green' : /BOX/.test(b.kind || '') ? 't-accent' : 't-amber'}>{kind}</span> {b.strike2 != null ? `${b.strike}/${b.strike2}` : b.strike ?? t.description}</div>
+          <div className="text-[11px] t-muted truncate"><LegsChip b={b} /> {t.lotsFilled}/{t.lotsSeen} lots · {num(b.edgePts)} pts · fill +{t.delayMs} ms</div>
+        </div>
+        <div>
+          <div className="text-[10px] uppercase font-bold tracking-wider t-muted">Locked · max at expiry</div>
+          <div className={`font-mono font-extrabold ${pnlClass(locked)}`}>{inr(locked)}</div>
+          <div className="text-[11px] t-muted">{b.expiry ? `${istDay(b.expiry)} 15:30 · ${untilText(left)}` : '—'}</div>
+        </div>
+        <div>
+          <div className="text-[10px] uppercase font-bold tracking-wider t-muted">If closed now</div>
+          {left != null && left <= 0 ? <><div className="font-mono font-bold t-muted">—</div><div className="text-[11px] t-muted">expired, settled</div></>
+            : close == null ? <><div className="font-mono font-bold t-muted">—</div><div className="text-[11px] t-muted">live during market hours</div></>
+              : <><div className={`font-mono font-bold ${pnlClass(close)}`}>{inr(close)}</div>
+                <div className="text-[11px] t-muted">bid/ask {mark.quotesAt ? istTime(new Date(mark.quotesAt).toISOString()) : ''}{mark.sizeOk ? '' : ' · thin book'}</div></>}
+        </div>
+        <div className="col-span-2 md:col-span-1 min-w-0">
+          <Pill tone={s.tone}>{s.label}</Pill>
+          <div className="text-[11px] t-muted mt-0.5 truncate" title={reason}>{reason}</div>
+        </div>
+        <span className="hidden md:block t-muted text-lg">{open ? '▾' : '▸'}</span>
       </div>
-      <div className="text-right text-xs hidden sm:block">
-        <div className="t-text font-semibold">{t.lotsFilled}/{t.lotsSeen}</div>
-        <div className="t-muted">lots</div>
-      </div>
-      <div className="text-right">
-        {b.seq ? <>
-          <div className={`font-mono font-bold ${pnlClass(b.seq.net)}`} title="Filled leg by leg — closest to a live account">{inr(b.seq.net)}</div>
-          <div className="text-[10px] t-muted">leg by leg · all at once {inr(b.cashAtExpiry ?? t.realizedNet)}</div>
-        </> : <>
-          <div className={`font-mono font-bold ${pnlClass(b.cashAtExpiry ?? t.realizedNet)}`}>{inr(b.cashAtExpiry ?? t.realizedNet)}</div>
-          <div className="text-[10px] t-muted">all at once (best case)</div>
-        </>}
-        <div className={`text-[10px] font-mono ${b.bookLots ? pnlClass(b.bookedCash) : 't-muted'}`}>{b.bookLots ? `booked ${b.bookLots} lots ${inr(b.bookedCash)}` : 'not booked'}</div>
-        <div className="sm:hidden mt-1"><Pill tone={s.tone}>{s.label}</Pill></div>
-      </div>
-      <div className="hidden sm:flex flex-col items-end gap-1">
-        <Pill tone={s.tone}>{s.label}</Pill>
-        {failed > 0 && <span className="text-[10px] t-red">{failed} check{failed > 1 ? 's' : ''} failed</span>}
-      </div>
-      <span className="t-muted text-lg">{open ? '▾' : '▸'}</span>
+      {(why || b.seq) && (
+        <div className="mt-2 flex flex-wrap gap-2 text-[11px]">
+          {b.seq && <span className="px-2 py-0.5 rounded-md" style={{ background: 'var(--panel-2)' }}>Leg by leg (live-like): <b className={pnlClass(b.seq.net)}>{inr(b.seq.net)}</b> · {b.seq.lots} lots</span>}
+          {why && <span className={`px-2 py-0.5 rounded-md ${why.bad ? 't-red' : 't-amber'}`} style={{ background: why.bad ? 'var(--red-soft)' : 'var(--amber-soft)' }}>{why.text}</span>}
+        </div>
+      )}
     </button>
   );
 }
@@ -612,7 +649,7 @@ function toCsv(rows) {
   return [head.join(','), ...lines].join('\n');
 }
 
-function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
+function Executions({ all, set, costs, posByTrade, open, setOpen, focus, marks = {} }) {
   const stats = useMemo(() => kindStats(all), [all]);
   const [f, setF] = useState(loadPrefs);
   const [limit, setLimit] = useState(60);
@@ -659,10 +696,12 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
       delay: list.length ? list.reduce((a, b) => a + b.trade.delayMs, 0) / list.length : null,
       wins: filled.filter((b) => b.trade.realizedNet > 0).length,
       seq: list.reduce((a, b) => a + (b.seq ? Number(b.seq.net) : 0), 0),
+      closeNow: list.reduce((a, b) => a + (marks[b.trade.id]?.closeNow ?? 0), 0),
+      closeN: list.filter((b) => marks[b.trade.id]?.closeNow != null).length,
       seqN: list.filter((b) => b.seq).length,
       filled: filled.length,
     };
-  }, [list]);
+  }, [list, marks]);
 
   const grouped = f.group && (f.sort === 'NEW' || f.sort === 'OLD');
   const shown = list.slice(0, limit);
@@ -731,7 +770,7 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
           </label>
         </div>
 
-        <div className="grid grid-cols-3 md:grid-cols-5 xl:grid-cols-10 gap-2">
+        <div className="grid grid-cols-3 md:grid-cols-6 xl:grid-cols-11 gap-2">
           <Stat2 label="Shown" value={sum.n} />
           <Stat2 label="Lots filled" value={sum.lots} />
           <Stat2 label="P&L at fill" value={inr(sum.got)} tone={pnlClass(sum.got)} />
@@ -740,11 +779,17 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
           <Stat2 label="Avg edge" value={sum.edge == null ? '—' : `${num(sum.edge)} pts`} />
           <Stat2 label="Avg slippage" value={sum.slip == null ? '—' : inr(sum.slip)} tone={sum.slip > 0 ? 't-amber' : 't-text'} />
           <Stat2 label="Avg seen→fill" value={sum.delay == null ? '—' : `${Math.round(sum.delay)} ms`} />
+          <Stat2 label="If closed now" value={sum.closeN ? inr(sum.closeNow) : '—'} tone={sum.closeN ? pnlClass(sum.closeNow) : 't-muted'} />
           <Stat2 label="Leg by leg" value={sum.seqN ? inr(sum.seq) : '—'} tone={sum.seqN ? pnlClass(sum.seq) : 't-muted'} />
           <Stat2 label="Profitable fills" value={sum.filled ? `${Math.round((sum.wins / sum.filled) * 100)}%` : '—'} />
         </div>
       </div>
 
+      <div className="px-4 py-2 text-[11px] t-muted grid gap-1 md:grid-cols-3" style={{ background: 'var(--panel-2)', borderTop: '1px solid var(--panel-border)' }}>
+        <span><b className="t-text">Locked · max at expiry</b> — cash the trade pays if held to its expiry (15:30), at any NIFTY level, after all charges. This is the most it can make.</span>
+        <span><b className="t-text">If closed now</b> — exiting every leg at the live bid/ask after charges. Usually negative: closing pays the spread again plus STT on the future (~₹850 a lot), so these are held to expiry.</span>
+        <span><b className="t-text">Red notes</b> — the gap had closed by the fill (0.7 s after seen), so entering would have locked a loss. Shown so nothing is hidden.</span>
+      </div>
       {!list.length ? <Empty>No executions match these filters.</Empty> : shown.map((b) => {
         const d = istDate(b.trade.executedAt);
         const header = grouped && d !== lastDay;
@@ -758,7 +803,7 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
                 <span className="t-muted">{t.n} execution{t.n === 1 ? '' : 's'} · at fill <b className={pnlClass(t.got)}>{inr(t.got)}</b> · booked <b className={pnlClass(t.booked)}>{inr(t.booked)}</b></span>
               </div>
             )}
-            <Row b={b} open={open === b.trade.id} onToggle={() => setOpen(open === b.trade.id ? null : b.trade.id)} />
+            <Row b={b} mark={marks[b.trade.id]} open={open === b.trade.id} onToggle={() => setOpen(open === b.trade.id ? null : b.trade.id)} />
             {open === b.trade.id && <Guard><Detail b={b} set={set} costs={costs} position={posByTrade[b.trade.id]} stats={stats} /></Guard>}
           </div>
         );
@@ -805,6 +850,7 @@ export default function TradeBook({ costs }) {
       worse: t.filter((b) => Number(b.seq.net) < (b.cashAtExpiry ?? b.trade.realizedNet) - 1).length,
     };
   }, [all, q.data]);
+  const mq = useQuery({ queryKey: ['mispricing-marks', days], queryFn: () => client.get('/mispricing/marks', { params: { days } }).then((r) => r.data), refetchInterval: 5000 });
   const pq = useQuery({ queryKey: ['mispricing-positions'], queryFn: () => client.get('/mispricing/positions', { params: { days: 30 } }).then((r) => r.data), refetchInterval: 10000 });
   const posByTrade = useMemo(() => Object.fromEntries((pq.data?.positions || []).filter((p) => p.trade_id).map((p) => [p.trade_id, p])), [pq.data]);
   const pick = (b) => {
@@ -835,7 +881,7 @@ export default function TradeBook({ costs }) {
               <CapitalChart trades={all} set={set} />
             </Panel>
           </div>
-          <Executions all={all} set={set} costs={costs} posByTrade={posByTrade} open={open} setOpen={setOpen} focus={focus} />
+          <Executions all={all} set={set} costs={costs} posByTrade={posByTrade} open={open} setOpen={setOpen} focus={focus} marks={mq.data?.marks || {}} />
         </>
       )}
     </div>

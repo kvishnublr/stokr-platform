@@ -147,6 +147,20 @@ public class MispricingMonitor {
         return out;
     }
 
+    /** Latest streamed book of one contract by trading symbol, or null if it is not streamed (for marking trades). */
+    public PositionBook.Quote liveQuote(String symbol) {
+        Long token = symbolToken.get(symbol);
+        TickFeed.Book b = token == null ? null : feed.book(token);
+        return b == null ? null : new PositionBook.Quote(b.bid(), b.ask(), b.bidQty(), b.askQty(), b.at());
+    }
+
+    /** Subscribes these contracts to the stream so they can be marked (kept with the watched set until the day ends). */
+    public synchronized void watchSymbols(java.util.Collection<String> symbols) {
+        for (String s : symbols) if (symbolToken.containsKey(s)) extraSymbols.add(s);
+    }
+
+    private final Set<String> extraSymbols = new LinkedHashSet<>();
+
     /** The legs of a 1-lot reversal at the monthly strike nearest the future (for the margin calculator). */
     public synchronized List<KiteMargins.Order> sampleReversal() throws Exception {
         if (universe.isEmpty() && zerodha.ready()) loadUniverse(LocalDate.now(MarketCalendar.IST));
@@ -252,6 +266,10 @@ public class MispricingMonitor {
         tokens.add(SPOT_TOKEN);
         tokens.add(future.token());
         for (KiteInstruments.IndexDerivative d : watched) tokens.add(d.token());
+        for (String sym : extraSymbols) {
+            Long t = symbolToken.get(sym);
+            if (t != null) tokens.add(t);
+        }
         for (String sym : positions.symbols()) {
             Long t = symbolToken.get(sym);
             if (t != null) tokens.add(t);
@@ -494,6 +512,7 @@ public class MispricingMonitor {
         savedToday.clear();
         pending.clear();
         seqJobs.clear();
+        extraSymbols.clear();
         executed.clear();
         firstSeenMs.clear();
         evaluationsToday = errorsToday = restSnapshots = 0;
