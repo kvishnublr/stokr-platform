@@ -64,7 +64,9 @@ class PaperBookTest {
         assertEquals(1, ((java.util.Map<?, ?>) r.summary().get("counts")).get(PaperBook.TAKEN));
         assertEquals(2, ((java.util.Map<?, ?>) r.summary().get("counts")).get(PaperBook.REPEAT));
         double raw = (double) r.summary().get("rawRealized"), feasible = (double) r.summary().get("feasibleNet");
-        assertEquals(raw / 3, feasible, 1);
+        // only the first is booked, valued in cash at expiry
+        assertTrue(raw > 0);
+        assertEquals(r.trades().stream().filter(x -> x.bookLots() > 0).findFirst().orElseThrow().cashAtExpiry(), feasible, 1);
     }
 
     @Test
@@ -77,7 +79,7 @@ class PaperBookTest {
         PaperBook.Booked first = r.trades().stream().filter(b -> b.trade().id() == 1).findFirst().orElseThrow();
         assertEquals(PaperBook.TAKEN_PARTIAL, first.bookStatus());
         assertEquals(7, first.bookLots());
-        assertEquals(first.trade().realizedNet() * 0.7, first.bookNet(), 1);
+        assertEquals(first.cashAtExpiry() * 0.7, first.bookNet(), 1);
         assertEquals(490_000, (double) r.summary().get("peakMargin"), 1);
     }
 
@@ -180,5 +182,19 @@ class PaperBookTest {
         wrong.set(3, new PaperBook.Leg(p1.symbol(), true, false, p1.seen(), p1.filled(), 100, 300));
         PaperBook.Trade bad = new PaperBook.Trade(51, "BOX", t.description(), t.detectedAt(), t.executedAt(), 700, 1, 1, t.expectedNet(), t.realizedNet(), "FILLED", wrong);
         assertFalse(PaperBook.check(bad, S, K).valid());
+    }
+
+    @Test
+    void theMinimumIsJudgedOnCashNotOnTheInterestInclusiveFigure() {
+        // a reversal whose logged net (counting 6.5% on the premium received) clears 1,000 but whose cash does not
+        PaperBook.Settings min = new PaperBook.Settings(5_000_000, 70_000, 65, 0.065, 1500, 15, java.util.Map.of("CONVERSION", 1000.0));
+        PaperBook.Trade t = null;
+        for (int lots = 1; lots <= 10 && t == null; lots++) {
+            PaperBook.Trade c = good(1, LocalDateTime.of(2026, 12, 3, 11, 0), 26000, lots, 4);
+            PaperBook.Booked b = PaperBook.check(c, min, K);
+            if (c.realizedNet() >= 1000 && b.cashAtExpiry() < 1000) t = c;
+        }
+        assertNotNull(t, "fixture: no size where logged >= 1000 > cash");
+        assertEquals(PaperBook.BELOW_MIN, PaperBook.run(List.of(t), min, K).trades().get(0).bookStatus());
     }
 }

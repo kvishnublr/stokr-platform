@@ -117,19 +117,22 @@ public class PaperPositions {
                                                    long delayMs, int lotsFilled, double realized, String status, List<PaperBook.Leg> legs,
                                                    int lot, double minNet, double rate, OptionCosts k) {
         if (!enabled || !Detection.CONVERSION.equals(d.detector())) return null;
-        if (!("FILLED".equals(status) || "PARTIAL".equals(status)) || lotsFilled < 1 || realized < minNet) return null;
+        if (!("FILLED".equals(status) || "PARTIAL".equals(status)) || lotsFilled < 1) return null;
         PaperBook.Trade t = new PaperBook.Trade(tradeId, d.detector(), description, detectedAt, at, delayMs, d.lots(), lotsFilled,
                 d.netTotal(), realized, status, legs);
         PaperBook.Booked b = PaperBook.check(t, new PaperBook.Settings(capital(), marginPerLot(), lot, rate, 1500, 15), k);
         if (!b.valid() || b.kind() == null) return null;
+        // judged on cash at expiry after all charges (no assumed interest on the premium)
+        double cash = b.cashAtExpiry() != null ? b.cashAtExpiry() : realized;
+        if (cash < minNet) return null;
         String key = b.kind() + " " + b.strike() + " " + b.expiry();
         if (open().stream().anyMatch(p -> p.key().equals(key))) return null;
         int fit = (int) Math.floor((capital() - marginUsed()) / marginPerLot());
         int lots = Math.min(lotsFilled, Math.max(0, fit));
         List<PositionBook.Leg> pl = legs.stream().map(l -> new PositionBook.Leg(l.symbol(), l.buy(), l.future(), l.filled())).toList();
-        if (lots < 1 || realized * lots / lotsFilled < minNet) {
+        if (lots < 1 || cash * lots / lotsFilled < minNet) {
             // margin full: rotate out of the open position whose early close costs least, if the new trade is worth more
-            PositionBook.Swap sw = rotation ? PositionBook.bestSwap(open(), lastUnwind, realized / lotsFilled, lotsFilled, marginPerLot(), capital(),
+            PositionBook.Swap sw = rotation ? PositionBook.bestSwap(open(), lastUnwind, cash / lotsFilled, lotsFilled, marginPerLot(), capital(),
                     minNet, swapMinGain) : null;
             if (sw == null || !(PositionBook.holdCash(b.kind(), b.strike(), pl, sw.lots(), lot, k) > 0)) return null;
             close(sw.close(), at, sw.unwind(), "SWAPPED", "closed early for a better trade (" + key + " x" + sw.lots() + "): unwind "
@@ -139,7 +142,7 @@ public class PaperPositions {
         }
         double hold = PositionBook.holdCash(b.kind(), b.strike(), pl, lots, lot, k);
         if (!(hold > 0)) return null;
-        return insert(tradeId, d.detector(), b.kind(), b.strike(), b.expiry(), lots, lot, pl, at, realized * lots / lotsFilled, hold,
+        return insert(tradeId, d.detector(), b.kind(), b.strike(), b.expiry(), lots, lot, pl, at, cash * lots / lotsFilled, hold,
                 lots * marginPerLot(), "live");
     }
 

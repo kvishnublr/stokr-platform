@@ -106,18 +106,20 @@ public final class PaperBook {
             String status;
             int lots = 0;
             double min = s.min(t.detector());
+            // the minimum is judged on cash at expiry after every charge, never on the interest-inclusive logged figure
+            double fillNet = b.cashAtExpiry() != null ? b.cashAtExpiry() : t.realizedNet();
             if (!filled) status = NOT_FILLED;
-            else if (t.realizedNet() < min) status = BELOW_MIN;
+            else if (fillNet < min) status = BELOW_MIN;
             else if (!b.valid()) status = INVALID;
             else if (open.containsKey(key)) status = REPEAT;
             else {
                 int fit = (int) Math.floor((s.capital() - used) / perLot);
                 lots = Math.min(t.lotsFilled(), Math.max(0, fit));
                 // fewer lots than filled must still clear the minimum
-                if (lots > 0 && lots < t.lotsFilled() && t.realizedNet() * lots / t.lotsFilled() < min) lots = 0;
+                if (lots > 0 && lots < t.lotsFilled() && fillNet * lots / t.lotsFilled() < min) lots = 0;
                 status = lots < 1 ? NO_MARGIN : lots < t.lotsFilled() ? TAKEN_PARTIAL : TAKEN;
             }
-            double net = lots > 0 ? t.realizedNet() * lots / t.lotsFilled() : 0;
+            double net = lots > 0 ? fillNet * lots / t.lotsFilled() : 0;
             if (filled) {
                 rawBy.merge(status, t.realizedNet(), Double::sum);
                 if (lots > 0) cutAway += t.realizedNet() - net;
