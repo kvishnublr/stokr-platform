@@ -385,7 +385,8 @@ public class MispricingController {
                 FROM mispricing_trades WHERE day >= ? AND detector = 'SETTLEMENT' AND rule = 'fresh-legs' ORDER BY executed_at""", from)) {
             LocalDate day = ((Date) r.get("day")).toLocalDate();
             Double s = settle.computeIfAbsent(day, d -> {
-                Double official = officialSettlement(d);
+                Double proxy = ExpiryStudy.settlementAverage(bars.minuteBars("NIFTY_50", d.atTime(14, 59), d.atTime(15, 31)));
+                Double official = officialSettlement(d, proxy);
                 if (official != null) {
                     source.put(d, "NSE bhavcopy");
                     return official;
@@ -478,14 +479,18 @@ public class MispricingController {
     }
 
     /**
-     * Official final settlement of NIFTY options expiring on {@code day}, from NSE's bhavcopy: an expiring call's settle
-     * price is its intrinsic value, so settlement = strike + settle price of in-the-money calls (median over them).
+     * Official final settlement of NIFTY options expiring on {@code day}, from NSE's bhavcopy. For expiring options the
+     * settlement column carries either the index settlement itself or the option's intrinsic value, so both readings
+     * are tried (settle, strike + settle for calls); only values within 1% of the minute-bar proxy count, median taken.
      */
-    Double officialSettlement(LocalDate day) {
+    Double officialSettlement(LocalDate day, Double proxy) {
         try {
             List<Double> v = new ArrayList<>();
-            for (com.stokr.core.data.MarketDataStore.BhavRow r : bars.bhavcopy("NIFTY", day))
-                if (day.equals(r.expiry()) && "CE".equals(r.type()) && r.settle() > 0.5) v.add(r.strike() + r.settle());
+            for (com.stokr.core.data.MarketDataStore.BhavRow r : bars.bhavcopy("NIFTY", day)) {
+                if (!day.equals(r.expiry()) || r.settle() <= 0) continue;
+                for (double c : new double[]{r.settle(), "CE".equals(r.type()) ? r.strike() + r.settle() : r.strike() - r.settle()})
+                    if (proxy == null ? c > 1000 : Math.abs(c - proxy) <= proxy * 0.01) v.add(c);
+            }
             if (v.size() < 3) return null;
             v.sort(Double::compare);
             return v.get(v.size() / 2);
