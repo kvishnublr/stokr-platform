@@ -103,6 +103,38 @@ public final class PositionBook {
         return u != null && u.sizeOk() && u.net() >= p.holdCash() + minGain;
     }
 
+    /** Close {@code close} now (at its unwind value) to make room for {@code lots} of a new trade. */
+    public record Swap(Position close, Unwind unwind, int lots, double newNet, double gain) {
+    }
+
+    /**
+     * Capital rotation. Margin is the bottleneck: when a valid new trade cannot fit, closing one open position now and
+     * taking the new trade can be worth more than holding. For every open position with a live unwind quote, frees its
+     * margin, sizes the new trade into what is then free, and values
+     * {@code gain = unwind now + new trade - position's value if held}. Returns the best swap whose gain is at least
+     * {@code minGain} and whose new trade still clears {@code minNet}, or null.
+     *
+     * @param newNetPerLot the new trade's net per lot at its fill
+     * @param newMarginPerLot margin one lot of the new trade ties up
+     */
+    public static Swap bestSwap(List<Position> open, java.util.Map<Long, Unwind> unwinds, double newNetPerLot, int newLotsWanted,
+                                double newMarginPerLot, double capital, double minNet, double minGain) {
+        double used = open.stream().mapToDouble(Position::margin).sum();
+        Swap best = null;
+        for (Position p : open) {
+            Unwind u = unwinds.get(p.id());
+            if (u == null || !u.sizeOk()) continue;
+            int fit = (int) Math.floor((capital - (used - p.margin())) / newMarginPerLot);
+            int lots = Math.min(newLotsWanted, Math.max(0, fit));
+            if (lots < 1) continue;
+            double newNet = newNetPerLot * lots;
+            if (newNet < minNet) continue;
+            double gain = u.net() + newNet - p.holdCash();
+            if (gain >= minGain && (best == null || gain > best.gain())) best = new Swap(p, u, lots, newNet, gain);
+        }
+        return best;
+    }
+
     /** Days the margin would stay blocked if held (to 15:30 on expiry). */
     public static double daysToExpiry(Position p, LocalDateTime now) {
         return Math.max(0, Duration.between(now, p.expiry().atTime(15, 30)).toMinutes() / 1440.0);

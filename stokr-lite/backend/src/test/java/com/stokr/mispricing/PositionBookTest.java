@@ -73,4 +73,25 @@ class PositionBookTest {
         }
         return c;
     }
+
+    @Test
+    void capitalRotationSwapsOnlyWhenTheNewTradeIsWorthMoreThanHolding() {
+        PositionBook.Position p = rev();                                       // 2 lots, 140k margin, holds ~2.2k
+        double hold = p.holdCash();
+        java.util.Map<Long, PositionBook.Unwind> cheapExit = Map.of(1L, new PositionBook.Unwind(hold - 100, List.of(), 0, true));
+        java.util.Map<Long, PositionBook.Unwind> dearExit = Map.of(1L, new PositionBook.Unwind(hold - 3000, List.of(), 0, true));
+        // capital 140k: full. New trade pays 900 a lot, wants 3 lots, 70k a lot -> only 2 fit after freeing 140k
+        PositionBook.Swap sw = PositionBook.bestSwap(List.of(p), cheapExit, 900, 3, 70_000, 140_000, 1000, 300);
+        assertNotNull(sw);
+        assertEquals(2, sw.lots());
+        assertEquals(1800, sw.newNet(), 0.01);
+        assertEquals(1700, sw.gain(), 0.01);                                   // -100 on the exit + 1800 new
+        // closing costs 3000 against 1800 new: not worth it
+        assertNull(PositionBook.bestSwap(List.of(p), dearExit, 900, 3, 70_000, 140_000, 1000, 300));
+        // new trade below the minimum after sizing: no swap
+        assertNull(PositionBook.bestSwap(List.of(p), cheapExit, 400, 2, 70_000, 140_000, 1000, 300));
+        // no live unwind quote or too thin to close: no swap
+        assertNull(PositionBook.bestSwap(List.of(p), Map.of(), 900, 3, 70_000, 140_000, 1000, 300));
+        assertNull(PositionBook.bestSwap(List.of(p), Map.of(1L, new PositionBook.Unwind(hold, List.of(), 0, false)), 900, 3, 70_000, 140_000, 1000, 300));
+    }
 }

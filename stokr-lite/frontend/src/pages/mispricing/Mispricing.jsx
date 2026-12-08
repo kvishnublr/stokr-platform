@@ -50,7 +50,42 @@ function Leg({ l }) {
   );
 }
 
-function TicketCard({ d, threshold, confirmMs }) {
+/**
+ * How to place it: options first, future last, each as a limit order. The room between the net shown and the minimum
+ * is split across the legs as price tolerance, so every limit price still clears the minimum if all legs fill there.
+ */
+function OrderTicket({ d, threshold, lot }) {
+  const legs = d.legs || [];
+  const units = (d.lots || 0) * (lot || 65);
+  if (!legs.length || !units) return null;
+  const roomRs = Math.max(0, (d.netTotal || 0) - (threshold || 0));
+  const roomPts = roomRs / units;
+  const per = Math.floor((roomPts / legs.length) * 20) / 20;   // whole 0.05 ticks per leg, rounded down
+  const ordered = [...legs.filter((l) => !/FUT$/.test(l.symbol)), ...legs.filter((l) => /FUT$/.test(l.symbol))];
+  return (
+    <div className="mt-3 rounded-lg p-2" style={{ background: 'var(--panel-2)' }}>
+      <div className="flex justify-between text-[11px] t-muted mb-1">
+        <span className="font-bold uppercase tracking-wider">How to place it · {d.lots} lots = {units} qty each</span>
+        <span>room {inr(roomRs)} = {num(roomPts, 2)} pts total</span>
+      </div>
+      {ordered.map((l, i) => {
+        const buy = l.side === 'BUY';
+        const limit = buy ? l.price + per : l.price - per;
+        return (
+          <div key={l.symbol} className="flex justify-between text-xs font-mono py-0.5">
+            <span><span className="t-muted">{i + 1}.</span> <b className={buy ? 't-green' : 't-red'}>{l.side}</b> {l.symbol}</span>
+            <span>limit {buy ? '≤' : '≥'} <b className="t-text">{num(limit, 2)}</b> <span className="t-muted">(now {num(l.price, 2)})</span></span>
+          </div>
+        );
+      })}
+      <div className="text-[10px] t-muted mt-1">
+        {per > 0 ? `Up to ${num(per, 2)} pts worse per leg still leaves ≥ ${inr(threshold)} after all charges.` : 'No room for slippage: any worse fill drops it below the minimum.'} Options first (thinner books), future last; if a leg does not fill, cancel the rest and close what filled.
+      </div>
+    </div>
+  );
+}
+
+function TicketCard({ d, threshold, confirmMs, lot }) {
   const pct = Math.min(100, ((d.ageMs || 0) / (confirmMs || 1500)) * 100);
   return (
     <div className="panel panel-pad" style={{ borderLeft: `4px solid ${COLORS[d.detector]}`, opacity: d.confirmed ? 1 : 0.75 }}>
@@ -70,6 +105,7 @@ function TicketCard({ d, threshold, confirmMs }) {
       <div className="mt-3 border-t pt-2" style={{ borderColor: 'var(--panel-border)' }}>
         {(d.legs || []).map((l) => <Leg key={l.symbol + l.side} l={l} />)}
       </div>
+      <OrderTicket d={d} threshold={threshold} lot={lot} />
       <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs t-muted">
         <span><b className="t-text">{d.lots}</b> lots (book depth)</span>
         <span><b className="t-text">{num(d.edgePts)}</b> pts edge</span>
@@ -206,7 +242,7 @@ export default function Mispricing() {
       {/* live tickets */}
       <Panel title="Opportunities above the bar — live" right={<span className="text-xs t-muted">updates every second</span>}>
         {opps.length ? (
-          <div className="grid gap-4 lg:grid-cols-2">{opps.map((d) => <TicketCard key={d.key} d={d} threshold={th[d.detector]} confirmMs={set.confirmMs} />)}</div>
+          <div className="grid gap-4 lg:grid-cols-2">{opps.map((d) => <TicketCard key={d.key} d={d} threshold={th[d.detector]} confirmMs={set.confirmMs} lot={l.lot} />)}</div>
         ) : (
           <Empty>{running ? 'Nothing clears the bar right now — the closest gaps are below.' : 'The monitor runs 09:15–15:30 on trading days.'}</Empty>
         )}

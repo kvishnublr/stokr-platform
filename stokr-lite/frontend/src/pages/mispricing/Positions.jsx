@@ -64,9 +64,11 @@ export default function Positions({ live }) {
       <div className="text-xs t-muted mb-4">
         Qualifying trades open here within {inr(cap)} of margin. Every check (4× a second) prices closing all three legs at the live bid/ask after charges.
         When that beats holding to expiry by {inr(book.unwindMinGain)} on fresh quotes for 1.5 s, it is re-priced 0.7 s later and closed — profit booked now and the margin freed for the next trade.
+        When margin is full and a better trade fills, the open position that costs least to close is swapped out if the swap adds at least ₹300 over holding.
+        Closing early is expensive: selling the future pays 0.05% STT on its full value (about ₹850 a lot), which holding to expiry avoids — so early exits only happen when a gap flips a lot.
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-6 gap-2 mb-4">
-        <K label="Booked" v={<span className={pnlClass(s.realized)}>{inr(s.realized)}</span>} sub={`${s.unwound ?? 0} unwound · ${s.expired ?? 0} expired`} />
+        <K label="Booked" v={<span className={pnlClass(s.realized)}>{inr(s.realized)}</span>} sub={`${(s.unwound ?? 0) - (s.swapped ?? 0)} unwound · ${s.swapped ?? 0} swapped · ${s.expired ?? 0} expired`} />
         <K label="Gain from unwinding" v={<span className={pnlClass(s.gainFromUnwinding)}>{inr(s.gainFromUnwinding)}</span>} sub="vs holding the same to expiry" />
         <K label="Locked in open" v={<span className="t-green">{inr(s.openLockedAtExpiry)}</span>} sub={`${open.length} open · paid at expiry if held`} />
         <K label="Margin in use" v={inr(used)} sub={`${cap ? Math.round((used / cap) * 100) : 0}% of ${inr(cap)} · ${inr(book.marginPerLot)}/lot`} />
@@ -88,7 +90,7 @@ export default function Positions({ live }) {
                 <td className="text-right">{held(p.entry_at, p.exit_at)}</td>
                 <td className="text-right font-mono">{inr(p.hold_cash)}</td>
                 <td className={`text-right font-mono font-bold ${pnlClass(p.exit_net)}`}>{inr(p.exit_net)}</td>
-                <td><Pill tone={p.status === 'UNWOUND' ? 'green' : 'muted'}>{p.status === 'UNWOUND' ? 'Unwound early' : 'Expired'}</Pill><div className="t-muted mt-0.5">{p.exit_reason}</div></td>
+                <td><Pill tone={p.status === 'UNWOUND' ? 'green' : p.status === 'SWAPPED' ? 'accent' : 'muted'}>{p.status === 'UNWOUND' ? 'Unwound early' : p.status === 'SWAPPED' ? 'Swapped for better' : 'Expired'}</Pill><div className="t-muted mt-0.5">{p.exit_reason}</div></td>
               </tr>
             ))}</tbody>
           </table>

@@ -44,6 +44,12 @@ public class PaperPositions {
     double unwindMinGain;
     @Value("${stokr.mispricing.positions-enabled:true}")
     boolean enabled;
+    /** Capital rotation: when margin is full, close an open position early for a better new trade. */
+    @Value("${stokr.mispricing.rotation-enabled:true}")
+    boolean rotation;
+    /** A swap must add at least this many rupees over holding (covers the slippage the paper fill cannot see). */
+    @Value("${stokr.mispricing.swap-min-gain:300}")
+    double swapMinGain;
 
     private List<PositionBook.Position> open;          // loaded lazily
     private final Map<Long, Long> unwindSeenMs = new HashMap<>();
@@ -120,8 +126,17 @@ public class PaperPositions {
         if (open().stream().anyMatch(p -> p.key().equals(key))) return null;
         int fit = (int) Math.floor((capital() - marginUsed()) / marginPerLot());
         int lots = Math.min(lotsFilled, Math.max(0, fit));
-        if (lots < 1 || realized * lots / lotsFilled < minNet) return null;
         List<PositionBook.Leg> pl = legs.stream().map(l -> new PositionBook.Leg(l.symbol(), l.buy(), l.future(), l.filled())).toList();
+        if (lots < 1 || realized * lots / lotsFilled < minNet) {
+            // margin full: rotate out of the open position whose early close costs least, if the new trade is worth more
+            PositionBook.Swap sw = rotation ? PositionBook.bestSwap(open(), lastUnwind, realized / lotsFilled, lotsFilled, marginPerLot(), capital(),
+                    minNet, swapMinGain) : null;
+            if (sw == null || !(PositionBook.holdCash(b.kind(), b.strike(), pl, sw.lots(), lot, k) > 0)) return null;
+            close(sw.close(), at, sw.unwind(), "SWAPPED", "closed early for a better trade (" + key + " x" + sw.lots() + "): unwind "
+                    + Math.round(sw.unwind().net()) + " + new " + Math.round(sw.newNet()) + " vs " + Math.round(sw.close().holdCash()) + " if held, gain "
+                    + Math.round(sw.gain()));
+            lots = sw.lots();
+        }
         double hold = PositionBook.holdCash(b.kind(), b.strike(), pl, lots, lot, k);
         if (!(hold > 0)) return null;
         return insert(tradeId, d.detector(), b.kind(), b.strike(), b.expiry(), lots, lot, pl, at, realized * lots / lotsFilled, hold,

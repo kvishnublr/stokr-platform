@@ -231,7 +231,7 @@ public class MispricingController {
                 FROM mispricing_positions WHERE status = 'OPEN' OR exit_at >= ? ORDER BY entry_at DESC LIMIT 500""", from);
         double realized = 0, holdOfClosed = 0, openHold = 0, marginDays = 0, blockedDaysAll = 0;
         long nowMs = System.currentTimeMillis();
-        int unwound = 0, expired = 0;
+        int unwound = 0, expired = 0, swapped = 0;
         for (Map<String, Object> r : rows) {
             String st = (String) r.get("status");
             double hold = ((Number) r.get("hold_cash")).doubleValue();
@@ -246,8 +246,9 @@ public class MispricingController {
             }
             realized += ((Number) r.get("exit_net")).doubleValue();
             holdOfClosed += hold;
-            if ("UNWOUND".equals(st)) unwound++;
+            if ("UNWOUND".equals(st) || "SWAPPED".equals(st)) unwound++;
             else expired++;
+            if ("SWAPPED".equals(st)) swapped++;
             Timestamp a = (Timestamp) r.get("entry_at"), b = (Timestamp) r.get("exit_at");
             marginDays += ((Number) r.get("margin")).doubleValue() * Math.max(0, b.getTime() - a.getTime()) / 86_400_000.0;
         }
@@ -258,6 +259,7 @@ public class MispricingController {
         sum.put("openLockedAtExpiry", PaperBook.round(openHold));
         sum.put("unwound", unwound);
         sum.put("expired", expired);
+        sum.put("swapped", swapped);
         double liquidRate = ((Number) monitor.settings().getOrDefault("rate", 0.065)).doubleValue();
         sum.put("liquidRatePct", PaperBook.round(liquidRate * 100));
         sum.put("liquidInterestOnBlockedMargin", PaperBook.round(blockedDaysAll * liquidRate / 365));
