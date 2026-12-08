@@ -10,6 +10,7 @@ import client from '../../api/client';
 import { Empty, Panel, Pill } from '../../components/ui';
 import { errorText, inr, num, pnlClass } from '../../lib/format';
 import Payoff, { legChargesAt } from './Payoff';
+import { ContractNote, Honest, Timeline, seqCash } from './TradeView';
 
 // ---------------------------------------------------------------- time (always IST)
 
@@ -97,44 +98,6 @@ function Kpi({ label, value, sub, tone }) {
     </div>
   );
 }
-
-/** Seen → filled → held → settled, drawn to scale on a log-ish track. */
-function TimingTrack({ b, m }) {
-  const t = b.trade;
-  const ageMax = Math.max(...(t.legs || []).map((l) => l.ageFilledMs ?? 0), 0);
-  return (
-    <div className="panel panel-pad">
-      <div className="label mb-3">Timing</div>
-      <div className="relative">
-        <div className="flex items-center">
-          <Dot color="var(--accent)" />
-          <div className="h-1 rounded" style={{ width: '18%', background: 'linear-gradient(90deg,var(--accent),var(--green))' }} />
-          <Dot color="var(--green)" />
-          <div className="h-1 rounded flex-1" style={{ background: 'repeating-linear-gradient(90deg,var(--green) 0 8px,transparent 8px 12px)' }} />
-          <Dot color="var(--amber)" />
-        </div>
-        <div className="grid grid-cols-3 mt-2 text-xs">
-          <div>
-            <div className="t-muted">{istDay(t.detectedAt, IST_WD)}</div>
-            <div className="font-mono font-bold t-text text-base">{istTime(t.detectedAt)}</div>
-            <div className="t-muted">seen · held ≥1.5 s on fresh quotes · {t.lotsSeen} lots shown</div>
-          </div>
-          <div className="text-center">
-            <div className="t-muted">+{t.delayMs} ms later</div>
-            <div className="font-mono font-bold t-green text-base">{istTime(t.executedAt)}</div>
-            <div className="t-muted">entry · {t.lotsFilled} lots at ask/bid · oldest quote {ms(ageMax)}</div>
-          </div>
-          <div className="text-right">
-            <div className="t-muted">{istDay(b.expiry, IST_WD)}</div>
-            <div className="font-mono font-bold t-amber text-base">15:30</div>
-            <div className="t-muted">exit · settles at expiry · held {m.days ? `${num(m.days, 1)} days` : '—'}</div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-const Dot = ({ color }) => <span className="w-3.5 h-3.5 rounded-full shrink-0" style={{ background: color, boxShadow: `0 0 0 4px color-mix(in srgb, ${color} 25%, transparent)` }} />;
 
 /** Gross edge → charges → what you keep, as proportional bars. */
 function Buildup({ m }) {
@@ -241,7 +204,7 @@ function SeqPanel({ b }) {
   const q = b.seq;
   if (!q) return <div className="text-xs t-muted">Not measured for this trade — leg-by-leg fills are recorded for executions from 8 Dec onwards.</div>;
   const legs = Array.isArray(q.legs) ? q.legs : [];
-  const sim = b.trade.realizedNet;
+  const sim = b.cashAtExpiry ?? b.trade.realizedNet;
   const diff = Number(q.net) - sim;
   return (
     <div className="space-y-2 text-xs">
@@ -270,40 +233,62 @@ function SeqPanel({ b }) {
 
 function Detail({ b, set, costs, position, stats }) {
   const lot = set.lot || 65;
+  const [tab, setTab] = useState('summary');
   const [mode, setMode] = useState(b.bookLots > 0 ? 'book' : 'filled');
   const lots = Math.max(1, mode === 'lot' ? 1 : mode === 'book' ? b.bookLots || 1 : b.trade.lotsFilled || 1);
   const m = tradeMath(b, set, lots, costs);
   const s = BOOK[b.bookStatus] || {};
   const min = (set.minNet || {})[b.trade.detector];
+  const TABS = [['summary', 'Summary'], ['note', 'Contract note & charges'], ['payoff', 'Payoff'], ['checks', 'Checks & risks']];
   return (
     <div className="p-4 space-y-4" style={{ background: 'var(--bg)', borderTop: '1px solid var(--panel-border)' }}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs t-muted"><Pill tone={s.tone}>{s.label}</Pill> <span className="ml-1">{s.why}</span></div>
-        <div className="flex gap-1">
-          {[['lot', '1 lot'], ['filled', `Filled ${b.trade.lotsFilled}`], ...(b.bookLots > 0 ? [['book', `Booked ${b.bookLots}`]] : [])].map(([k, t]) => (
-            <button key={k} type="button" className={`pill ${mode === k ? 'pill-accent' : 'pill-muted'}`} onClick={() => setMode(k)}>{t}</button>
+        <div className="flex flex-wrap gap-1 p-1 rounded-xl" style={{ background: 'var(--panel-2)' }}>
+          {TABS.map(([k, t]) => (
+            <button key={k} type="button" onClick={() => setTab(k)} className="px-3 py-1.5 rounded-lg text-xs font-bold"
+              style={{ background: tab === k ? 'var(--panel)' : 'transparent', color: tab === k ? 'var(--text)' : 'var(--muted)', boxShadow: tab === k ? 'var(--shadow)' : 'none' }}>{t}</button>
           ))}
         </div>
+        <div className="text-xs t-muted"><Pill tone={s.tone}>{s.label}</Pill> <span className="ml-1 hidden md:inline">{s.why}</span></div>
       </div>
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
-        <Kpi label="You keep at expiry" value={inr(m.cash)} tone={pnlClass(m.cash)} sub={min ? `minimum ${inr(min)}` : `${lots} lot${lots > 1 ? 's' : ''}`} />
-        <Kpi label="Per lot" value={inr(m.cash / lots)} sub={`${num(b.edgePts)} pts edge`} />
-        <Kpi label="Charges" value={inr(m.charges)} sub={`${m.gross ? Math.round((m.charges / m.gross) * 100) : 0}% of the edge`} />
-        <Kpi label={b.capitalPerLot > 0 ? 'Capital blocked' : 'Margin blocked'} value={inr(m.margin)} sub={`${num(m.days, 1)} days to expiry`} />
-        <Kpi label="Return on margin" value={pct(m.rom)} sub={`${pct(m.annual, 1)} a year`} tone={m.annual > 6.5 ? 't-green' : 't-amber'} />
-        <Kpi label="Fill vs seen" value={inr(b.trade.realizedNet)} sub={`expected ${inr(b.trade.expectedNet)}`} />
-      </div>
-      <TimingTrack b={b} m={m} />
-      <div className="grid gap-4 xl:grid-cols-3">
-        <div className="xl:col-span-2"><Payoff b={b} lot={lot} lots={lots} costs={costs} position={position} part="chart" /></div>
-        <div className="space-y-4">
+
+      {tab === 'summary' && <>
+        <Honest b={b} lot={lot} costs={costs} />
+        <Timeline b={b} position={position} />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="label">Size for the figures below</div>
+          <div className="flex gap-1">
+            {[['lot', '1 lot'], ['filled', `Filled ${b.trade.lotsFilled}`], ...(b.bookLots > 0 ? [['book', `Booked ${b.bookLots}`]] : [])].map(([k, t]) => (
+              <button key={k} type="button" className={`pill ${mode === k ? 'pill-accent' : 'pill-muted'}`} onClick={() => setMode(k)}>{t}</button>
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2">
+          <Kpi label="You keep at expiry" value={inr(m.cash)} tone={pnlClass(m.cash)} sub={`all at once · ${lots} lot${lots > 1 ? 's' : ''}${min ? ` · min ${inr(min)}` : ''}`} />
+          <Kpi label="Per lot" value={inr(m.cash / lots)} sub={`${num(b.edgePts)} pts edge`} />
+          <Kpi label="Charges" value={inr(m.charges)} sub={`${m.gross ? Math.round((m.charges / m.gross) * 100) : 0}% of the locked edge`} />
+          <Kpi label={b.capitalPerLot > 0 ? 'Capital blocked' : 'Margin blocked'} value={inr(m.margin)} sub={`${num(m.days, 1)} days to expiry`} />
+          <Kpi label="Return on margin" value={pct(m.rom)} sub={`${pct(m.annual, 1)} a year`} tone={m.annual > 6.5 ? 't-green' : 't-amber'} />
+        </div>
+        <div className="grid gap-4 lg:grid-cols-2">
           <div className="panel panel-pad"><div className="label mb-2">Where the money comes from</div><Buildup m={m} /></div>
           <div className="panel panel-pad"><div className="label mb-2">Filled leg by leg (real-order test)</div><SeqPanel b={b} /></div>
+        </div>
+      </>}
+
+      {tab === 'note' && <div className="panel panel-pad"><ContractNote b={b} lot={lot} costs={costs} position={position} /></div>}
+
+      {tab === 'payoff' && <>
+        <Payoff b={b} lot={lot} lots={lots} costs={costs} position={position} part="chart" />
+        <Payoff b={b} lot={lot} lots={lots} costs={costs} position={position} part="analysis" minNet={min} />
+      </>}
+
+      {tab === 'checks' && (
+        <div className="grid gap-4 lg:grid-cols-2">
           <div className="panel panel-pad"><div className="label mb-2">Trade validation</div><Checks b={b} /></div>
           <div className="panel panel-pad"><div className="label mb-2">Risks — what can go wrong</div><Risks b={b} stats={stats} m={{ ...m, lots }} /></div>
         </div>
-      </div>
-      <Payoff b={b} lot={lot} lots={lots} costs={costs} position={position} part="details" minNet={min} />
+      )}
     </div>
   );
 }
@@ -332,8 +317,8 @@ function Shrink({ s }) {
         left = from;
         return row;
       })}
-      <Bar2 label="Achievable with your capital" v={s.feasibleNet} from={0} to={Number(s.feasibleNet || 0)} max={max} color="var(--green)" bold />
-      {s.feasibleCashAtExpiry != null && <div className="text-[11px] t-muted">of which cash at expiry, no interest assumed: <b className={pnlClass(s.feasibleCashAtExpiry)}>{inr(s.feasibleCashAtExpiry)}</b></div>}
+      <Bar2 label="Achievable with your capital (as logged)" v={s.feasibleNet} from={0} to={Number(s.feasibleNet || 0)} max={max} color="var(--green)" bold />
+      {s.feasibleCashAtExpiry != null && <div className="text-[11px] t-muted">in cash at expiry, no interest assumed (the headline): <b className={pnlClass(s.feasibleCashAtExpiry)}>{inr(s.feasibleCashAtExpiry)}</b></div>}
     </div>
   );
 }
@@ -422,13 +407,14 @@ function Row({ b, open, onToggle }) {
       className="w-full text-left grid items-center gap-3 px-4 py-3 hover:opacity-90 grid-cols-[auto_1fr_auto_14px] sm:grid-cols-[minmax(92px,auto)_1fr_auto_auto_auto_20px]"
       style={{ background: open ? 'var(--accent-soft)' : 'transparent', borderTop: '1px solid var(--panel-border)', borderLeft: `3px solid ${s.color || 'transparent'}` }}>
       <div>
-        <div className="font-mono font-bold t-text">{istTime(t.executedAt)}</div>
+        <div className="text-[10px] uppercase font-bold tracking-wider t-muted">Entry</div>
+        <div className="font-mono font-bold t-text leading-tight">{istTime(t.executedAt)}</div>
         <div className="text-[11px] t-muted">{istDay(t.executedAt, IST_WD)}</div>
       </div>
       <div className="min-w-0">
         <div className="t-text font-semibold truncate"><span className={b.kind === 'REVERSAL' ? 't-green' : /BOX/.test(b.kind || '') ? 't-accent' : 't-amber'}>{kind}</span> {b.strike2 != null ? `${b.strike}/${b.strike2}` : b.strike ?? t.description}</div>
         <div className="text-[11px] t-muted truncate">
-          <LegsChip b={b} /> {b.expiry && <>exp {istDay(b.expiry)} · </>}{b.edgePts != null && <>{num(b.edgePts)} pts · </>}<span className="sm:hidden">{t.lotsFilled}/{t.lotsSeen} lots · </span>seen→fill {t.delayMs} ms
+          <LegsChip b={b} /> {b.expiry && <>exit {istDay(b.expiry)} 15:30 (expiry) · </>}{b.edgePts != null && <>{num(b.edgePts)} pts · </>}<span className="sm:hidden">{t.lotsFilled}/{t.lotsSeen} lots · </span>seen→fill {t.delayMs} ms
         </div>
       </div>
       <div className="text-right text-xs hidden sm:block">
@@ -436,9 +422,14 @@ function Row({ b, open, onToggle }) {
         <div className="t-muted">lots</div>
       </div>
       <div className="text-right">
-        <div className={`font-mono font-bold ${pnlClass(t.realizedNet)}`}>{inr(t.realizedNet)}</div>
-        <div className={`text-[11px] font-mono ${b.bookNet ? pnlClass(b.bookNet) : 't-muted'}`}>{b.bookLots ? `booked ${inr(b.bookNet)}` : 'not booked'}</div>
-        {b.seq && <div className={`text-[11px] font-mono ${pnlClass(b.seq.net)}`} title="Same trade filled leg by leg">leg-by-leg {inr(b.seq.net)}</div>}
+        {b.seq ? <>
+          <div className={`font-mono font-bold ${pnlClass(b.seq.net)}`} title="Filled leg by leg — closest to a live account">{inr(b.seq.net)}</div>
+          <div className="text-[10px] t-muted">leg by leg · all at once {inr(b.cashAtExpiry ?? t.realizedNet)}</div>
+        </> : <>
+          <div className={`font-mono font-bold ${pnlClass(b.cashAtExpiry ?? t.realizedNet)}`}>{inr(b.cashAtExpiry ?? t.realizedNet)}</div>
+          <div className="text-[10px] t-muted">all at once (best case)</div>
+        </>}
+        <div className={`text-[10px] font-mono ${b.bookLots ? pnlClass(b.bookedCash) : 't-muted'}`}>{b.bookLots ? `booked ${b.bookLots} lots ${inr(b.bookedCash)}` : 'not booked'}</div>
         <div className="sm:hidden mt-1"><Pill tone={s.tone}>{s.label}</Pill></div>
       </div>
       <div className="hidden sm:flex flex-col items-end gap-1">
@@ -488,7 +479,7 @@ function Hero({ data }) {
   const c = s.counts || {};
   const min = set.minNet || {};
   const raw = Number(s.rawRealized || 0);
-  const feas = Number(s.feasibleNet || 0);
+  const feas = Number(s.feasibleCashAtExpiry ?? s.feasibleNet ?? 0);
   const lotsFit = set.marginPerLot ? Math.floor(set.capital / set.marginPerLot) : 0;
   const peakPct = set.capital ? Math.min(100, (Number(s.peakMargin || 0) / set.capital) * 100) : 0;
   return (
@@ -560,7 +551,7 @@ const SORTS = {
   NEW: ['Newest first', (a, b) => epoch(b.trade.executedAt) - epoch(a.trade.executedAt)],
   OLD: ['Oldest first', (a, b) => epoch(a.trade.executedAt) - epoch(b.trade.executedAt)],
   GOT: ['Highest P&L at fill', (a, b) => b.trade.realizedNet - a.trade.realizedNet],
-  BOOK: ['Highest booked', (a, b) => (b.bookNet || 0) - (a.bookNet || 0) || b.trade.realizedNet - a.trade.realizedNet],
+  BOOK: ['Highest booked', (a, b) => (b.bookedCash || 0) - (a.bookedCash || 0) || b.trade.realizedNet - a.trade.realizedNet],
   PERLOT: ['Highest P&L per lot', (a, b) => b.trade.realizedNet / Math.max(1, b.trade.lotsFilled) - a.trade.realizedNet / Math.max(1, a.trade.lotsFilled)],
   EDGE: ['Biggest edge (pts)', (a, b) => (b.edgePts || 0) - (a.edgePts || 0)],
   LOTS: ['Most lots', (a, b) => b.trade.lotsFilled - a.trade.lotsFilled],
@@ -656,12 +647,12 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
 
   const sum = useMemo(() => {
     const filled = list.filter((b) => b.trade.lotsFilled > 0);
-    const got = filled.reduce((a, b) => a + b.trade.realizedNet, 0);
+    const got = filled.reduce((a, b) => a + (b.cashAtExpiry ?? b.trade.realizedNet), 0);
     return {
       n: list.length,
       lots: filled.reduce((a, b) => a + b.trade.lotsFilled, 0),
       got,
-      booked: list.reduce((a, b) => a + (b.bookNet || 0), 0),
+      booked: list.reduce((a, b) => a + (b.bookLots ? b.bookedCash || 0 : 0), 0),
       edge: (() => { const e = filled.filter((b) => b.edgePts != null); return e.length ? e.reduce((a, b) => a + b.edgePts, 0) / e.length : null; })(),
       perLot: filled.length ? got / Math.max(1, filled.reduce((a, b) => a + b.trade.lotsFilled, 0)) : null,
       slip: filled.length ? filled.reduce((a, b) => a + (b.trade.expectedNet - b.trade.realizedNet), 0) / filled.length : null,
@@ -680,7 +671,7 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus }) {
     for (const b of list) {
       const d = istDate(b.trade.executedAt);
       m[d] = m[d] || { n: 0, got: 0, booked: 0 };
-      m[d].n++; m[d].got += b.trade.realizedNet; m[d].booked += b.bookNet || 0;
+      m[d].n++; m[d].got += b.cashAtExpiry ?? b.trade.realizedNet; m[d].booked += b.bookLots ? b.bookedCash || 0 : 0;
     }
     return m;
   }, [list]);
@@ -789,8 +780,31 @@ export default function TradeBook({ costs }) {
   const set = useMemo(() => ({ ...(q.data?.settings || {}), minNet: q.data?.summary?.minNet || q.data?.settings?.minNet || {} }), [q.data]);
   const all = useMemo(() => {
     const seq = q.data?.sequential?.byTrade || {};
-    return (q.data?.trades || []).map((b) => (seq[b.trade.id] ? { ...b, seq: seq[b.trade.id] } : b));
-  }, [q.data]);
+    const lot = q.data?.settings?.lot || 65;
+    const st = q.data?.settings || {};
+    return (q.data?.trades || []).map((b0) => {
+      // booked lots valued in cash, charges recomputed for that size (no assumed interest)
+      const b = { ...b0, bookedCash: b0.bookLots > 0 && b0.cashAtExpiry != null ? tradeMath(b0, st, b0.bookLots, costs).cash : b0.bookNet || 0 };
+      if (!seq[b.trade.id]) return b;
+      const x = { ...b, seq: seq[b.trade.id] };
+      // one rule everywhere: cash at expiry, no assumed interest (the server's leg-by-leg figure counts it)
+      const cash = seqCash(x, lot, costs);
+      return cash == null ? x : { ...x, seq: { ...x.seq, net: cash } };
+    });
+  }, [q.data, costs]);
+  const seqSummary = useMemo(() => {
+    const t = all.filter((b) => b.seq);
+    if (!t.length) return q.data?.sequential?.summary;
+    const sim = t.reduce((a, b) => a + (b.cashAtExpiry ?? b.trade.realizedNet), 0);
+    const seq = t.reduce((a, b) => a + Number(b.seq.net), 0);
+    return {
+      trades: t.length, simultaneousNet: sim, sequentialNet: seq, keptPct: sim > 0 ? (seq / sim) * 100 : null,
+      leggingLoss: t.reduce((a, b) => a + Number(b.seq.leggingLoss || 0), 0),
+      allLegsFilled: t.filter((b) => b.seq.status === 'FILLED').length,
+      missed: t.filter((b) => b.seq.status === 'MISSED' || b.seq.status === 'NO_PRICE').length,
+      worse: t.filter((b) => Number(b.seq.net) < (b.cashAtExpiry ?? b.trade.realizedNet) - 1).length,
+    };
+  }, [all, q.data]);
   const pq = useQuery({ queryKey: ['mispricing-positions'], queryFn: () => client.get('/mispricing/positions', { params: { days: 30 } }).then((r) => r.data), refetchInterval: 10000 });
   const posByTrade = useMemo(() => Object.fromEntries((pq.data?.positions || []).filter((p) => p.trade_id).map((p) => [p.trade_id, p])), [pq.data]);
   const pick = (b) => {
@@ -812,7 +826,7 @@ export default function TradeBook({ costs }) {
       {q.isError && <Panel><div className="t-red text-sm">{errorText(q.error)}</div></Panel>}
       {q.data && (
         <>
-          <Hero data={q.data} />
+          <Hero data={{ ...q.data, sequential: { ...(q.data.sequential || {}), summary: seqSummary } }} />
           <div className="grid gap-4 xl:grid-cols-2">
             <Panel title="When trades happened (IST)" right={<span className="text-[11px] t-muted">dot size = lots · colour = outcome · click a dot</span>}>
               <TimingMap trades={all} onPick={pick} />

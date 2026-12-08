@@ -453,7 +453,7 @@ export default function Payoff({ b, lot, lots, costs, position, part = 'all', mi
         {view === 'table' && <Scenarios m={m} />}
       </div>}
       {part !== 'chart' && <>
-        <div className="panel panel-pad"><div className="label mb-2">Legs — entry and exit, price and time</div><LegSheet m={m} b={b} lots={lots} lot={lot} position={position} /></div>
+        {part !== 'analysis' && <div className="panel panel-pad"><div className="label mb-2">Legs — entry and exit, price and time</div><LegSheet m={m} b={b} lots={lots} lot={lot} position={position} /></div>}
         <div className="panel panel-pad"><div className="label mb-2">Does it work on fewer lots?</div><LotEconomics m={m} costs={costs} lot={lot} minNet={minNet} filledLots={b.trade.lotsFilled} /></div>
         <div className="panel panel-pad"><div className="label mb-2">Check the maths</div><MathCheck m={m} b={b} costs={costs} lots={lots} lot={lot} /></div>
       </>}
