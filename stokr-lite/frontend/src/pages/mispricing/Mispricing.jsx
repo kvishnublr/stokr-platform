@@ -13,6 +13,7 @@ const NAMES = {
   SETTLEMENT: 'Expiry settlement gap',
   IV_OUTLIER: 'Off the vol smile',
   MAKER_BOX: 'Box via resting limit',
+  BAND: 'Band lock (expiry day)',
 };
 const HOW = {
   BOX: 'Four options that lock K2−K1 at expiry. Risk-free when all legs fill.',
@@ -20,8 +21,9 @@ const HOW = {
   SETTLEMENT: 'Expiry day after 15:00: settlement is the 15:00–15:30 average, not the live index.',
   IV_OUTLIER: 'One strike off the fitted smile. Relative value, not risk-free — shown, never paper-traded.',
   MAKER_BOX: 'A virtual limit on the widest leg; filled when the market reaches it.',
+  BAND: 'Expiry day: an in-the-money call and an in-the-money put bought together pay exactly the strike gap at settlement; bought for less, the difference is locked. No selling, no exit order.',
 };
-const COLORS = { BOX: 'var(--accent)', CONVERSION: 'var(--green)', SETTLEMENT: 'var(--amber)', IV_OUTLIER: 'var(--muted)', MAKER_BOX: 'var(--accent-2)' };
+const COLORS = { BOX: 'var(--accent)', CONVERSION: 'var(--green)', SETTLEMENT: 'var(--amber)', IV_OUTLIER: 'var(--muted)', MAKER_BOX: 'var(--accent-2)', BAND: 'var(--green)' };
 const hhmmss = istTime;
 const ageText = (ms) => (ms < 1000 ? `${ms} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`);
 

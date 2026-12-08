@@ -86,6 +86,13 @@ public class MispricingMonitor {
     double minNetConversion;
     @Value("${stokr.mispricing.min-net-settlement:500}")
     double minNetSettlement;
+    /** Band lock (expiry day): minimum net, and how far each strike must be from the index (wider before 15:00). */
+    @Value("${stokr.mispricing.min-net-band:300}")
+    double minNetBand;
+    @Value("${stokr.mispricing.band-distance-window:100}")
+    double bandDistanceWindow;
+    @Value("${stokr.mispricing.band-distance-day:300}")
+    double bandDistanceDay;
     @Value("${stokr.mispricing.min-net-iv:500}")
     double minNetIv;
     @Value("${stokr.mispricing.exec-delay-ms:700}")
@@ -191,6 +198,7 @@ public class MispricingMonitor {
         t.put(Detection.BOX, minNetBox);
         t.put(Detection.CONVERSION, minNetConversion);
         t.put(Detection.SETTLEMENT, minNetSettlement);
+        t.put(Detection.BAND, minNetBand);
         t.put(Detection.IV_OUTLIER, minNetIv);
         t.put(Detection.MAKER_BOX, minNetBox);
         return t;
@@ -303,6 +311,8 @@ public class MispricingMonitor {
             if (boxesEnabled) all.addAll(Detectors.boxes(chain, e, k, rate, boxMaxWidth, maxLots));
             all.addAll(Detectors.conversions(chain, e, k, rate, maxLots));
             all.addAll(Detectors.ivOutliers(chain, e, rate, ivMinVolPts, k, maxLots));
+            if (e.date().equals(today))   // expiry day: band locks, strikes kept further away before the settlement window
+                all.addAll(Detectors.bandLocks(chain, e, spot, now.toLocalTime().isBefore(SETTLE_START) ? bandDistanceDay : bandDistanceWindow, k, maxLots));
             if (e.date().equals(today) && !now.toLocalTime().isBefore(SETTLE_START)) {
                 Detectors.Settlement st = settlementNow(now, spot);
                 if (st != null) {

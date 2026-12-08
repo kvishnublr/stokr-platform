@@ -17,6 +17,8 @@ public record Detection(String detector, String key, String description, double 
     public static final String SETTLEMENT = "SETTLEMENT";
     public static final String IV_OUTLIER = "IV_OUTLIER";
     public static final String MAKER_BOX = "MAKER_BOX";
+    /** Expiry day: an in-the-money call and an in-the-money put bought together pay the strike gap at settlement. */
+    public static final String BAND = "BAND";
 
     /** @param weight points per unit of price (1 for options; the discount factor for a future held to expiry) */
     public record LegSpec(String symbol, boolean buy, boolean future, double weight, double price, long qty) {

@@ -150,6 +150,37 @@ public final class Detectors {
         return out;
     }
 
+    // ------------------------------------------------------------------ expiry-day band lock
+
+    /**
+     * On the expiry day: buy a call at Kc below the index and a put at Kp above it. If NIFTY settles anywhere between them,
+     * together they pay exactly Kp - Kc (call S - Kc plus put Kp - S), so buying both for less than that, after charges and
+     * the exercise STT on the gap, locks the difference without selling anything (no margin) and without an exit order.
+     * Both strikes must be at least {@code minDistance} from the index so settlement cannot leave the band.
+     */
+    public static List<Detection> bandLocks(Chain c, Chain.Expiry e, double spot, double minDistance, OptionCosts k, int maxLots) {
+        List<Detection> out = new ArrayList<>();
+        List<Chain.Strike> s = new ArrayList<>(e.strikes().values());
+        for (Chain.Strike lo : s) {
+            if (lo.strike() > spot - minDistance || !lo.call().ok()) continue;
+            for (Chain.Strike hi : s) {
+                if (hi.strike() < spot + minDistance || !hi.put().ok()) continue;
+                double width = hi.strike() - lo.strike();
+                Map<String, Object> d = new LinkedHashMap<>();
+                d.put("expiry", e.date().toString());
+                d.put("width", width);
+                d.put("band", (int) lo.strike() + "-" + (int) hi.strike());
+                d.put("distanceBelow", round(spot - lo.strike()));
+                d.put("distanceAbove", round(hi.strike() - spot));
+                String pair = (int) lo.strike() + "/" + (int) hi.strike();
+                Detection t = ticket(Detection.BAND, "BAND " + e.date() + " " + pair, "Band " + pair, width, k.exercise(width, c.lot()),
+                        List.of(buy(lo.call(), false, 1), buy(hi.put(), false, 1)), c.lot(), maxLots, d, k);
+                if (t != null) out.add(t);
+            }
+        }
+        return out;
+    }
+
     // ------------------------------------------------------------------ IV smile outliers
 
     /**

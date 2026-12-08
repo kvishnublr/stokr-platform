@@ -82,6 +82,30 @@ function Day({ d, capital, margin }) {
   );
 }
 
+/** Band locks taken on paper: bought call + bought put of the expiring series, scored at the official settlement. */
+function BandLocks({ rows }) {
+  return (
+    <div className="mb-6 rounded-xl p-3" style={{ background: 'var(--panel-2)' }}>
+      <div className="label mb-1">Band locks · near risk-free</div>
+      <div className="text-[11px] t-muted mb-2">Buy a call well below the index and a put well above it on the expiry day: together they pay exactly the strike gap at settlement wherever NIFTY settles inside the band. Bought for less than the gap after charges and exercise STT, the difference is locked. Started 9 Dec — first results on the next expiry.</div>
+      {!rows.length ? <div className="text-xs t-muted">None yet.</div> : (
+        <div className="overflow-x-auto">
+          <table className="table-crystal text-xs whitespace-nowrap">
+            <thead><tr><th>Expiry</th><th>Time</th><th>Band</th><th className="text-right">Call @</th><th className="text-right">Put @</th><th className="text-right">Lots</th><th className="text-right">Premium</th><th className="text-right">Locked at fill</th><th className="text-right">Leg by leg</th><th className="text-right">At settlement</th></tr></thead>
+            <tbody>{rows.map((r, i) => (
+              <tr key={i}><td>{dayOf(r.day)}</td><td className="font-mono">{String(r.at).slice(0, 8)}</td><td className="t-text">{r.band}</td>
+                <td className="text-right font-mono">{num(r.callPrice, 2)}</td><td className="text-right font-mono">{num(r.putPrice, 2)}</td><td className="text-right">{r.lots}</td>
+                <td className="text-right font-mono t-muted">{inr(r.premiumPaid)}</td><td className={`text-right font-mono ${pnlClass(r.lockedAtFill)}`}>{inr(r.lockedAtFill)}</td>
+                <td className={`text-right font-mono ${pnlClass(r.legByLeg)}`}>{r.legByLeg == null ? '—' : inr(r.legByLeg)}</td>
+                <td className={`text-right font-mono font-bold ${pnlClass(r.actual)}`}>{r.actual == null ? '—' : inr(r.actual)}</td></tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function ExpiryPanel() {
   const q = useQuery({ queryKey: ['mispricing-expiry-study'], queryFn: () => client.get('/mispricing/expiry-study', { params: { days: 60 } }).then((r) => r.data), refetchInterval: 60000 });
   const sw = q.data?.settlementWindow;
@@ -94,6 +118,7 @@ export default function ExpiryPanel() {
         cash at 15:30. Scored at the official NSE settlement after all charges and exercise STT. <b className="t-text">Not risk-free</b>: the remaining part of the
         average can still move — later entries carry less of that risk. Repeat sightings of the same option are counted once.
       </div>
+      <BandLocks rows={q.data?.bandLocks || []} />
       {!days.length ? <Empty>No expiry-day settlement trades yet.</Empty> : (
         <div className="space-y-6">{days.map((d) => <Day key={d.day} d={d} capital={sw.capital} margin={sw.shortMarginPct} />)}</div>
       )}

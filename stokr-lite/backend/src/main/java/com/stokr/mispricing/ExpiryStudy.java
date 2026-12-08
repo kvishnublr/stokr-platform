@@ -109,4 +109,46 @@ public final class ExpiryStudy {
         }
         return out;
     }
+
+    private static final Pattern BAND_DESC = Pattern.compile("(?i)band\\s+(\\d+)/(\\d+)");
+
+    /**
+     * A band lock (bought call at Kc + bought put at Kp, both expiring) valued at settlement {@code s}: each option pays its
+     * intrinsic value and pays exercise STT on it. Inside the band the pair pays exactly Kp - Kc.
+     */
+    public static Scored scoreBand(String description, double callPrice, double putPrice, int lots, int lot, double s, OptionCosts k) {
+        Matcher m = BAND_DESC.matcher(description == null ? "" : description);
+        if (!m.find() || lots < 1) return null;
+        int kc = Integer.parseInt(m.group(1)), kp = Integer.parseInt(m.group(2));
+        int units = lots * lot;
+        double pc = Math.max(0, s - kc), pp = Math.max(0, kp - s);
+        double charges = k.option(true, callPrice, units) + k.option(true, putPrice, units);
+        double exercise = (k.exercise(pc, lot) + k.exercise(pp, lot)) * lots;
+        double net = (pc + pp - callPrice - putPrice) * units - charges - exercise;
+        return new Scored(true, kc, "BAND", callPrice + putPrice, units, s, pc + pp, charges, exercise, net);
+    }
+
+    /** Best band lock in one snapshot: call strike, put strike, the two asks and the net for one lot. */
+    public record BandQuote(int kc, int kp, double callAsk, double putAsk, double netPerLot) {
+    }
+
+    /**
+     * Scans one moment's asks for the most profitable band lock: calls at least {@code minDistance} below the index, puts
+     * at least that far above, net for one lot after both buy charges and exercise STT on the gap. Null if none is positive.
+     */
+    public static BandQuote bestBand(java.util.Map<Integer, Double> callAsk, java.util.Map<Integer, Double> putAsk, double spot,
+                                     double minDistance, int lot, OptionCosts k) {
+        BandQuote best = null;
+        for (var c : callAsk.entrySet()) {
+            if (c.getKey() > spot - minDistance || c.getValue() == null || c.getValue() <= 0) continue;
+            for (var p : putAsk.entrySet()) {
+                if (p.getKey() < spot + minDistance || p.getValue() == null || p.getValue() <= 0) continue;
+                double width = p.getKey() - c.getKey();
+                double net = (width - c.getValue() - p.getValue()) * lot - k.option(true, c.getValue(), lot) - k.option(true, p.getValue(), lot)
+                        - k.exercise(width, lot);
+                if (net > 0 && (best == null || net > best.netPerLot())) best = new BandQuote(c.getKey(), p.getKey(), c.getValue(), p.getValue(), net);
+            }
+        }
+        return best;
+    }
 }

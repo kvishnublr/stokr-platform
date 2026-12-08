@@ -494,6 +494,38 @@ public class MispricingController {
         sw.put("days", dayRows);
         m.put("settlementWindow", sw);
 
+        // band locks taken on paper (bought call + bought put of the expiring series), scored at the official settlement
+        List<Map<String, Object>> bandRows = new ArrayList<>();
+        Map<LocalDate, java.util.Set<String>> bandSeen = new java.util.HashMap<>();
+        for (Map<String, Object> r : jdbc.queryForList("""
+                SELECT id, day, description, executed_at, lots_seen, lots_filled, expected_net, realized_net, status, legs, seq_net
+                FROM mispricing_trades WHERE day >= ? AND detector = 'BAND' AND rule = 'fresh-legs' AND lots_filled > 0 ORDER BY executed_at""", from)) {
+            LocalDate day = ((Date) r.get("day")).toLocalDate();
+            PaperBook.Trade t = toTrade(withDetector(r));
+            if (t.legs().size() < 2 || !bandSeen.computeIfAbsent(day, x -> new java.util.HashSet<>()).add(t.description())) continue;
+            Double s = settle.get(day);
+            if (s == null) {
+                Double proxy = ExpiryStudy.settlementAverage(bars.minuteBars("NIFTY_50", day.atTime(14, 59), day.atTime(15, 31)));
+                s = officialSettlement(day, proxy);
+                if (s == null) s = proxy;
+            }
+            ExpiryStudy.Scored sc = s == null ? null : ExpiryStudy.scoreBand(t.description(), t.legs().get(0).filled(), t.legs().get(1).filled(), t.lotsFilled(), 65, s, k);
+            Map<String, Object> v = new LinkedHashMap<>();
+            v.put("day", day.toString());
+            v.put("at", t.executedAt().toLocalTime().toString());
+            v.put("band", t.description());
+            v.put("callPrice", t.legs().get(0).filled());
+            v.put("putPrice", t.legs().get(1).filled());
+            v.put("lots", t.lotsFilled() + "/" + t.lotsSeen());
+            v.put("lockedAtFill", PaperBook.round(t.realizedNet()));
+            v.put("legByLeg", r.get("seq_net"));
+            v.put("settlement", s == null ? null : PaperBook.round(s));
+            v.put("actual", sc == null ? null : PaperBook.round(sc.net()));
+            v.put("premiumPaid", PaperBook.round((t.legs().get(0).filled() + t.legs().get(1).filled()) * 65 * t.lotsFilled()));
+            bandRows.add(v);
+        }
+        m.put("bandLocks", bandRows);
+
         // (2) same-day expiry vs other days
         m.put("gaps", jdbc.queryForList("""
                 SELECT detector, (substring(event_key from '\\d{4}-\\d{2}-\\d{2}')::date = day) AS same_day,
@@ -556,5 +588,59 @@ public class MispricingController {
             if (seen.add((i.buy() ? "B " : "S ") + i.strike() + i.type())) out.add(i);
         }
         return out;
+    }
+
+    /**
+     * Band locks in the recorded past: on every expiry day the core recorder has minute bid/ask for, scans each minute for
+     * a call at least {@code distance} below the index plus a put at least that far above whose two asks cost less than
+     * the strike gap after charges and exercise STT. Size is not recorded, so results are per lot and an upper bound.
+     */
+    @GetMapping("/api/mispricing/band-history")
+    public Map<String, Object> bandHistory(@RequestParam(defaultValue = "90") int days, @RequestParam(defaultValue = "100") double distance) {
+        LocalDate fromDay = LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1));
+        OptionCosts k = monitor.costs();
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Date ed : jdbc.queryForList("""
+                SELECT DISTINCT expiry FROM option_quote_snapshots WHERE expiry >= ? AND CAST(ts AS DATE) = expiry ORDER BY expiry""",
+                Date.class, Date.valueOf(fromDay))) {
+            LocalDate d = ed.toLocalDate();
+            Map<java.time.LocalDateTime, Double> spot = new java.util.HashMap<>();
+            for (com.stokr.core.model.Bar b : bars.minuteBars("NIFTY_50", d.atTime(9, 0), d.atTime(15, 31))) spot.put(b.time().withSecond(0).withNano(0), b.close());
+            Map<java.time.LocalDateTime, Map<Integer, Double>> calls = new java.util.TreeMap<>(), puts = new java.util.TreeMap<>();
+            jdbc.query("""
+                    SELECT ts, strike, option_type, ask FROM option_quote_snapshots WHERE expiry = ? AND CAST(ts AS DATE) = expiry AND ask > 0""", rs -> {
+                java.time.LocalDateTime ts = rs.getTimestamp("ts").toLocalDateTime().withSecond(0).withNano(0);
+                ("CE".equals(rs.getString("option_type")) ? calls : puts).computeIfAbsent(ts, x -> new java.util.HashMap<>()).put(rs.getInt("strike"), rs.getDouble("ask"));
+            }, ed);
+            int minutes = 0, hits = 0, hitsWindow = 0;
+            double bestNet = 0;
+            List<Map<String, Object>> examples = new ArrayList<>();
+            for (var e : calls.entrySet()) {
+                Double sp = spot.get(e.getKey());
+                Map<Integer, Double> pu = puts.get(e.getKey());
+                if (sp == null || pu == null) continue;
+                minutes++;
+                ExpiryStudy.BandQuote bq = ExpiryStudy.bestBand(e.getValue(), pu, sp, distance, 65, k);
+                if (bq == null) continue;
+                hits++;
+                if (!e.getKey().toLocalTime().isBefore(java.time.LocalTime.of(15, 0))) hitsWindow++;
+                bestNet = Math.max(bestNet, bq.netPerLot());
+                if (examples.size() < 15) examples.add(Map.of("at", e.getKey().toLocalTime().toString(), "spot", sp, "band", bq.kc() + "/" + bq.kp(),
+                        "callAsk", bq.callAsk(), "putAsk", bq.putAsk(), "netPerLot", PaperBook.round(bq.netPerLot())));
+            }
+            Map<String, Object> v = new LinkedHashMap<>();
+            v.put("expiry", d.toString());
+            v.put("minutesWithQuotes", minutes);
+            v.put("minutesWithLock", hits);
+            v.put("minutesWithLockAfter1500", hitsWindow);
+            v.put("bestNetPerLot", PaperBook.round(bestNet));
+            v.put("examples", examples);
+            out.add(v);
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("distance", distance);
+        m.put("note", "minute snapshots, no size: per lot and an upper bound; a real order may find less");
+        m.put("expiries", out);
+        return m;
     }
 }

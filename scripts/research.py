@@ -442,6 +442,19 @@ def report(days=60):
         except Exception as e5:
             print("   expiry study: unavailable", e5)
         try:
+            bh = call("GET", "/api/mispricing/band-history?days=120&distance=100")
+            print(f"   BAND HISTORY (distance {bh.get('distance')}, {bh.get('note')}):")
+            for e_ in bh.get("expiries") or []:
+                print(f"     {e_['expiry']}: minutes {e_['minutesWithQuotes']} with lock {e_['minutesWithLock']} (after 15:00 {e_['minutesWithLockAfter1500']}) best/lot {e_['bestNetPerLot']}")
+                for x_ in (e_.get("examples") or [])[:6]:
+                    print(f"       {x_}")
+            bh3 = call("GET", "/api/mispricing/band-history?days=120&distance=300")
+            print(f"   BAND HISTORY distance 300: " + "; ".join(f"{e_['expiry']} {e_['minutesWithLock']}/{e_['minutesWithQuotes']} best {e_['bestNetPerLot']}" for e_ in bh3.get("expiries") or []))
+            for b_ in (call("GET", "/api/mispricing/expiry-study?days=30").get("bandLocks") or [])[:20]:
+                print(f"     band trade {b_}")
+        except Exception as e7:
+            print("   band history: unavailable", e7)
+        try:
             mg = call("GET", "/api/mispricing/margin")
             print(f"   margin for a 1-lot reversal (Zerodha calculator): {mg}"[:400])
         except Exception as e2:
