@@ -31,6 +31,7 @@ public class MispricingController {
     private final KiteMargins margins;
     private final CoreSettings coreSettings;
     private final PaperPositions positions;
+    private final com.stokr.core.data.MarketDataStore bars;
     private final ObjectMapper json = new ObjectMapper();
 
     /** Zerodha's final margin per reversal lot, refreshed at most every 30 minutes. */
@@ -358,5 +359,88 @@ public class MispricingController {
         m.put("live", monitor.live().get("state"));
         m.put("marks", out);
         return m;
+    }
+
+    /**
+     * Expiry-day study. (1) Settlement-window trades scored at the actual settlement (NIFTY minute-close average
+     * 15:00-15:29). (2) Gaps and paper fills on days where the contract expires that same day (settles at 15:30, so no exit
+     * order and no exit costs) against all other days, per detector.
+     */
+    @GetMapping("/api/mispricing/expiry-study")
+    public Map<String, Object> expiryStudy(@RequestParam(defaultValue = "30") int days) {
+        Date from = Date.valueOf(LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1)));
+        OptionCosts k = monitor.costs();
+        Map<String, Object> m = new LinkedHashMap<>();
+
+        // (1) settlement window
+        Map<LocalDate, Double> settle = new java.util.TreeMap<>();
+        List<Map<String, Object>> scored = new ArrayList<>();
+        double total = 0, expected = 0;
+        int wins = 0, n = 0;
+        for (Map<String, Object> r : jdbc.queryForList("""
+                SELECT id, day, description, executed_at, lots_seen, lots_filled, expected_net, realized_net, status, legs
+                FROM mispricing_trades WHERE day >= ? AND detector = 'SETTLEMENT' AND rule = 'fresh-legs' ORDER BY executed_at""", from)) {
+            LocalDate day = ((Date) r.get("day")).toLocalDate();
+            Double s = settle.computeIfAbsent(day, d -> ExpiryStudy.settlementAverage(bars.minuteBars("NIFTY_50", d.atTime(14, 59), d.atTime(15, 31))));
+            PaperBook.Trade t = toTrade(r.containsKey("detector") ? r : withDetector(r));
+            int lots = t.lotsFilled();
+            double filled = t.legs().isEmpty() ? 0 : t.legs().get(0).filled();
+            ExpiryStudy.Scored sc = s == null || lots < 1 ? null : ExpiryStudy.score(t.description(), filled, lots, 65, s, k);
+            Map<String, Object> v = new LinkedHashMap<>();
+            v.put("id", t.id());
+            v.put("day", day.toString());
+            v.put("at", t.executedAt().toString());
+            v.put("description", t.description());
+            v.put("lots", lots + "/" + t.lotsSeen());
+            v.put("expectedAtFill", PaperBook.round(t.realizedNet()));
+            v.put("settlement", s == null ? null : PaperBook.round(s));
+            v.put("actual", sc == null ? null : PaperBook.round(sc.net()));
+            scored.add(v);
+            if (sc != null) {
+                n++;
+                total += sc.net();
+                expected += t.realizedNet();
+                if (sc.net() > 0) wins++;
+            }
+        }
+        Map<String, Object> sw = new LinkedHashMap<>();
+        sw.put("trades", scored.size());
+        sw.put("scored", n);
+        sw.put("wins", wins);
+        sw.put("actualNet", PaperBook.round(total));
+        sw.put("expectedAtFill", PaperBook.round(expected));
+        sw.put("settlements", settle.entrySet().stream().map(e -> Map.of("day", e.getKey().toString(), "settlement", e.getValue() == null ? "no bars" : PaperBook.round(e.getValue()))).toList());
+        sw.put("detail", scored.size() > 80 ? scored.subList(scored.size() - 80, scored.size()) : scored);
+        m.put("settlementWindow", sw);
+
+        // (2) same-day expiry vs other days
+        m.put("gaps", jdbc.queryForList("""
+                SELECT detector, (substring(event_key from '\\d{4}-\\d{2}-\\d{2}')::date = day) AS same_day,
+                       count(*) AS gaps, count(*) FILTER (WHERE extract(epoch FROM last_at - first_at) >= ?) AS catchable,
+                       round((percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM last_at - first_at)))::numeric, 2) AS median_seconds,
+                       round(avg(best_net)::numeric) AS avg_best_net, count(DISTINCT day) AS days
+                FROM mispricing_events WHERE day >= ? AND detector IN ('CONVERSION','BOX') AND event_key ~ '\\d{4}-\\d{2}-\\d{2}'
+                GROUP BY 1, 2 ORDER BY 1, 2""", CATCHABLE_SECONDS, from));
+        m.put("fills", jdbc.queryForList("""
+                SELECT detector, (substring(description from '\\d{4}-\\d{2}-\\d{2}')::date = day) AS same_day,
+                       count(*) AS trades, count(DISTINCT day) AS days,
+                       round(avg(lots_filled::numeric / NULLIF(lots_seen, 0)) * 100) AS fill_pct,
+                       round(sum(realized_net)::numeric) AS at_fill, round(sum(expected_net)::numeric) AS seen,
+                       count(*) FILTER (WHERE seq_net IS NOT NULL) AS seq_trades, round(coalesce(sum(seq_net), 0)::numeric) AS seq_net,
+                       count(*) FILTER (WHERE seq_net > 0) AS seq_positive
+                FROM mispricing_trades WHERE day >= ? AND rule = 'fresh-legs' AND detector IN ('CONVERSION','BOX')
+                  AND description ~ '\\d{4}-\\d{2}-\\d{2}'
+                GROUP BY 1, 2 ORDER BY 1, 2""", from));
+        m.put("note", "same_day = the contract expires that day, so it settles at 15:30 with no exit order. at_fill and seq_net are "
+                + "as logged (seq_net counts 6.5%/yr on premium); settlement-window actuals are cash at the real settlement.");
+        return m;
+    }
+
+    private static Map<String, Object> withDetector(Map<String, Object> r) {
+        Map<String, Object> c = new LinkedHashMap<>(r);
+        c.put("detector", "SETTLEMENT");
+        c.put("detected_at", r.get("executed_at"));
+        c.putIfAbsent("delay_ms", 0);
+        return c;
     }
 }

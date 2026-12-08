@@ -414,6 +414,19 @@ def report(days=60):
         except Exception as e4:
             print("   positions: unavailable", e4)
         try:
+            ex = call("GET", "/api/mispricing/expiry-study?days=30")
+            sw = ex.get("settlementWindow") or {}
+            print(f"   EXPIRY STUDY settlement window: trades {sw.get('trades')} scored {sw.get('scored')} wins {sw.get('wins')} "
+                  f"actual {sw.get('actualNet')} vs expected at fill {sw.get('expectedAtFill')} settlements {sw.get('settlements')}")
+            for d_ in (sw.get("detail") or [])[-25:]:
+                print(f"     settle {d_['at'][5:19]} {d_['description'][:38]:38} lots {d_['lots']:6} at fill {d_['expectedAtFill']} -> actual {d_['actual']} (S {d_['settlement']})")
+            for g_ in ex.get("gaps") or []:
+                print(f"     gaps  {g_}")
+            for f_ in ex.get("fills") or []:
+                print(f"     fills {f_}")
+        except Exception as e5:
+            print("   expiry study: unavailable", e5)
+        try:
             mg = call("GET", "/api/mispricing/margin")
             print(f"   margin for a 1-lot reversal (Zerodha calculator): {mg}"[:400])
         except Exception as e2:
