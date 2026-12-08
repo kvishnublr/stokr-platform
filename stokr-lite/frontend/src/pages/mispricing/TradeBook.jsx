@@ -452,7 +452,12 @@ function Row({ b, open, onToggle, mark }) {
         </div>
         <div>
           <div className="text-[10px] uppercase font-bold tracking-wider t-muted">Locked · max at expiry</div>
-          <div className={`font-mono font-extrabold ${pnlClass(locked)}`}>{inr(locked)}</div>
+          <div className={`font-mono font-extrabold ${pnlClass(locked)}`}>{inr(locked)} <span className="text-[10px] font-sans font-bold t-green">net</span></div>
+          {b.charges != null && b.cashAtExpiry != null && (
+            <div className="text-[10px] t-muted font-mono" title="Gross locked by the fills minus brokerage, exchange, SEBI, GST, stamp, STT on all legs and exercise STT at settlement">
+              {inr(b.cashAtExpiry + b.charges)} − {inr(b.charges)} charges
+            </div>
+          )}
           <div className="text-[11px] t-muted">{b.expiry ? `${istDay(b.expiry)} 15:30 · ${untilText(left)}` : '—'}</div>
         </div>
         <div>
@@ -786,7 +791,7 @@ function Executions({ all, set, costs, posByTrade, open, setOpen, focus, marks =
       </div>
 
       <div className="px-4 py-2 text-[11px] t-muted grid gap-1 md:grid-cols-3" style={{ background: 'var(--panel-2)', borderTop: '1px solid var(--panel-border)' }}>
-        <span><b className="t-text">Locked · max at expiry</b> — cash the trade pays if held to its expiry (15:30), at any NIFTY level, after all charges. This is the most it can make.</span>
+        <span><b className="t-text">Locked · max at expiry</b> — net cash the trade pays if held to its expiry (15:30), at any NIFTY level: gross locked by the fills minus every charge on all legs (brokerage, exchange, SEBI, GST, stamp, STT incl. the future) and exercise STT. This is the most it can make; below ₹1,000 net it is not booked.</span>
         <span><b className="t-text">If closed now</b> — exiting every leg at the live bid/ask after charges. Usually negative: closing pays the spread again plus STT on the future (~₹850 a lot), so these are held to expiry.</span>
         <span><b className="t-text">Red notes</b> — the gap had closed by the fill (0.7 s after seen), so entering would have locked a loss. Shown so nothing is hidden.</span>
       </div>
