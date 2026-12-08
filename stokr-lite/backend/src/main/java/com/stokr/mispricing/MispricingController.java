@@ -379,7 +379,6 @@ public class MispricingController {
         // (1) settlement window: distinct trades (first per option and side per day) scored at the official settlement
         Map<LocalDate, Double> settle = new java.util.TreeMap<>();
         Map<LocalDate, String> source = new java.util.TreeMap<>();
-        java.util.Set<String> seen = new java.util.HashSet<>();
         List<ExpiryStudy.Item> items = new ArrayList<>();
         int raw = 0;
         for (Map<String, Object> r : jdbc.queryForList("""
@@ -403,8 +402,7 @@ public class MispricingController {
             });
             if (s == null) continue;
             PaperBook.Trade t = toTrade(withDetector(r));
-            String key = day + " " + t.description().replaceAll("\\s*\\(.*", "");
-            if (!seen.add(key) || t.legs().isEmpty()) continue;
+            if (t.legs().isEmpty()) continue;
             ExpiryStudy.Scored sc = ExpiryStudy.score(t.description(), t.legs().get(0).filled(), t.lotsFilled(), 65, s, k);
             if (sc == null) continue;
             items.add(new ExpiryStudy.Item(day, t.executedAt(), t.description(), sc.buy(), sc.strike(), sc.type(), sc.price(), t.lotsFilled(), s));
@@ -413,7 +411,8 @@ public class MispricingController {
         List<Map<String, Object>> dayRows = new ArrayList<>();
         for (Map.Entry<LocalDate, Double> e : settle.entrySet()) {
             LocalDate d = e.getKey();
-            List<ExpiryStudy.Item> di = items.stream().filter(i -> i.day().equals(d)).toList();
+            List<ExpiryStudy.Item> dayAll = items.stream().filter(i -> i.day().equals(d)).toList();
+            List<ExpiryStudy.Item> di = firstPerOption(dayAll, java.time.LocalTime.of(15, 0), java.time.LocalTime.of(15, 31));
             Map<String, Object> v = new LinkedHashMap<>();
             v.put("day", d.toString());
             v.put("settlement", e.getValue() == null ? null : PaperBook.round(e.getValue()));
@@ -437,10 +436,7 @@ public class MispricingController {
             // entry-time buckets: later = more of the average already fixed
             List<Map<String, Object>> buckets = new ArrayList<>();
             for (int[] w : new int[][]{{0, 10}, {10, 20}, {20, 30}}) {
-                List<ExpiryStudy.Item> bi = di.stream().filter(i -> {
-                    int mn = i.at().getMinute();
-                    return i.at().getHour() == 15 && mn >= w[0] && mn < w[1];
-                }).toList();
+                List<ExpiryStudy.Item> bi = firstPerOption(dayAll, java.time.LocalTime.of(15, w[0]), java.time.LocalTime.of(15, w[1] == 30 ? 30 : w[1]).plusSeconds(w[1] == 30 ? 60 : 0));
                 double bn = 0, worst = 0;
                 int bw = 0;
                 for (ExpiryStudy.Item i : bi) {
@@ -455,7 +451,8 @@ public class MispricingController {
             v.put("byEntryTime", buckets);
             // what the capital could actually have taken
             for (String[] c : new String[][]{{"from1500", "15:00"}, {"from1515", "15:15"}}) {
-                List<ExpiryStudy.Booked> bk = ExpiryStudy.replay(di, capital, shortMarginPct, 65, java.time.LocalTime.parse(c[1]), k);
+                List<ExpiryStudy.Item> from0 = firstPerOption(dayAll, java.time.LocalTime.parse(c[1]), java.time.LocalTime.of(15, 31));
+                List<ExpiryStudy.Booked> bk = ExpiryStudy.replay(from0, capital, shortMarginPct, 65, java.time.LocalTime.parse(c[1]), k);
                 Map<String, Object> rb = new LinkedHashMap<>();
                 rb.put("taken", bk.stream().filter(x -> x.lots() > 0).count());
                 rb.put("lots", bk.stream().mapToInt(ExpiryStudy.Booked::lots).sum());
@@ -525,5 +522,17 @@ public class MispricingController {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** First sighting of each option and side whose entry time is in [from, to): later sightings are the same opportunity. */
+    static List<ExpiryStudy.Item> firstPerOption(List<ExpiryStudy.Item> items, java.time.LocalTime from, java.time.LocalTime to) {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        List<ExpiryStudy.Item> out = new ArrayList<>();
+        for (ExpiryStudy.Item i : items) {
+            java.time.LocalTime t = i.at().toLocalTime();
+            if (t.isBefore(from) || !t.isBefore(to)) continue;
+            if (seen.add((i.buy() ? "B " : "S ") + i.strike() + i.type())) out.add(i);
+        }
+        return out;
     }
 }
