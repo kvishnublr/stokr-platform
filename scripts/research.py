@@ -422,7 +422,7 @@ def report(days=60):
                       f"(S-2 {d_['ifSettlement2ptsLower']}, S+2 {d_['ifSettlement2ptsHigher']}) bet-higher {d_['betHigherShare']}%")
                 for b_ in d_.get("byEntryTime") or []:
                     print(f"       entry {b_}")
-                for c_ in ("from1500", "from1515"):
+                for c_ in ("from1500", "from1515", "mid1510buy", "from1510buy"):
                     rb = d_.get(c_) or {}
                     print(f"       capital {c_}: taken {rb.get('taken')} lots {rb.get('lots')} net {rb.get('net')} worst {rb.get('worst')}")
                     for t_ in (rb.get("trades") or [])[:12]:

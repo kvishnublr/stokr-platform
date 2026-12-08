@@ -450,9 +450,12 @@ public class MispricingController {
             }
             v.put("byEntryTime", buckets);
             // what the capital could actually have taken
-            for (String[] c : new String[][]{{"from1500", "15:00"}, {"from1515", "15:15"}}) {
-                List<ExpiryStudy.Item> from0 = firstPerOption(dayAll, java.time.LocalTime.parse(c[1]), java.time.LocalTime.of(15, 31));
-                List<ExpiryStudy.Booked> bk = ExpiryStudy.replay(from0, capital, shortMarginPct, 65, java.time.LocalTime.parse(c[1]), k);
+            List<Map<String, Object>> plans = new ArrayList<>();
+            for (String[] c : new String[][]{{"from1500", "15:00", "15:31", "all", "From 15:00 · buys and sells"}, {"from1515", "15:15", "15:31", "all", "From 15:15 · buys and sells"},
+                    {"mid1510buy", "15:10", "15:20", "buy", "15:10-15:20 · buys only"}, {"from1510buy", "15:10", "15:31", "buy", "From 15:10 · buys only"}}) {
+                java.time.LocalTime f0 = java.time.LocalTime.parse(c[1]), t0 = java.time.LocalTime.parse(c[2]);
+                List<ExpiryStudy.Item> from0 = firstPerOption(dayAll, f0, t0);
+                List<ExpiryStudy.Booked> bk = ExpiryStudy.replay(from0, capital, shortMarginPct, 65, f0, t0, "buy".equals(c[3]), k);
                 Map<String, Object> rb = new LinkedHashMap<>();
                 rb.put("taken", bk.stream().filter(x -> x.lots() > 0).count());
                 rb.put("lots", bk.stream().mapToInt(ExpiryStudy.Booked::lots).sum());
@@ -461,8 +464,14 @@ public class MispricingController {
                 rb.put("trades", bk.stream().filter(x -> x.lots() > 0).map(x -> Map.of("at", x.item().at().toLocalTime().toString(),
                         "trade", x.item().description().replaceAll("\\s*\\(.*", ""), "price", x.item().filled(), "lots", x.lots(),
                         "capitalPerLot", PaperBook.round(x.capitalPerLot()), "net", PaperBook.round(x.net()), "note", x.note())).toList());
+                rb.put("key", c[0]);
+                rb.put("label", c[4]);
+                rb.put("wins", bk.stream().filter(x -> x.lots() > 0 && x.net() > 0).count());
+                rb.put("capitalUsed", PaperBook.round(bk.stream().mapToDouble(x -> x.lots() * x.capitalPerLot()).sum()));
+                plans.add(rb);
                 v.put(c[0], rb);
             }
+            v.put("plans", plans);
             dayRows.add(v);
         }
         Map<String, Object> sw = new LinkedHashMap<>();

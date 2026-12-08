@@ -21,8 +21,9 @@ function Stat({ k, v, sub, tone }) {
 }
 
 function Day({ d, capital, margin }) {
-  const [plan, setPlan] = useState('from1515');
-  const rb = d[plan] || {};
+  const plans = d.plans || [];
+  const [plan, setPlan] = useState('mid1510buy');
+  const rb = d[plan] || plans[0] || {};
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -31,7 +32,7 @@ function Day({ d, capital, margin }) {
         {d.betHigherShare != null && <Pill tone="muted">{Math.round(d.betHigherShare)}% bet settlement higher</Pill>}
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-        <Stat k={`With ${inr(capital)}`} v={<span className={pnlClass(rb.net)}>{inr(rb.net)}</span>} sub={`${rb.taken ?? 0} trades · ${rb.lots ?? 0} lots · worst ${inr(rb.worst)}`} />
+        <Stat k={`With ${inr(capital)} · ${rb.label || ''}`} v={<span className={pnlClass(rb.net)}>{inr(rb.net)}</span>} sub={`${rb.taken ?? 0} trades · ${rb.lots ?? 0} lots · worst ${inr(rb.worst)}`} />
         <Stat k="All distinct trades, full size" v={<span className={pnlClass(d.netAllLots)}>{inr(d.netAllLots)}</span>} sub={`${d.wins} of ${d.distinct} profitable · needs far more capital`} />
         <Stat k="If settlement 2 pts lower" v={inr(d.ifSettlement2ptsLower)} tone={pnlClass(d.ifSettlement2ptsLower)} sub="all distinct trades" />
         <Stat k="If settlement 2 pts higher" v={inr(d.ifSettlement2ptsHigher)} tone={pnlClass(d.ifSettlement2ptsHigher)} sub="all distinct trades" />
@@ -50,12 +51,18 @@ function Day({ d, capital, margin }) {
         <div className="rounded-xl p-3" style={{ background: 'var(--panel-2)' }}>
           <div className="flex items-center justify-between mb-2">
             <div className="label">What {inr(capital)} could take</div>
-            <div className="flex gap-1">
-              {[['from1515', 'From 15:15'], ['from1500', 'From 15:00']].map(([k, t]) => (
-                <button key={k} type="button" className={`pill ${plan === k ? 'pill-accent' : 'pill-muted'}`} onClick={() => setPlan(k)}>{t}</button>
-              ))}
-            </div>
           </div>
+          <table className="table-crystal text-xs mb-3">
+            <thead><tr><th>Plan</th><th className="text-right">Trades</th><th className="text-right">Profitable</th><th className="text-right">Capital used</th><th className="text-right">Net</th><th className="text-right">Worst</th></tr></thead>
+            <tbody>{plans.map((p) => (
+              <tr key={p.key} onClick={() => setPlan(p.key)} className="cursor-pointer" style={plan === p.key ? { background: 'var(--accent-soft)' } : undefined}>
+                <td className="t-text">{p.label}</td><td className="text-right">{p.taken}</td><td className="text-right">{p.wins}</td>
+                <td className="text-right font-mono t-muted">{inr(p.capitalUsed)}</td>
+                <td className={`text-right font-mono font-bold ${pnlClass(p.net)}`}>{inr(p.net)}</td><td className={`text-right font-mono ${pnlClass(p.worst)}`}>{inr(p.worst)}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+          <div className="label mb-1">Trades in “{rb.label}” (click a plan above)</div>
           {!rb.trades?.length ? <div className="text-xs t-muted">Nothing taken.</div> : (
             <div className="overflow-x-auto">
               <table className="table-crystal text-xs whitespace-nowrap">

@@ -75,6 +75,12 @@ public final class ExpiryStudy {
      * capital is free again the next expiry. Trades before {@code from} (time of day) are skipped.
      */
     public static List<Booked> replay(List<Item> items, double capital, double shortMarginPct, int lot, LocalTime from, OptionCosts k) {
+        return replay(items, capital, shortMarginPct, lot, from, LocalTime.of(15, 31), false, k);
+    }
+
+    /** As above, only entries in [from, to); with {@code buyOnly} sold options are skipped (their margin dwarfs their edge). */
+    public static List<Booked> replay(List<Item> items, double capital, double shortMarginPct, int lot, LocalTime from, LocalTime to,
+                                      boolean buyOnly, OptionCosts k) {
         List<Booked> out = new java.util.ArrayList<>();
         java.time.LocalDate day = null;
         double used = 0;
@@ -83,8 +89,12 @@ public final class ExpiryStudy {
                 day = it.day();
                 used = 0;
             }
-            if (it.at().toLocalTime().isBefore(from)) {
-                out.add(new Booked(it, 0, 0, 0, "before " + from));
+            if (it.at().toLocalTime().isBefore(from) || !it.at().toLocalTime().isBefore(to)) {
+                out.add(new Booked(it, 0, 0, 0, "outside " + from + "-" + to));
+                continue;
+            }
+            if (buyOnly && !it.buy()) {
+                out.add(new Booked(it, 0, 0, 0, "sell skipped (buy-only)"));
                 continue;
             }
             double perLot = it.buy() ? it.filled() * lot + k.option(true, it.filled(), lot) : shortMarginPct * it.settlement() * lot;

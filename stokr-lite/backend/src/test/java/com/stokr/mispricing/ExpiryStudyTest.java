@@ -64,4 +64,17 @@ class ExpiryStudyTest {
         assertEquals(0, late.get(0).lots());                       // 15:05 entry skipped
         assertEquals(10, late.get(1).lots());
     }
+
+    @Test
+    void buyOnlyWithinAWindowSkipsSellsAndOtherTimes() {
+        java.time.LocalDate d = java.time.LocalDate.of(2026, 12, 8);
+        List<ExpiryStudy.Item> items = List.of(
+                new ExpiryStudy.Item(d, d.atTime(15, 5), "Buy 25800 CE (settles ~130)", true, 25800, "CE", 120, 10, 25930),
+                new ExpiryStudy.Item(d, d.atTime(15, 12), "Sell 26000 PE (settles ~70)", false, 26000, "PE", 75, 10, 25930),
+                new ExpiryStudy.Item(d, d.atTime(15, 14), "Buy 25850 CE (settles ~80)", true, 25850, "CE", 70, 10, 25930),
+                new ExpiryStudy.Item(d, d.atTime(15, 25), "Buy 25900 CE (settles ~30)", true, 25900, "CE", 25, 10, 25930));
+        List<ExpiryStudy.Booked> r = ExpiryStudy.replay(items, 500_000, 0.14, 65, java.time.LocalTime.of(15, 10), java.time.LocalTime.of(15, 20), true, K);
+        assertEquals(List.of(0, 0, 10, 0), r.stream().map(ExpiryStudy.Booked::lots).toList());
+        assertEquals("sell skipped (buy-only)", r.get(1).note());
+    }
 }
