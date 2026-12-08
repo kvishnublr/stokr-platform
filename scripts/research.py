@@ -363,6 +363,34 @@ def report(days=60):
                 key = f"{(b_.get('trade') or {}).get('detector')} {b_.get('kind')} {sig}"
                 shapes[key] = shapes.get(key, 0) + 1
             print(f"     leg shapes {shapes}")
+            import datetime as _dt
+            today_ = (_dt.datetime.utcnow() + _dt.timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
+            seqs_ = (bk.get("sequential") or {}).get("byTrade") or {}
+            tt_ = [x for x in bk.get("trades") or [] if str((x.get("trade") or {}).get("executedAt", "")).startswith(today_)]
+            st_ = {}
+            for x in tt_:
+                st_[x.get("bookStatus")] = st_.get(x.get("bookStatus"), 0) + 1
+            print(f"     TODAY {today_}: {len(tt_)} executions, by outcome {st_}")
+            agg = {"cash": 0.0, "seq": 0.0, "seqN": 0, "seqFull": 0, "seqMissed": 0, "legging": 0.0, "cashOfSeq": 0.0}
+            for x in tt_:
+                t_ = x["trade"]
+                sq = seqs_.get(str(t_["id"]))
+                cash = x.get("cashAtExpiry")
+                if cash is not None:
+                    agg["cash"] += cash
+                if sq:
+                    agg["seqN"] += 1
+                    agg["seq"] += float(sq.get("net") or 0)
+                    agg["legging"] += float(sq.get("leggingLoss") or 0)
+                    agg["cashOfSeq"] += cash or 0
+                    agg["seqFull"] += 1 if sq.get("status") == "FILLED" else 0
+                    agg["seqMissed"] += 1 if sq.get("status") in ("MISSED", "NO_PRICE") else 0
+                print(f"     today {str(t_['executedAt'])[11:19]} {t_['description'][:34]:34} {x.get('bookStatus'):13} lots {t_['lotsFilled']}/{t_['lotsSeen']} "
+                      f"seen {t_['expectedNet']:.0f} cash {cash if cash is None else round(cash)} "
+                      f"seq {None if not sq else (sq.get('status'), sq.get('lots'), round(float(sq.get('net') or 0)), round(float(sq.get('leggingLoss') or 0)))}")
+            print(f"     TODAY totals: cash all-at-once {agg['cash']:.0f}; leg-by-leg measured {agg['seqN']} (all legs {agg['seqFull']}, missed {agg['seqMissed']}): "
+                  f"seq net {agg['seq']:.0f} vs all-at-once {agg['cashOfSeq']:.0f} on the same trades, legging {agg['legging']:.0f}")
+
             lots_ = {}
             for b_ in bk.get("trades") or []:
                 n_ = (b_.get("trade") or {}).get("lotsFilled")
