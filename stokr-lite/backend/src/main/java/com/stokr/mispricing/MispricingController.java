@@ -728,6 +728,7 @@ public class MispricingController {
                 }
                 double vol = Math.max(nr > 2 ? Math.sqrt(sumSq / nr) : 0.0004, 0.0002);
                 Detectors.Settlement st = Detectors.settlement(n == 0 ? spot : fixed / n, n / 30.0, spot, vol);
+                List<Object[]> minute = new ArrayList<>();
                 for (Object[] q : me.getValue()) {
                     int strike = (Integer) q[0];
                     String type = (String) q[1];
@@ -737,8 +738,11 @@ public class MispricingController {
                     double netPerLot = (fair - ask) * lot - k.option(true, ask, lot) - k.exercise(fair, lot);
                     if (netPerLot <= 0 || netPerLot * maxLots < minNet) continue;   // as live: the ticket's net at its size clears the minimum
                     signals++;
-                    items.add(new ExpiryStudy.Item(d, me.getKey(), "Buy " + strike + " " + type, true, strike, type, ask, maxLots, s));
+                    minute.add(new Object[]{netPerLot, new ExpiryStudy.Item(d, me.getKey(), "Buy " + strike + " " + type, true, strike, type, ask, maxLots, s)});
                 }
+                // within one minute, the biggest expected gap is sent first (deterministic, and what a trader would do)
+                minute.sort((a, b) -> Double.compare((Double) b[0], (Double) a[0]));
+                for (Object[] o : minute) items.add((ExpiryStudy.Item) o[1]);
             }
             items.sort(java.util.Comparator.comparing(ExpiryStudy.Item::at));
             v.put("signals", signals);
