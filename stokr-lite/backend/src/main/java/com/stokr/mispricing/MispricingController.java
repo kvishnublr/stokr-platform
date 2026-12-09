@@ -673,6 +673,10 @@ public class MispricingController {
             }
             v.put("settlement", PaperBook.round(s));
             v.put("source", official != null ? "NSE bhavcopy" : "minute-close average");
+            v.put("minuteCloseAverage", PaperBook.round(proxy));
+            Map<String, Object> idx = new LinkedHashMap<>();
+            for (com.stokr.core.model.Bar b : dayBars) if (b.time().getMinute() % 5 == 0 || b.time().getMinute() == 29) idx.put(b.time().toLocalTime().toString(), b.close());
+            v.put("index", idx);
             // recorded asks per minute in the window
             Map<java.time.LocalDateTime, List<Object[]>> byMinute = new java.util.TreeMap<>();
             jdbc.query("""

@@ -461,7 +461,7 @@ def report(days=60):
             for r_ in bt.get("summary") or []:
                 print(f"     total {r_}")
             for d_ in bt.get("days") or []:
-                print(f"     day {d_.get('day')} settle {d_.get('settlement')} ({d_.get('source')}) minutes {d_.get('minutesWithQuotes')} signals {d_.get('signals')} {d_.get('skipped') or ''}")
+                print(f"     day {d_.get('day')} settle {d_.get('settlement')} ({d_.get('source')}) minutes {d_.get('minutesWithQuotes')} signals {d_.get('signals')} {d_.get('skipped') or ''} proxy {d_.get('minuteCloseAverage')} index {d_.get('index')}")
                 for p_ in d_.get("plans") or []:
                     print(f"       {p_['key']}: taken {p_['taken']} wins {p_['wins']} lots {p_['lots']} net {p_['net']} per-pt {p_['exposurePerPoint']} moved {p_['ifSettlementMoved']}")
                     if p_["key"] == "mid1510bal":
