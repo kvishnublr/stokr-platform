@@ -191,6 +191,22 @@ def run_plan(path):
             for t in res.get("trades") or []:
                 print("TRADE " + json.dumps(t, separators=(",", ":")))
             print(f"== TRADES-JSON-END {label}")
+    if plan.get("breakdown", True):
+        for label, rid in ids:
+            r = call("GET", f"/api/backtest/runs/{rid}")
+            tr = (r.get("result") or {}).get("trades") or []
+            by_exit, by_dte = {}, {}
+            for t in tr:
+                e = by_exit.setdefault(t.get("exitReason"), [0, 0.0, 0])
+                e[0] += 1; e[1] += float(t.get("netPnl") or 0); e[2] += 1 if float(t.get("netPnl") or 0) > 0 else 0
+                k = (t.get("meta") or {}).get("daysToExpiry")
+                d = by_dte.setdefault(k, [0, 0.0, 0.0])
+                d[0] += 1; d[1] += float(t.get("netPnl") or 0); d[2] += float(t.get("charges") or 0)
+            if tr:
+                nets = sorted(float(t.get("netPnl") or 0) for t in tr)
+                print(f"   [{label}] worst trades {[round(x) for x in nets[:5]]} best {[round(x) for x in nets[-3:]]}")
+                print(f"   [{label}] by exit: " + "; ".join(f"{k} n={v[0]} net={v[1]:,.0f} won={v[2]}" for k, v in sorted(by_exit.items(), key=lambda x: str(x[0]))))
+                print(f"   [{label}] by days-to-expiry: " + "; ".join(f"{k}d n={v[0]} net={v[1]:,.0f} charges={v[2]:,.0f}" for k, v in sorted(by_dte.items(), key=lambda x: str(x[0]))))
     if plan.get("monthly"):
         print()
         print("== month by month (trading P&L only; collateral yield adds ~0.54%/month on top)")

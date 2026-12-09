@@ -19,6 +19,11 @@ public final class StrategyRegistry {
                         + "opening range plus a straddle-based buffer, with wings. Takes profit at 70% of the credit; "
                         + "stops when the credit is lost or the index reaches a short strike; out the same day."),
                 RangeExpiryCondorStrategy::new);
+        register(new Info(DeltaStrangleStrategy.ID, "Intraday delta-neutral strangle",
+                "NIFTY, intraday: sells the ~15-delta call and put on the nearest weekly expiry; when either side reaches "
+                        + "30 delta the strangle is closed and re-sold around the new price (up to 2 times a day). Stop at "
+                        + "1.5x the credit; flat by 15:10. Research only."),
+                DeltaStrangleStrategy::new);
     }
 
     private StrategyRegistry() {}

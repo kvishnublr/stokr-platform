@@ -1,0 +1,85 @@
+{
+  "_comment": "Range condor (expiry day only) over 3 years.",
+  "loadIndexMinuteYears": 3,
+  "monthly": true,
+  "printTrades": true,
+  "runs": [
+    {
+      "label": "Condor 3 years",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-3y",
+        "to": "today",
+        "mode": "SINGLE"
+      }
+    },
+    {
+      "label": "Year 1 (3y-2y ago)",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-3y",
+        "to": "-2y",
+        "mode": "SINGLE"
+      }
+    },
+    {
+      "label": "Year 2 (2y-1y ago)",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-2y",
+        "to": "-1y",
+        "mode": "SINGLE"
+      }
+    },
+    {
+      "label": "Year 3 (last 1y)",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-1y",
+        "to": "today",
+        "mode": "SINGLE"
+      }
+    },
+    {
+      "label": "Condor 3y walk-forward",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-3y",
+        "to": "today",
+        "mode": "WALK_FORWARD",
+        "folds": 3,
+        "grid": {
+          "targetCreditFraction": [
+            0.55,
+            0.7
+          ],
+          "stopCreditMultiple": [
+            1.0,
+            1.5
+          ]
+        }
+      }
+    },
+    {
+      "label": "Condor 3y sweep",
+      "req": {
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "from": "-3y",
+        "to": "today",
+        "mode": "SWEEP",
+        "grid": {
+          "targetCreditFraction": [
+            0.55,
+            0.7,
+            0.85
+          ],
+          "stopCreditMultiple": [
+            1.0,
+            1.5,
+            2.0
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -51,7 +51,7 @@ public class BacktestService {
     public record Request(String strategyId, LocalDate from, LocalDate to, Double capital, Map<String, Object> params,
                           Mode mode, Map<String, List<Object>> grid, Integer folds, Integer slippageTicks,
                           Boolean useRecordedQuotes, Double riskPerTradePct, Double maxDailyLossPct,
-                          Double maxWeeklyLossPct, Double maxMonthlyLossPct, Boolean correctedPricing) {}
+                          Double maxWeeklyLossPct, Double maxMonthlyLossPct, Boolean correctedPricing, Integer maxEntriesPerDay) {}
 
     /** Runs left RUNNING/QUEUED by a restart can never finish; mark them so the UI does not wait forever. */
     @PostConstruct
@@ -105,7 +105,7 @@ public class BacktestService {
                 r.maxDailyLossPct() != null ? r.maxDailyLossPct() / 100 : d.maxDailyLossPct(),
                 r.maxWeeklyLossPct() != null ? r.maxWeeklyLossPct() / 100 : d.maxWeeklyLossPct(),
                 r.maxMonthlyLossPct() != null ? r.maxMonthlyLossPct() / 100 : d.maxMonthlyLossPct(),
-                d.maxOpenTrades(), d.maxEntriesPerDay(), d.flattenOnDailyStop(), d.collateralYieldPct());
+                d.maxOpenTrades(), r.maxEntriesPerDay() != null ? r.maxEntriesPerDay() : d.maxEntriesPerDay(), d.flattenOnDailyStop(), d.collateralYieldPct());
         return new BacktestConfig(r.strategyId(), r.params() == null ? Map.of() : r.params(), r.from(), r.to(), risk,
                 r.slippageTicks() != null ? r.slippageTicks() : 1, r.useRecordedQuotes() == null || r.useRecordedQuotes());
     }

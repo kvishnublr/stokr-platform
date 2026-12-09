@@ -1,84 +1,180 @@
 {
-  "_comment": "Range condor (expiry day only) over 3 years.",
+  "_comment": "Intraday 15-delta strangle, re-centred at 30 delta. 1 lot, Rs 5L, no monthly loss cap (raw edge). Previous condor plan: research_plan_condor.json.",
   "loadIndexMinuteYears": 3,
   "monthly": true,
-  "printTrades": true,
+  "printTrades": false,
   "runs": [
     {
-      "label": "Condor 3 years",
+      "label": "A every day, roll at 30d x2",
       "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "strategyId": "DELTA_STRANGLE",
         "from": "-3y",
         "to": "today",
-        "mode": "SINGLE"
+        "mode": "SINGLE",
+        "params": {},
+        "capital": 500000,
+        "riskPerTradePct": 3,
+        "maxDailyLossPct": 3,
+        "maxWeeklyLossPct": 100,
+        "maxMonthlyLossPct": 100,
+        "correctedPricing": true
       }
     },
     {
-      "label": "Year 1 (3y-2y ago)",
+      "label": "B every day, no rolls",
       "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "strategyId": "DELTA_STRANGLE",
+        "from": "-3y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "rollAt": 1.0
+        },
+        "capital": 500000,
+        "riskPerTradePct": 3,
+        "maxDailyLossPct": 3,
+        "maxWeeklyLossPct": 100,
+        "maxMonthlyLossPct": 100,
+        "correctedPricing": true
+      }
+    },
+    {
+      "label": "C expiry day only, roll x2",
+      "req": {
+        "strategyId": "DELTA_STRANGLE",
+        "from": "-3y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "maxDaysToExpiry": 0
+        },
+        "capital": 500000,
+        "riskPerTradePct": 3,
+        "maxDailyLossPct": 3,
+        "maxWeeklyLossPct": 100,
+        "maxMonthlyLossPct": 100,
+        "correctedPricing": true
+      }
+    },
+    {
+      "label": "D expiry + day before, roll x2",
+      "req": {
+        "strategyId": "DELTA_STRANGLE",
+        "from": "-3y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "maxDaysToExpiry": 1
+        },
+        "capital": 500000,
+        "riskPerTradePct": 3,
+        "maxDailyLossPct": 3,
+        "maxWeeklyLossPct": 100,
+        "maxMonthlyLossPct": 100,
+        "correctedPricing": true
+      }
+    },
+    {
+      "label": "E every day, roll x4",
+      "req": {
+        "strategyId": "DELTA_STRANGLE",
+        "from": "-3y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "maxRolls": 4
+        },
+        "capital": 500000,
+        "riskPerTradePct": 3,
+        "maxDailyLossPct": 3,
+        "maxWeeklyLossPct": 100,
+        "maxMonthlyLossPct": 100,
+        "correctedPricing": true,
+        "maxEntriesPerDay": 6
+      }
+    },
+    {
+      "label": "F every day, roll x2, stop 2.5x",
+      "req": {
+        "strategyId": "DELTA_STRANGLE",
+        "from": "-3y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "stopCreditMultiple": 2.5
+        },
+        "capital": 500000,
+        "riskPerTradePct": 3,
+        "maxDailyLossPct": 3,
+        "maxWeeklyLossPct": 100,
+        "maxMonthlyLossPct": 100,
+        "correctedPricing": true
+      }
+    },
+    {
+      "label": "G 2-6 days to expiry only, roll x2",
+      "req": {
+        "strategyId": "DELTA_STRANGLE",
+        "from": "-3y",
+        "to": "today",
+        "mode": "SINGLE",
+        "params": {
+          "minDaysToExpiry": 2
+        },
+        "capital": 500000,
+        "riskPerTradePct": 3,
+        "maxDailyLossPct": 3,
+        "maxWeeklyLossPct": 100,
+        "maxMonthlyLossPct": 100,
+        "correctedPricing": true
+      }
+    },
+    {
+      "label": "A year 1 (3y-2y)",
+      "req": {
+        "strategyId": "DELTA_STRANGLE",
         "from": "-3y",
         "to": "-2y",
-        "mode": "SINGLE"
+        "mode": "SINGLE",
+        "params": {},
+        "capital": 500000,
+        "riskPerTradePct": 3,
+        "maxDailyLossPct": 3,
+        "maxWeeklyLossPct": 100,
+        "maxMonthlyLossPct": 100,
+        "correctedPricing": true
       }
     },
     {
-      "label": "Year 2 (2y-1y ago)",
+      "label": "A year 2 (2y-1y)",
       "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "strategyId": "DELTA_STRANGLE",
         "from": "-2y",
         "to": "-1y",
-        "mode": "SINGLE"
+        "mode": "SINGLE",
+        "params": {},
+        "capital": 500000,
+        "riskPerTradePct": 3,
+        "maxDailyLossPct": 3,
+        "maxWeeklyLossPct": 100,
+        "maxMonthlyLossPct": 100,
+        "correctedPricing": true
       }
     },
     {
-      "label": "Year 3 (last 1y)",
+      "label": "A year 3 (last 1y)",
       "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "strategyId": "DELTA_STRANGLE",
         "from": "-1y",
         "to": "today",
-        "mode": "SINGLE"
-      }
-    },
-    {
-      "label": "Condor 3y walk-forward",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-3y",
-        "to": "today",
-        "mode": "WALK_FORWARD",
-        "folds": 3,
-        "grid": {
-          "targetCreditFraction": [
-            0.55,
-            0.7
-          ],
-          "stopCreditMultiple": [
-            1.0,
-            1.5
-          ]
-        }
-      }
-    },
-    {
-      "label": "Condor 3y sweep",
-      "req": {
-        "strategyId": "RANGE_EXPIRY_CONDOR",
-        "from": "-3y",
-        "to": "today",
-        "mode": "SWEEP",
-        "grid": {
-          "targetCreditFraction": [
-            0.55,
-            0.7,
-            0.85
-          ],
-          "stopCreditMultiple": [
-            1.0,
-            1.5,
-            2.0
-          ]
-        }
+        "mode": "SINGLE",
+        "params": {},
+        "capital": 500000,
+        "riskPerTradePct": 3,
+        "maxDailyLossPct": 3,
+        "maxWeeklyLossPct": 100,
+        "maxMonthlyLossPct": 100,
+        "correctedPricing": true
       }
     }
   ]
