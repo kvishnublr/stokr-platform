@@ -365,9 +365,15 @@ def report(days=60):
         print(f"   paper executions today {pp['today']}  |  7 days {pp['period']}")
         for d_ in pp.get("byDetector") or []:
             print(f"   paper {d_['detector']:11} trades {d_['trades']:>4} filled {d_['filled']:>4} realized {d_['realized']:>8} expected {d_['expected']:>8}")
-        for t_ in call("GET", "/api/mispricing/trades?days=1")[:8]:
-            print(f"   trade {str(t_['detected_at'])[11:19]} {t_['detector']:10} {t_['description'][:40]:40} {t_['status']:8} lots {t_['lots_filled']}/{t_['lots_seen']} "
-                  f"expected {t_['expected_net']:.0f} got {t_['realized_net']:.0f} legs {t_['legs']}"[:600])
+        for t_ in call("GET", "/api/mispricing/trades?days=1")[:40]:
+            try:
+                lg_ = json.loads(t_["legs"]) if isinstance(t_["legs"], str) else (t_["legs"] or [])
+                short_ = " ".join(f"{'B' if l.get('side') == 'BUY' else 'S'} {str(l.get('symbol'))[-9:]} {l.get('filled')}(seen {l.get('seen')})" for l in lg_)
+            except Exception:
+                short_ = str(t_["legs"])[:200]
+            extra_ = {k: t_.get(k) for k in ("seq_status", "seq_lots", "seq_net", "seq_legging") if t_.get(k) is not None}
+            print(f"   trade {str(t_['detected_at'])[11:19]} {t_['detector']:10} {t_['description'][:34]:34} {t_['status']:8} lots {t_['lots_filled']}/{t_['lots_seen']} "
+                  f"expected {t_['expected_net']:.0f} got {t_['realized_net']:.0f} | {short_} {extra_}"[:700])
         try:
             bk = call("GET", "/api/mispricing/book?days=7")
             sm = bk.get("summary") or {}
