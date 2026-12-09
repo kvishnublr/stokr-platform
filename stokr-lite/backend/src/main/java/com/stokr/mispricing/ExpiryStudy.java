@@ -110,6 +110,65 @@ public final class ExpiryStudy {
         return out;
     }
 
+    /**
+     * Rupees gained per point of settlement for one lot of {@code it}, judged only from what was known at entry: the
+     * settlement projected then ({@code projected}: the minutes already fixed plus the index at that moment for the rest).
+     * An option projected clearly in the money (15+ points) moves one-for-one with settlement, one clearly out of it not at
+     * all, in between linearly. Bought calls and sold puts gain when settlement is higher.
+     */
+    public static double exposurePerLot(Item it, double projected, int lot) {
+        double d = "CE".equals(it.type()) ? projected - it.strike() : it.strike() - projected;
+        double w = d >= 15 ? 1 : d <= -15 ? 0 : (d + 15) / 30;
+        boolean up = it.buy() == "CE".equals(it.type());
+        return (up ? 1 : -1) * w * lot;
+    }
+
+    /**
+     * Balanced replay: as {@link #replay(List, double, double, int, LocalTime, LocalTime, boolean, OptionCosts)}, but lots are
+     * also cut so the book's exposure to the settlement stays within {@code maxPerPoint} rupees per point either way (a trade
+     * that brings the exposure closer to zero is always allowed). Uses only the projection known at each entry.
+     */
+    public static List<Booked> replayBalanced(List<Item> items, double capital, double shortMarginPct, int lot, LocalTime from, LocalTime to,
+                                              boolean buyOnly, double maxPerPoint, java.util.function.ToDoubleFunction<Item> projected, OptionCosts k) {
+        List<Booked> out = new java.util.ArrayList<>();
+        java.time.LocalDate day = null;
+        double used = 0, exposure = 0;
+        for (Item it : items) {
+            if (!it.day().equals(day)) {
+                day = it.day();
+                used = 0;
+                exposure = 0;
+            }
+            if (it.at().toLocalTime().isBefore(from) || !it.at().toLocalTime().isBefore(to)) {
+                out.add(new Booked(it, 0, 0, 0, "outside " + from + "-" + to));
+                continue;
+            }
+            if (buyOnly && !it.buy()) {
+                out.add(new Booked(it, 0, 0, 0, "sell skipped (buy-only)"));
+                continue;
+            }
+            double perLot = it.buy() ? it.filled() * lot + k.option(true, it.filled(), lot) : shortMarginPct * it.settlement() * lot;
+            int byCapital = (int) Math.min(it.lots(), Math.floor((capital - used) / perLot));
+            if (byCapital < 1) {
+                out.add(new Booked(it, 0, perLot, 0, "no capital left"));
+                continue;
+            }
+            double e = exposurePerLot(it, projected.applyAsDouble(it), lot);
+            int lots = byCapital;
+            while (lots > 0 && Math.abs(exposure + lots * e) > Math.max(maxPerPoint, Math.abs(exposure)) + 1e-9) lots--;
+            if (lots < 1) {
+                out.add(new Booked(it, 0, perLot, 0, "skipped (book already leans this way)"));
+                continue;
+            }
+            Scored sc = score(it.description(), it.filled(), lots, lot, it.settlement(), k);
+            used += lots * perLot;
+            exposure += lots * e;
+            out.add(new Booked(it, lots, perLot, sc == null ? 0 : sc.net(),
+                    lots < byCapital ? "cut to balance" : lots < it.lots() ? "cut to capital" : "taken"));
+        }
+        return out;
+    }
+
     private static final Pattern BAND_DESC = Pattern.compile("(?i)band\\s+(\\d+)/(\\d+)");
 
     /**

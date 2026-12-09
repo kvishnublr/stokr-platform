@@ -36,6 +36,9 @@ public class MispricingController {
     /** Estimated margin to sell one NIFTY option on expiry day, as a share of index notional (SPAN + 2% extra exposure). */
     @org.springframework.beans.factory.annotation.Value("${stokr.mispricing.short-margin-pct:0.14}")
     double shortMarginPct = 0.14;
+    /** Balanced settlement plans: the most the book may gain or lose per point of settlement (₹650 = 10 lots fully in the money). */
+    @org.springframework.beans.factory.annotation.Value("${stokr.mispricing.balance-max-per-point:650}")
+    double balanceMaxPerPoint = 650;
     private final ObjectMapper json = new ObjectMapper();
 
     /** Zerodha's final margin per reversal lot, refreshed at most every 30 minutes. */
@@ -370,6 +373,23 @@ public class MispricingController {
      * 15:00-15:29). (2) Gaps and paper fills on days where the contract expires that same day (settles at 15:30, so no exit
      * order and no exit costs) against all other days, per detector.
      */
+    /** Settlement as it could be projected at {@code at}: closes of the window minutes already finished, the latest index for the rest. */
+    static double projectedSettlement(List<com.stokr.core.model.Bar> bars, java.time.LocalTime at, double fallback) {
+        double fixed = 0, last = Double.NaN;
+        int n = 0;
+        for (com.stokr.core.model.Bar b : bars) {
+            java.time.LocalTime bt = b.time().toLocalTime();
+            if (bt.plusMinutes(1).isAfter(at)) break;          // that minute had not closed yet
+            last = b.close();
+            if (!bt.isBefore(java.time.LocalTime.of(15, 0)) && bt.isBefore(java.time.LocalTime.of(15, 30))) {
+                fixed += b.close();
+                n++;
+            }
+        }
+        if (Double.isNaN(last)) return fallback;
+        return (fixed + (30 - n) * last) / 30;
+    }
+
     @GetMapping("/api/mispricing/expiry-study")
     public Map<String, Object> expiryStudy(@RequestParam(defaultValue = "30") int days) {
         Date from = Date.valueOf(LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1)));
@@ -464,11 +484,31 @@ public class MispricingController {
             v.put("byEntryTime", buckets);
             // what the capital could actually have taken
             List<Map<String, Object>> plans = new ArrayList<>();
+            // settlement as projected at each entry: minutes already closed, the index at that moment for the rest
+            List<com.stokr.core.model.Bar> dayBars = bars.minuteBars("NIFTY_50", d.atTime(14, 50), d.atTime(15, 31));
+            java.util.function.ToDoubleFunction<ExpiryStudy.Item> projectedAt = it -> projectedSettlement(dayBars, it.at().toLocalTime(), it.settlement());
             for (String[] c : new String[][]{{"from1500", "15:00", "15:31", "all", "From 15:00 · buys and sells"}, {"from1515", "15:15", "15:31", "all", "From 15:15 · buys and sells"},
-                    {"mid1510buy", "15:10", "15:20", "buy", "15:10-15:20 · buys only"}, {"from1510buy", "15:10", "15:31", "buy", "From 15:10 · buys only"}}) {
+                    {"mid1510buy", "15:10", "15:20", "buy", "15:10-15:20 · buys only"}, {"from1510buy", "15:10", "15:31", "buy", "From 15:10 · buys only"},
+                    {"mid1510bal", "15:10", "15:20", "buy", "15:10-15:20 · buys only · balanced (max ₹" + Math.round(balanceMaxPerPoint) + "/pt)"},
+                    {"from1510bal", "15:10", "15:31", "buy", "From 15:10 · buys only · balanced (max ₹" + Math.round(balanceMaxPerPoint) + "/pt)"}}) {
                 java.time.LocalTime f0 = java.time.LocalTime.parse(c[1]), t0 = java.time.LocalTime.parse(c[2]);
                 List<ExpiryStudy.Item> from0 = firstPerOption(dayAll, f0, t0);
-                List<ExpiryStudy.Booked> bk = ExpiryStudy.replay(from0, capital, shortMarginPct, 65, f0, t0, "buy".equals(c[3]), k);
+                List<ExpiryStudy.Booked> bk = c[0].endsWith("bal")
+                        ? ExpiryStudy.replayBalanced(from0, capital, shortMarginPct, 65, f0, t0, true, balanceMaxPerPoint, projectedAt, k)
+                        : ExpiryStudy.replay(from0, capital, shortMarginPct, 65, f0, t0, "buy".equals(c[3]), k);
+                // the same book if the settlement had come out differently: how much it leans one way
+                Map<String, Object> stress = new LinkedHashMap<>();
+                for (int dPts : new int[]{-20, -10, 10, 20}) {
+                    double sn = 0;
+                    for (ExpiryStudy.Booked x : bk) {
+                        if (x.lots() < 1) continue;
+                        ExpiryStudy.Scored ss = ExpiryStudy.score(x.item().description(), x.item().filled(), x.lots(), 65, x.item().settlement() + dPts, k);
+                        if (ss != null) sn += ss.net();
+                    }
+                    stress.put((dPts > 0 ? "+" : "") + dPts, PaperBook.round(sn));
+                }
+                double expo = 0;
+                for (ExpiryStudy.Booked x : bk) if (x.lots() > 0) expo += x.lots() * ExpiryStudy.exposurePerLot(x.item(), projectedAt.applyAsDouble(x.item()), 65);
                 Map<String, Object> rb = new LinkedHashMap<>();
                 rb.put("taken", bk.stream().filter(x -> x.lots() > 0).count());
                 rb.put("lots", bk.stream().mapToInt(ExpiryStudy.Booked::lots).sum());
@@ -477,6 +517,9 @@ public class MispricingController {
                 rb.put("trades", bk.stream().filter(x -> x.lots() > 0).map(x -> Map.of("at", x.item().at().toLocalTime().toString(),
                         "trade", x.item().description().replaceAll("\\s*\\(.*", ""), "price", x.item().filled(), "lots", x.lots(),
                         "capitalPerLot", PaperBook.round(x.capitalPerLot()), "net", PaperBook.round(x.net()), "note", x.note())).toList());
+                rb.put("ifSettlementMoved", stress);
+                rb.put("exposurePerPointAtEntry", PaperBook.round(expo));
+                rb.put("balanced", c[0].endsWith("bal"));
                 rb.put("key", c[0]);
                 rb.put("label", c[4]);
                 rb.put("wins", bk.stream().filter(x -> x.lots() > 0 && x.net() > 0).count());

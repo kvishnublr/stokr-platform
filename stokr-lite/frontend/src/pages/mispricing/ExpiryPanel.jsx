@@ -53,15 +53,19 @@ function Day({ d, capital, margin }) {
             <div className="label">What {inr(capital)} could take</div>
           </div>
           <table className="table-crystal text-xs mb-3">
-            <thead><tr><th>Plan</th><th className="text-right">Trades</th><th className="text-right">Profitable</th><th className="text-right">Capital used</th><th className="text-right">Net</th><th className="text-right">Worst</th></tr></thead>
+            <thead><tr><th>Plan</th><th className="text-right">Trades</th><th className="text-right">Profitable</th><th className="text-right">Capital used</th><th className="text-right">Net</th><th className="text-right">Worst</th><th className="text-right" title="Book gain or loss per point of settlement, judged at entry">₹/pt</th><th className="text-right">Settle −10</th><th className="text-right">Settle +10</th></tr></thead>
             <tbody>{plans.map((p) => (
               <tr key={p.key} onClick={() => setPlan(p.key)} className="cursor-pointer" style={plan === p.key ? { background: 'var(--accent-soft)' } : undefined}>
                 <td className="t-text">{p.label}</td><td className="text-right">{p.taken}</td><td className="text-right">{p.wins}</td>
                 <td className="text-right font-mono t-muted">{inr(p.capitalUsed)}</td>
                 <td className={`text-right font-mono font-bold ${pnlClass(p.net)}`}>{inr(p.net)}</td><td className={`text-right font-mono ${pnlClass(p.worst)}`}>{inr(p.worst)}</td>
+                <td className="text-right font-mono t-muted">{p.exposurePerPointAtEntry == null ? '—' : inr(p.exposurePerPointAtEntry)}</td>
+                <td className={`text-right font-mono ${pnlClass(p.ifSettlementMoved?.['-10'])}`}>{inr(p.ifSettlementMoved?.['-10'])}</td>
+                <td className={`text-right font-mono ${pnlClass(p.ifSettlementMoved?.['+10'])}`}>{inr(p.ifSettlementMoved?.['+10'])}</td>
               </tr>
             ))}</tbody>
           </table>
+          <div className="text-[11px] t-muted mb-3">Settle ±10: the same trades if the settlement had come out 10 points lower or higher. Balanced plans cap how far the book leans one way, using only what was known at each entry.</div>
           <div className="label mb-1">Trades in “{rb.label}” (click a plan above)</div>
           {!rb.trades?.length ? <div className="text-xs t-muted">Nothing taken.</div> : (
             <div className="overflow-x-auto">

@@ -430,10 +430,11 @@ def report(days=60):
                     print("       events: unavailable", e6)
                 for b_ in d_.get("byEntryTime") or []:
                     print(f"       entry {b_}")
-                for c_ in ("from1500", "from1515", "mid1510buy", "from1510buy"):
+                for c_ in ("from1500", "from1515", "mid1510buy", "from1510buy", "mid1510bal", "from1510bal"):
                     rb = d_.get(c_) or {}
-                    print(f"       capital {c_}: taken {rb.get('taken')} lots {rb.get('lots')} net {rb.get('net')} worst {rb.get('worst')}")
-                    for t_ in (rb.get("trades") or [])[:12]:
+                    print(f"       capital {c_}: taken {rb.get('taken')} lots {rb.get('lots')} net {rb.get('net')} worst {rb.get('worst')} "
+                          f"per-pt {rb.get('exposurePerPointAtEntry')} if-moved {rb.get('ifSettlementMoved')}")
+                    for t_ in (rb.get("trades") or [])[:12 if c_.endswith("bal") else 0]:
                         print(f"         {t_}")
             for g_ in ex.get("gaps") or []:
                 print(f"     gaps  {g_}")
