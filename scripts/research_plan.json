@@ -1,67 +1,41 @@
 {
-  "_comment": "Model vs real: the strangle on the days with recorded option quotes, priced from recorded quotes and from the model.",
+  "_comment": "Strangle on the recorded-quote days: real vs model, Rs 10L so the naked margin fits.",
   "monthly": false,
   "printTrades": true,
-  "printNotes": true,
-  "calibration": [
-    {
-      "underlying": "NIFTY",
-      "from": "2026-12-01",
-      "to": "today"
-    }
-  ],
+  "printNotes": false,
   "runs": [
     {
-      "label": "REAL recorded quotes Dec",
+      "label": "REAL Dec 10L",
       "req": {
         "strategyId": "DELTA_STRANGLE",
         "from": "2026-12-01",
         "to": "today",
         "mode": "SINGLE",
         "params": {},
-        "capital": 500000,
+        "useRecordedQuotes": true,
+        "capital": 1000000,
         "riskPerTradePct": 3,
         "maxDailyLossPct": 3,
         "maxWeeklyLossPct": 100,
         "maxMonthlyLossPct": 100,
-        "correctedPricing": true,
-        "useRecordedQuotes": true
+        "correctedPricing": false
       }
     },
     {
-      "label": "MODEL only Dec",
+      "label": "MODEL Dec 10L",
       "req": {
         "strategyId": "DELTA_STRANGLE",
         "from": "2026-12-01",
         "to": "today",
         "mode": "SINGLE",
         "params": {},
-        "capital": 500000,
+        "useRecordedQuotes": false,
+        "capital": 1000000,
         "riskPerTradePct": 3,
         "maxDailyLossPct": 3,
         "maxWeeklyLossPct": 100,
         "maxMonthlyLossPct": 100,
-        "correctedPricing": true,
-        "useRecordedQuotes": false
-      }
-    },
-    {
-      "label": "C expiry day only 1y (notes)",
-      "req": {
-        "strategyId": "DELTA_STRANGLE",
-        "from": "-1y",
-        "to": "today",
-        "mode": "SINGLE",
-        "params": {
-          "maxDaysToExpiry": 0
-        },
-        "capital": 500000,
-        "riskPerTradePct": 3,
-        "maxDailyLossPct": 3,
-        "maxWeeklyLossPct": 100,
-        "maxMonthlyLossPct": 100,
-        "correctedPricing": true,
-        "useRecordedQuotes": false
+        "correctedPricing": false
       }
     }
   ]
