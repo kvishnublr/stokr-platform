@@ -156,15 +156,19 @@ public final class Detectors {
      * On the expiry day: buy a call at Kc below the index and a put at Kp above it. If NIFTY settles anywhere between them,
      * together they pay exactly Kp - Kc (call S - Kc plus put Kp - S), so buying both for less than that, after charges and
      * the exercise STT on the gap, locks the difference without selling anything (no margin) and without an exit order.
-     * Both strikes must be at least {@code minDistance} from the index so settlement cannot leave the band.
+     * Outside the band the pair pays more (below Kc the put alone pays Kp - S), so the floor Kp - Kc holds for ANY call
+     * strike below the put strike, wherever the index is: no distance from the index is needed ({@code minDistance} <= 0).
+     * A positive {@code minDistance} still restricts to strikes that far either side. Only the best pair per expiry is
+     * returned: overlapping pairs share the same books, and executing several would count the same depth twice.
      */
     public static List<Detection> bandLocks(Chain c, Chain.Expiry e, double spot, double minDistance, OptionCosts k, int maxLots) {
         List<Detection> out = new ArrayList<>();
         List<Chain.Strike> s = new ArrayList<>(e.strikes().values());
+        boolean anywhere = minDistance <= 0;
         for (Chain.Strike lo : s) {
-            if (lo.strike() > spot - minDistance || !lo.call().ok()) continue;
+            if (!lo.call().ok() || (!anywhere && lo.strike() > spot - minDistance)) continue;
             for (Chain.Strike hi : s) {
-                if (hi.strike() < spot + minDistance || !hi.put().ok()) continue;
+                if (hi.strike() <= lo.strike() || !hi.put().ok() || (!anywhere && hi.strike() < spot + minDistance)) continue;
                 double width = hi.strike() - lo.strike();
                 Map<String, Object> d = new LinkedHashMap<>();
                 d.put("expiry", e.date().toString());
@@ -178,7 +182,7 @@ public final class Detectors {
                 if (t != null) out.add(t);
             }
         }
-        return out;
+        return out.stream().max(java.util.Comparator.comparingDouble(Detection::netTotal)).map(List::of).orElse(List.of());
     }
 
     // ------------------------------------------------------------------ IV smile outliers

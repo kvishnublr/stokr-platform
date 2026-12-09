@@ -65,4 +65,18 @@ class BandLockTest {
         assertEquals(26100, bq.kp());
         assertNull(ExpiryStudy.bestBand(Map.of(25800, 131.0), Map.of(26100, 171.0), 25930, 100, 65, K));
     }
+
+    @Test
+    void theFloorHoldsForAnyCallStrikeBelowThePutStrikeWhereverItSettles() {
+        // both strikes above the index (call out of the money): still pays at least the 100-point gap anywhere
+        for (double settle : new double[]{25500, 25900, 26000, 26050, 26100, 26500}) {
+            ExpiryStudy.Scored sc = ExpiryStudy.scoreBand("Band 26000/26100", 20, 75, 1, 65, settle, K);
+            assertTrue(sc.payoff() >= 100 - 1e-9, "payoff at " + settle);
+        }
+        // with no distance rule the scan finds such a pair; with 100 points it does not
+        assertNotNull(ExpiryStudy.bestBand(Map.of(26000, 20.0), Map.of(26100, 75.0), 25930, 0, 65, K));
+        assertNull(ExpiryStudy.bestBand(Map.of(26000, 20.0), Map.of(26100, 75.0), 25930, 100, 65, K));
+        // a put strike at or below the call strike has no floor and is never a pair
+        assertNull(ExpiryStudy.bestBand(Map.of(26000, 1.0), Map.of(26000, 1.0), 25930, 0, 65, K));
+    }
 }

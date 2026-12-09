@@ -89,10 +89,17 @@ public class MispricingMonitor {
     /** Band lock (expiry day): minimum net, and how far each strike must be from the index (wider before 15:00). */
     @Value("${stokr.mispricing.min-net-band:300}")
     double minNetBand;
-    @Value("${stokr.mispricing.band-distance-window:100}")
+    @Value("${stokr.mispricing.band-distance-window:0}")
     double bandDistanceWindow;
-    @Value("${stokr.mispricing.band-distance-day:300}")
+    @Value("${stokr.mispricing.band-distance-day:0}")
     double bandDistanceDay;
+    /** Band lock pairs are sized to the displayed depth and at most this many lots. */
+    @Value("${stokr.mispricing.band-max-lots:2}")
+    int bandMaxLots;
+    /** Band locks stop for the day once their legging losses (a leg that could not be matched, closed at once) reach this. */
+    @Value("${stokr.mispricing.band-daily-loss-limit:3000}")
+    double bandDailyLossLimit;
+    private double bandLossToday = 0;
     @Value("${stokr.mispricing.min-net-iv:500}")
     double minNetIv;
     @Value("${stokr.mispricing.exec-delay-ms:700}")
@@ -333,8 +340,9 @@ public class MispricingMonitor {
             if (boxesEnabled) all.addAll(Detectors.boxes(chain, e, k, rate, boxMaxWidth, maxLots));
             all.addAll(Detectors.conversions(chain, e, k, rate, maxLots));
             all.addAll(Detectors.ivOutliers(chain, e, rate, ivMinVolPts, k, maxLots));
-            if (e.date().equals(today) && !frozen)   // expiry day: band locks, strikes kept further away before the settlement window
-                all.addAll(Detectors.bandLocks(chain, e, spot, now.toLocalTime().isBefore(SETTLE_START) ? bandDistanceDay : bandDistanceWindow, k, maxLots));
+            if (e.date().equals(today) && !frozen && bandLossToday < bandDailyLossLimit)   // expiry day: band locks (paired, small)
+                all.addAll(Detectors.bandLocks(chain, e, spot, now.toLocalTime().isBefore(SETTLE_START) ? bandDistanceDay : bandDistanceWindow, k,
+                        Math.min(maxLots, bandMaxLots)));
             if (e.date().equals(today) && !frozen && !now.toLocalTime().isBefore(SETTLE_START)) {
                 Detectors.Settlement st = settlementNow(now, spot);
                 if (st != null) {
@@ -393,6 +401,8 @@ public class MispricingMonitor {
         m.put("pendingExecutions", pending.size());
         m.put("maker", Map.of("resting", maker.open(), "placed", maker.placed, "filled", maker.filled, "expired", maker.expired));
         m.put("settlement", settlementState);
+        m.put("bandLossToday", Detectors.round(bandLossToday));
+        m.put("bandStopped", bandLossToday >= bandDailyLossLimit);
         m.put("spotFrozen", spotFrozen(spotChangedAt, System.currentTimeMillis()));
         m.put("spotUnchangedSeconds", spotChangedAt == 0 ? null : (System.currentTimeMillis() - spotChangedAt) / 1000);
         m.put("positions", positions.view(now));
@@ -529,6 +539,11 @@ public class MispricingMonitor {
             if (!f.done()) continue;
             it.remove();
             SequentialFill.Result r = f.finish(bySymbol, k);
+            if (Detection.BAND.equals(f.detector()) && r.leggingLoss() > 0) {
+                bandLossToday += r.leggingLoss();
+                if (bandLossToday >= bandDailyLossLimit)
+                    log.warn("mispricing: band-lock legging losses today {} reached the limit {}; band locks stopped for the day", Detectors.round(bandLossToday), bandDailyLossLimit);
+            }
             try {
                 jdbc.update("UPDATE mispricing_trades SET seq_status = ?, seq_lots = ?, seq_net = ?, seq_legging = ?, seq_legs = ?, seq_gap_ms = ? WHERE id = ?",
                         r.status(), r.lots(), Detectors.round(r.net()), Detectors.round(r.leggingLoss()), json.writeValueAsString(r.legs()), (int) legGapMs, j.tradeId());
@@ -546,6 +561,7 @@ public class MispricingMonitor {
         spotPath.clear();
         spotChangedAt = 0;
         lastSpot = Double.NaN;
+        bandLossToday = 0;
         savedToday.clear();
         pending.clear();
         seqJobs.clear();

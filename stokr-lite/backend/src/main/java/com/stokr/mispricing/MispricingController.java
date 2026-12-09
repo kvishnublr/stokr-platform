@@ -830,7 +830,7 @@ public class MispricingController {
      * the strike gap after charges and exercise STT. Size is not recorded, so results are per lot and an upper bound.
      */
     @GetMapping("/api/mispricing/band-history")
-    public Map<String, Object> bandHistory(@RequestParam(defaultValue = "90") int days, @RequestParam(defaultValue = "100") double distance) {
+    public Map<String, Object> bandHistory(@RequestParam(defaultValue = "90") int days, @RequestParam(defaultValue = "0") double distance) {
         LocalDate fromDay = LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1));
         OptionCosts k = monitor.costs();
         List<Map<String, Object>> out = new ArrayList<>();
@@ -846,8 +846,17 @@ public class MispricingController {
                 java.time.LocalDateTime ts = rs.getTimestamp("ts").toLocalDateTime().withSecond(0).withNano(0);
                 ("CE".equals(rs.getString("option_type")) ? calls : puts).computeIfAbsent(ts, x -> new java.util.HashMap<>()).put(rs.getInt("strike"), rs.getDouble("ask"));
             }, ed);
-            int minutes = 0, hits = 0, hitsWindow = 0;
+            int minutes = 0, hits = 0, hitsWindow = 0, hitsMin = 0;
             double bestNet = 0;
+            // pair plan: the best lock each minute that clears the band minimum, bought as a pair (both legs at that minute's
+            // asks), 2 lots, first time per pair only; scored at the official settlement
+            Double proxy0 = ExpiryStudy.settlementAverage(bars.minuteBars("NIFTY_50", d.atTime(14, 59), d.atTime(15, 31)));
+            Double settle0 = proxy0 == null ? null : officialSettlement(d, proxy0);
+            if (settle0 == null) settle0 = proxy0;
+            java.util.Set<String> pairsTaken = new java.util.HashSet<>();
+            List<Map<String, Object>> planTrades = new ArrayList<>();
+            double planNet = 0, planCapital = 0;
+            int planLots = 2;
             List<Map<String, Object>> examples = new ArrayList<>();
             for (var e : calls.entrySet()) {
                 Double sp = spot.get(e.getKey());
@@ -859,6 +868,18 @@ public class MispricingController {
                 hits++;
                 if (!e.getKey().toLocalTime().isBefore(java.time.LocalTime.of(15, 0))) hitsWindow++;
                 bestNet = Math.max(bestNet, bq.netPerLot());
+                if (bq.netPerLot() >= monitor.minNetBand) {
+                    hitsMin++;
+                    if (settle0 != null && pairsTaken.add(bq.kc() + "/" + bq.kp())) {
+                        ExpiryStudy.Scored sc = ExpiryStudy.scoreBand("Band " + bq.kc() + "/" + bq.kp(), bq.callAsk(), bq.putAsk(), planLots, 65, settle0, k);
+                        double cap = (bq.callAsk() + bq.putAsk()) * 65 * planLots;
+                        planNet += sc.net();
+                        planCapital += cap;
+                        planTrades.add(Map.of("at", e.getKey().toLocalTime().toString(), "spot", sp, "buy", bq.kc() + " CE @" + bq.callAsk() + " + " + bq.kp() + " PE @" + bq.putAsk(),
+                                "floorPts", bq.kp() - bq.kc(), "costPts", PaperBook.round(bq.callAsk() + bq.putAsk()), "lockedPerLot", PaperBook.round(bq.netPerLot()),
+                                "lots", planLots, "capital", PaperBook.round(cap), "netAtSettlement", PaperBook.round(sc.net())));
+                    }
+                }
                 if (examples.size() < 15) examples.add(Map.of("at", e.getKey().toLocalTime().toString(), "spot", sp, "band", bq.kc() + "/" + bq.kp(),
                         "callAsk", bq.callAsk(), "putAsk", bq.putAsk(), "netPerLot", PaperBook.round(bq.netPerLot())));
             }
@@ -868,6 +889,10 @@ public class MispricingController {
             v.put("minutesWithLock", hits);
             v.put("minutesWithLockAfter1500", hitsWindow);
             v.put("bestNetPerLot", PaperBook.round(bestNet));
+            v.put("minutesWithLockAboveMin", hitsMin);
+            v.put("settlement", settle0 == null ? null : PaperBook.round(settle0));
+            v.put("pairPlan", Map.of("trades", planTrades, "net", PaperBook.round(planNet), "capitalTotal", PaperBook.round(planCapital),
+                    "lotsEach", planLots, "minNetPerLot", monitor.minNetBand));
             v.put("examples", examples);
             out.add(v);
         }

@@ -198,10 +198,11 @@ public final class ExpiryStudy {
     public static BandQuote bestBand(java.util.Map<Integer, Double> callAsk, java.util.Map<Integer, Double> putAsk, double spot,
                                      double minDistance, int lot, OptionCosts k) {
         BandQuote best = null;
+        boolean anywhere = minDistance <= 0;
         for (var c : callAsk.entrySet()) {
-            if (c.getKey() > spot - minDistance || c.getValue() == null || c.getValue() <= 0) continue;
+            if (c.getValue() == null || c.getValue() <= 0 || (!anywhere && c.getKey() > spot - minDistance)) continue;
             for (var p : putAsk.entrySet()) {
-                if (p.getKey() < spot + minDistance || p.getValue() == null || p.getValue() <= 0) continue;
+                if (p.getKey() <= c.getKey() || p.getValue() == null || p.getValue() <= 0 || (!anywhere && p.getKey() < spot + minDistance)) continue;
                 double width = p.getKey() - c.getKey();
                 double net = (width - c.getValue() - p.getValue()) * lot - k.option(true, c.getValue(), lot) - k.option(true, p.getValue(), lot)
                         - k.exercise(width, lot);

@@ -56,6 +56,10 @@ public final class SequentialFill {
         this.lotsSoFar = d.lots();
     }
 
+    public String detector() {
+        return d.detector();
+    }
+
     public int next() {
         return fills.size();
     }
