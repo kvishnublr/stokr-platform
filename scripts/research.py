@@ -456,6 +456,20 @@ def report(days=60):
         except Exception as e7:
             print("   band history: unavailable", e7)
         try:
+            bt = call("GET", "/api/mispricing/settlement-backtest?days=365")
+            print(f"   SETTLEMENT BACKTEST recorded {bt.get('recorded')} minNet {bt.get('minNetPerTrade')} maxLots {bt.get('maxLots')} cap/pt {bt.get('balanceMaxPerPoint')}")
+            for r_ in bt.get("summary") or []:
+                print(f"     total {r_}")
+            for d_ in bt.get("days") or []:
+                print(f"     day {d_.get('day')} settle {d_.get('settlement')} ({d_.get('source')}) minutes {d_.get('minutesWithQuotes')} signals {d_.get('signals')} {d_.get('skipped') or ''}")
+                for p_ in d_.get("plans") or []:
+                    print(f"       {p_['key']}: taken {p_['taken']} wins {p_['wins']} lots {p_['lots']} net {p_['net']} per-pt {p_['exposurePerPoint']} moved {p_['ifSettlementMoved']}")
+                    if p_["key"] == "mid1510bal":
+                        for t_ in p_.get("trades") or []:
+                            print(f"         {t_}")
+        except Exception as e8:
+            print("   settlement backtest: unavailable", e8)
+        try:
             mg = call("GET", "/api/mispricing/margin")
             print(f"   margin for a 1-lot reversal (Zerodha calculator): {mg}"[:400])
         except Exception as e2:

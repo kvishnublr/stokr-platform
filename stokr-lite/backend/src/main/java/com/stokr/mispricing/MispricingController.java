@@ -634,6 +634,174 @@ public class MispricingController {
     }
 
     /**
+     * Backtest of the expiry-day settlement plans on every expiry day the core recorder has minute bid/ask for: each minute
+     * from 15:00 the settlement is projected from what was known then (minutes already closed, the index at that moment for
+     * the rest, recent 1-minute volatility), each option's expected payoff is compared with its recorded ask, and a buy is
+     * taken when it clears the live detector's minimum after charges and exercise STT. Distinct trades then go through the
+     * same capital replays (plain and balanced) as the live study and are scored at the official settlement. Minute
+     * snapshots carry no size: each trade is assumed fillable for the live maximum lots at the recorded ask, so this is an
+     * upper bound.
+     */
+    @GetMapping("/api/mispricing/settlement-backtest")
+    public Map<String, Object> settlementBacktest(@RequestParam(defaultValue = "180") int days) {
+        LocalDate fromDay = LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1));
+        OptionCosts k = monitor.costs();
+        double capital = coreSettings.risk().capital();
+        int lot = 65, maxLots = Math.max(1, monitor.maxLots);
+        double minNet = monitor.minNetSettlement;
+        List<Map<String, Object>> dayRows = new ArrayList<>();
+        Map<String, double[]> totals = new LinkedHashMap<>();   // plan -> {net, -10, +10, -20, +20, worstDay, days won}
+        String[][] planDefs = {{"mid1510buy", "15:10", "15:20", "plain", "15:10-15:20 · buys only"},
+                {"mid1510bal", "15:10", "15:20", "bal", "15:10-15:20 · buys only · balanced"},
+                {"from1510buy", "15:10", "15:31", "plain", "From 15:10 · buys only"},
+                {"from1510bal", "15:10", "15:31", "bal", "From 15:10 · buys only · balanced"},
+                {"from1500bal", "15:00", "15:31", "bal", "From 15:00 · buys only · balanced"}};
+        for (Date ed : jdbc.queryForList("""
+                SELECT DISTINCT expiry FROM option_quote_snapshots WHERE expiry >= ? AND CAST(ts AS DATE) = expiry ORDER BY expiry""",
+                Date.class, Date.valueOf(fromDay))) {
+            LocalDate d = ed.toLocalDate();
+            Map<String, Object> v = new LinkedHashMap<>();
+            v.put("day", d.toString());
+            List<com.stokr.core.model.Bar> dayBars = bars.minuteBars("NIFTY_50", d.atTime(14, 30), d.atTime(15, 31));
+            Double proxy = ExpiryStudy.settlementAverage(dayBars);
+            Double official = proxy == null ? null : officialSettlement(d, proxy);
+            Double s = official != null ? official : proxy;
+            if (s == null) {
+                v.put("skipped", "no NIFTY minute bars for the settlement window");
+                dayRows.add(v);
+                continue;
+            }
+            v.put("settlement", PaperBook.round(s));
+            v.put("source", official != null ? "NSE bhavcopy" : "minute-close average");
+            // recorded asks per minute in the window
+            Map<java.time.LocalDateTime, List<Object[]>> byMinute = new java.util.TreeMap<>();
+            jdbc.query("""
+                    SELECT ts, strike, option_type, ask FROM option_quote_snapshots
+                    WHERE expiry = ? AND ts >= ? AND ts < ? AND ask > 0""", rs -> {
+                byMinute.computeIfAbsent(rs.getTimestamp("ts").toLocalDateTime(), x -> new ArrayList<>())
+                        .add(new Object[]{rs.getInt("strike"), rs.getString("option_type"), rs.getDouble("ask")});
+            }, ed, java.sql.Timestamp.valueOf(d.atTime(15, 0)), java.sql.Timestamp.valueOf(d.atTime(15, 30)));
+            v.put("minutesWithQuotes", byMinute.size());
+            List<ExpiryStudy.Item> items = new ArrayList<>();
+            int signals = 0;
+            for (Map.Entry<java.time.LocalDateTime, List<Object[]>> me : byMinute.entrySet()) {
+                java.time.LocalTime at = me.getKey().toLocalTime();
+                double fixed = 0, spot = Double.NaN;
+                int n = 0;
+                List<Double> closes = new ArrayList<>();
+                for (com.stokr.core.model.Bar b : dayBars) {
+                    java.time.LocalTime bt = b.time().toLocalTime();
+                    if (bt.plusMinutes(1).isAfter(at)) break;
+                    spot = b.close();
+                    closes.add(b.close());
+                    if (!bt.isBefore(java.time.LocalTime.of(15, 0))) {
+                        fixed += b.close();
+                        n++;
+                    }
+                }
+                if (Double.isNaN(spot)) continue;
+                double sumSq = 0;
+                int nr = 0;
+                for (int i = Math.max(1, closes.size() - 20); i < closes.size(); i++) {
+                    double r = Math.log(closes.get(i) / closes.get(i - 1));
+                    sumSq += r * r;
+                    nr++;
+                }
+                double vol = Math.max(nr > 2 ? Math.sqrt(sumSq / nr) : 0.0004, 0.0002);
+                Detectors.Settlement st = Detectors.settlement(n == 0 ? spot : fixed / n, n / 30.0, spot, vol);
+                for (Object[] q : me.getValue()) {
+                    int strike = (Integer) q[0];
+                    String type = (String) q[1];
+                    double ask = (Double) q[2];
+                    double fair = Detectors.expectedPayoff(st.expected(), st.sd(), strike,
+                            "CE".equals(type) ? com.stokr.core.model.OptionType.CE : com.stokr.core.model.OptionType.PE);
+                    double netPerLot = (fair - ask) * lot - k.option(true, ask, lot) - k.exercise(fair, lot);
+                    if (netPerLot <= 0 || netPerLot * maxLots < minNet) continue;   // as live: the ticket's net at its size clears the minimum
+                    signals++;
+                    items.add(new ExpiryStudy.Item(d, me.getKey(), "Buy " + strike + " " + type, true, strike, type, ask, maxLots, s));
+                }
+            }
+            items.sort(java.util.Comparator.comparing(ExpiryStudy.Item::at));
+            v.put("signals", signals);
+            java.util.function.ToDoubleFunction<ExpiryStudy.Item> projectedAt = it -> projectedSettlement(dayBars, it.at().toLocalTime(), it.settlement());
+            List<Map<String, Object>> plans = new ArrayList<>();
+            for (String[] c : planDefs) {
+                java.time.LocalTime f0 = java.time.LocalTime.parse(c[1]), t0 = java.time.LocalTime.parse(c[2]);
+                List<ExpiryStudy.Item> pick = firstPerOption(items, f0, t0);
+                List<ExpiryStudy.Booked> bk = "bal".equals(c[3])
+                        ? ExpiryStudy.replayBalanced(pick, capital, shortMarginPct, lot, f0, t0, true, balanceMaxPerPoint, projectedAt, k)
+                        : ExpiryStudy.replay(pick, capital, shortMarginPct, lot, f0, t0, true, k);
+                double net = 0, expo = 0;
+                double[] moved = new double[4];
+                int[] shifts = {-10, 10, -20, 20};
+                int taken = 0, lots = 0, wins = 0;
+                List<Map<String, Object>> trades = new ArrayList<>();
+                for (ExpiryStudy.Booked x : bk) {
+                    if (x.lots() < 1) continue;
+                    taken++;
+                    lots += x.lots();
+                    net += x.net();
+                    if (x.net() > 0) wins++;
+                    expo += x.lots() * ExpiryStudy.exposurePerLot(x.item(), projectedAt.applyAsDouble(x.item()), lot);
+                    for (int i = 0; i < 4; i++) {
+                        ExpiryStudy.Scored ss = ExpiryStudy.score(x.item().description(), x.item().filled(), x.lots(), lot, s + shifts[i], k);
+                        if (ss != null) moved[i] += ss.net();
+                    }
+                    trades.add(Map.of("at", x.item().at().toLocalTime().toString(), "trade", x.item().description(), "ask", x.item().filled(),
+                            "lots", x.lots(), "net", PaperBook.round(x.net()), "note", x.note()));
+                }
+                Map<String, Object> rb = new LinkedHashMap<>();
+                rb.put("key", c[0]);
+                rb.put("label", c[4]);
+                rb.put("taken", taken);
+                rb.put("wins", wins);
+                rb.put("lots", lots);
+                rb.put("net", PaperBook.round(net));
+                rb.put("capitalUsed", PaperBook.round(bk.stream().mapToDouble(x -> x.lots() * x.capitalPerLot()).sum()));
+                rb.put("exposurePerPoint", PaperBook.round(expo));
+                rb.put("ifSettlementMoved", Map.of("-10", PaperBook.round(moved[0]), "+10", PaperBook.round(moved[1]),
+                        "-20", PaperBook.round(moved[2]), "+20", PaperBook.round(moved[3])));
+                rb.put("trades", trades);
+                plans.add(rb);
+                double[] t = totals.computeIfAbsent(c[0], x -> new double[]{0, 0, 0, 0, 0, Double.MAX_VALUE, 0, 0});
+                t[0] += net;
+                for (int i = 0; i < 4; i++) t[i + 1] += moved[i];
+                t[5] = Math.min(t[5], net);
+                if (net > 0) t[6]++;
+                t[7]++;
+            }
+            v.put("plans", plans);
+            dayRows.add(v);
+        }
+        List<Map<String, Object>> summary = new ArrayList<>();
+        for (String[] c : planDefs) {
+            double[] t = totals.get(c[0]);
+            if (t == null) continue;
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("key", c[0]);
+            r.put("label", c[4]);
+            r.put("expiries", (int) t[7]);
+            r.put("profitableExpiries", (int) t[6]);
+            r.put("net", PaperBook.round(t[0]));
+            r.put("perExpiry", PaperBook.round(t[0] / Math.max(1, t[7])));
+            r.put("worstExpiry", PaperBook.round(t[5]));
+            r.put("ifEverySettlementMoved", Map.of("-10", PaperBook.round(t[1]), "+10", PaperBook.round(t[2]), "-20", PaperBook.round(t[3]), "+20", PaperBook.round(t[4])));
+            summary.add(r);
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("capital", capital);
+        m.put("minNetPerTrade", minNet);
+        m.put("maxLots", maxLots);
+        m.put("balanceMaxPerPoint", balanceMaxPerPoint);
+        m.put("recorded", jdbc.queryForList("""
+                SELECT MIN(ts) AS first, MAX(ts) AS last, COUNT(DISTINCT CAST(ts AS DATE)) AS days FROM option_quote_snapshots"""));
+        m.put("note", "Minute snapshots, recorded ask, no size: each trade assumed fillable for " + maxLots + " lots. An upper bound.");
+        m.put("summary", summary);
+        m.put("days", dayRows);
+        return m;
+    }
+
+    /**
      * Band locks in the recorded past: on every expiry day the core recorder has minute bid/ask for, scans each minute for
      * a call at least {@code distance} below the index plus a put at least that far above whose two asks cost less than
      * the strike gap after charges and exercise STT. Size is not recorded, so results are per lot and an upper bound.
