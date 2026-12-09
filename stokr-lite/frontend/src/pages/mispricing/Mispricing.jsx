@@ -240,6 +240,7 @@ export default function Mispricing() {
         </div>
       </div>
       {l.problem && <div className="panel panel-pad t-amber text-sm">⚠️ {l.problem}</div>}
+      {running && l.spotFrozen && <div className="panel panel-pad t-amber text-sm">⚠️ NIFTY has not changed for {l.spotUnchangedSeconds}s — the index feed looks frozen. Expiry-day trades (settlement window, band lock) are paused until it moves.</div>}
       {running && l.feed?.problem && l.source !== 'STREAM' && <div className="panel panel-pad t-amber text-xs">Stream: {l.feed.problem}</div>}
 
       {/* live tickets */}

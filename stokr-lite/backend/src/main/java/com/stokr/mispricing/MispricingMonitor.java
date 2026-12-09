@@ -121,6 +121,17 @@ public class MispricingMonitor {
     private LocalDate weekly, monthly;
     private KiteInstruments.IndexDerivative future;
     private final List<double[]> spotPath = new ArrayList<>(); // {epoch millis, spot} from 14:55
+    /** When the index last changed (wall millis) and to what: a feed that stands still makes spot-based detectors see fake gaps. */
+    private long spotChangedAt = 0;
+    private boolean spotFrozenLogged = false;
+    private double lastSpot = Double.NaN;
+    /** Expiry-day detectors (settlement, band lock) pause once the index has not changed for this long. */
+    static final long SPOT_FROZEN_MS = 180_000;
+
+    /** True once the index has stood still for {@link #SPOT_FROZEN_MS}: NIFTY never sits on one price for minutes in trading hours. */
+    static boolean spotFrozen(long changedAt, long nowMs) {
+        return changedAt > 0 && nowMs - changedAt >= SPOT_FROZEN_MS;
+    }
     private final Map<String, Integer> savedToday = new HashMap<>();
     private final List<Pending> pending = new ArrayList<>();
     private final Set<String> executed = new HashSet<>();
@@ -302,7 +313,18 @@ public class MispricingMonitor {
         evaluationsToday++;
         double spot = chain.spot();
         if (Double.isNaN(center) || Math.abs(spot - center) > 3 * step) center = Math.round(spot / step) * step;
-        if (!now.toLocalTime().isBefore(LocalTime.of(14, 55))) spotPath.add(new double[]{now.toInstant(ZoneOffset.UTC).toEpochMilli(), spot});
+        long wallNow = System.currentTimeMillis();
+        if (Double.isNaN(lastSpot) || spot != lastSpot) {
+            lastSpot = spot;
+            spotChangedAt = wallNow;
+        }
+        boolean frozen = spotFrozen(spotChangedAt, wallNow);
+        if (frozen && !spotFrozenLogged) {
+            log.warn("mispricing: NIFTY {} unchanged for {}s; settlement and band-lock detectors paused until it moves", spot, (wallNow - spotChangedAt) / 1000);
+            spotFrozenLogged = true;
+        } else if (!frozen) spotFrozenLogged = false;
+        // a frozen reading must not enter the settlement average either
+        if (!frozen && !now.toLocalTime().isBefore(LocalTime.of(14, 55))) spotPath.add(new double[]{now.toInstant(ZoneOffset.UTC).toEpochMilli(), spot});
 
         OptionCosts k = costs();
         List<Detection> all = new ArrayList<>();
@@ -311,9 +333,9 @@ public class MispricingMonitor {
             if (boxesEnabled) all.addAll(Detectors.boxes(chain, e, k, rate, boxMaxWidth, maxLots));
             all.addAll(Detectors.conversions(chain, e, k, rate, maxLots));
             all.addAll(Detectors.ivOutliers(chain, e, rate, ivMinVolPts, k, maxLots));
-            if (e.date().equals(today))   // expiry day: band locks, strikes kept further away before the settlement window
+            if (e.date().equals(today) && !frozen)   // expiry day: band locks, strikes kept further away before the settlement window
                 all.addAll(Detectors.bandLocks(chain, e, spot, now.toLocalTime().isBefore(SETTLE_START) ? bandDistanceDay : bandDistanceWindow, k, maxLots));
-            if (e.date().equals(today) && !now.toLocalTime().isBefore(SETTLE_START)) {
+            if (e.date().equals(today) && !frozen && !now.toLocalTime().isBefore(SETTLE_START)) {
                 Detectors.Settlement st = settlementNow(now, spot);
                 if (st != null) {
                     all.addAll(Detectors.settlementGaps(chain, e, st, k, maxLots));
@@ -371,6 +393,8 @@ public class MispricingMonitor {
         m.put("pendingExecutions", pending.size());
         m.put("maker", Map.of("resting", maker.open(), "placed", maker.placed, "filled", maker.filled, "expired", maker.expired));
         m.put("settlement", settlementState);
+        m.put("spotFrozen", spotFrozen(spotChangedAt, System.currentTimeMillis()));
+        m.put("spotUnchangedSeconds", spotChangedAt == 0 ? null : (System.currentTimeMillis() - spotChangedAt) / 1000);
         m.put("positions", positions.view(now));
         m.put("opportunities", hits.stream().sorted(Comparator.comparingDouble(Detection::netTotal).reversed()).limit(12)
                 .map(d -> {
@@ -520,6 +544,8 @@ public class MispricingMonitor {
         universe = List.of();
         center = Double.NaN;
         spotPath.clear();
+        spotChangedAt = 0;
+        lastSpot = Double.NaN;
         savedToday.clear();
         pending.clear();
         seqJobs.clear();
