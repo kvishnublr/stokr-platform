@@ -677,6 +677,21 @@ public class MispricingController {
             Map<String, Object> idx = new LinkedHashMap<>();
             for (com.stokr.core.model.Bar b : dayBars) if (b.time().getMinute() % 5 == 0 || b.time().getMinute() == 29) idx.put(b.time().toLocalTime().toString(), b.close());
             v.put("index", idx);
+            // a frozen index feed (the same close 5+ minutes running inside the window) makes every projection wrong
+            int run = 1, longest = 1;
+            Double prev = null;
+            for (com.stokr.core.model.Bar b : dayBars) {
+                java.time.LocalTime bt = b.time().toLocalTime();
+                if (bt.isBefore(java.time.LocalTime.of(15, 0)) || !bt.isBefore(java.time.LocalTime.of(15, 30))) continue;
+                run = prev != null && prev == b.close() ? run + 1 : 1;
+                longest = Math.max(longest, run);
+                prev = b.close();
+            }
+            if (longest >= 5) {
+                v.put("skipped", "index feed frozen for " + longest + " minutes in the window (recorded closes unchanged); projections would be wrong");
+                dayRows.add(v);
+                continue;
+            }
             // recorded asks per minute in the window
             Map<java.time.LocalDateTime, List<Object[]>> byMinute = new java.util.TreeMap<>();
             jdbc.query("""
