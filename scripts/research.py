@@ -179,6 +179,17 @@ def run_plan(path):
         for n in (s.get("notes") or [])[:3]:
             if str(n).startswith("Benchmark"):
                 print(f"   [{label}] {n}")
+        notes_ = (r.get("result") or {}).get("notes") or s.get("notes") or []
+        for n in notes_:
+            if str(n).startswith("Option prices"):
+                print(f"   [{label}] {n}")
+        if plan.get("printNotes"):
+            seen_ = {}
+            for n in notes_:
+                k_ = str(n).split(":")[0][:60] + ":" + str(n).split(":")[1][:40] if ":" in str(n) else str(n)[:80]
+                seen_[k_] = seen_.get(k_, 0) + 1
+            for k_, c_ in list(seen_.items())[:12]:
+                print(f"   [{label}] note x{c_}: {k_}")
         mc = s.get("monteCarlo") or {}
         print(f"   [{label}] id={rid} charges={fmt(m.get('charges'))} gross={fmt(m.get('grossPnl'))} "
               f"maxDD={fmt(m.get('maxDrawdown'))} worstWeek={fmt(m.get('worstWeek'))} mcP95DD={fmt(mc.get('p95MaxDrawdown'))} "
