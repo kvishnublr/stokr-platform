@@ -464,7 +464,8 @@ def report(days=60):
                 print(f"     day {d_.get('day')} settle {d_.get('settlement')} ({d_.get('source')}) minutes {d_.get('minutesWithQuotes')} signals {d_.get('signals')} {d_.get('skipped') or ''} proxy {d_.get('minuteCloseAverage')} index {d_.get('index')}")
                 for p_ in d_.get("plans") or []:
                     print(f"       {p_['key']}: taken {p_['taken']} wins {p_['wins']} lots {p_['lots']} net {p_['net']} per-pt {p_['exposurePerPoint']} moved {p_['ifSettlementMoved']}")
-                    if p_["key"] == "mid1510bal":
+                    if p_["key"] in ("mid1510bal", "from1500bal"):
+                        print(f"         capitalUsed {p_.get('capitalUsed')}")
                         for t_ in p_.get("trades") or []:
                             print(f"         {t_}")
         except Exception as e8:
