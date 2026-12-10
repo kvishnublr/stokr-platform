@@ -282,7 +282,7 @@ public class ExpiryBook {
         LocalDateTime now = LocalDateTime.now(MarketCalendar.IST);
         for (Map<String, Object> row : jdbc.queryForList("""
                 SELECT DISTINCT day, underlying FROM expiry_positions
-                WHERE status = 'OPEN' OR (status = 'SETTLED' AND settlement_source LIKE '%provisional%')""")) {
+                WHERE status = 'OPEN' OR (status = 'SETTLED' AND (settlement_source LIKE '%provisional%' OR settlement_source = 'official index close'))""")) {
             LocalDate d = ((Date) row.get("day")).toLocalDate();
             if (now.isBefore(d.atTime(15, 31))) continue;
             settleDay((String) row.get("underlying"), d, k, now);
@@ -292,7 +292,9 @@ public class ExpiryBook {
     synchronized void settleDay(String u, LocalDate d, OptionCosts k, LocalDateTime now) {
         boolean nifty = "NIFTY".equals(u);
         Double proxy = nifty ? SettlementPrice.proxy(bars, d) : SettlementPrice.proxy(bars, u, d);
-        Double official = nifty ? SettlementPrice.official(bars, d, proxy) : SettlementPrice.officialClose(bars, u, d, proxy);
+        // expiring index derivatives settle at the 15:00-15:30 average (since Dec 2026 the official close comes from a separate
+        // closing auction, so it is not the settlement); NSE's bhavcopy publishes NIFTY's, for other indices the minute average is used
+        Double official = nifty ? SettlementPrice.official(bars, d, proxy) : null;
         if (nifty && official == null && now.toLocalTime().isAfter(LocalTime.of(18, 0)) || official == null && now.toLocalDate().isAfter(d)) {
             if (lastBhavRequest == null || lastBhavRequest.isBefore(now.minusHours(1))) {
                 lastBhavRequest = now;
@@ -305,10 +307,10 @@ public class ExpiryBook {
         }
         Double s = official != null ? official : proxy;
         if (s == null) return;
-        String source = official != null ? (nifty ? "NSE bhavcopy" : "official index close") : "minute-close average (provisional)";
+        String source = official != null ? "NSE bhavcopy" : nifty ? "minute-close average (provisional)" : "15:00-15:30 index average";
         for (Map<String, Object> r : jdbc.queryForList("""
                 SELECT id, strike, option_type, side, lots, lot, entry_price FROM expiry_positions
-                WHERE day = ? AND underlying = ? AND (status = 'OPEN' OR (status = 'SETTLED' AND settlement_source LIKE '%provisional%'))""", Date.valueOf(d), u)) {
+                WHERE day = ? AND underlying = ? AND (status = 'OPEN' OR (status = 'SETTLED' AND (settlement_source LIKE '%provisional%' OR settlement_source = 'official index close')))""", Date.valueOf(d), u)) {
             String desc = ("BUY".equals(r.get("side")) ? "Buy " : "Sell ") + r.get("strike") + " " + r.get("option_type");
             ExpiryStudy.Scored sc = ExpiryStudy.score(desc, ((Number) r.get("entry_price")).doubleValue(), ((Number) r.get("lots")).intValue(),
                     ((Number) r.get("lot")).intValue(), s, k);
