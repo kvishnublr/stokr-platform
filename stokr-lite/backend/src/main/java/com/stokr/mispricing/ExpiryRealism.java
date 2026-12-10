@@ -12,15 +12,32 @@ final class ExpiryRealism {
     private ExpiryRealism() {
     }
 
+    /**
+     * {@code minItmPct}: the option must already be in the money at the projected settlement by this share of the index
+     * (0 = no requirement); {@code intrinsicEdge}: the edge is measured against that in-the-money value only, not against
+     * time value that depends on the index still moving; {@code worstPct}: the book may not lose more than this share of
+     * the capital it uses at any settlement within 3 standard deviations of the projection (0 = off).
+     */
     record Strict(double bookCapital, double maxPerPosition, double maxItmPoints, double maxSpreadPct, double minSpreadAbs,
-                  long maxQuoteAgeMs, double minEdgeToSpread, double minEdgePct, double depthShare, double tick) {
+                  long maxQuoteAgeMs, double minEdgeToSpread, double minEdgePct, double depthShare, double tick,
+                  double minItmPct, boolean intrinsicEdge, double worstPct) {
+        Strict(double bookCapital, double maxPerPosition, double maxItmPoints, double maxSpreadPct, double minSpreadAbs,
+               long maxQuoteAgeMs, double minEdgeToSpread, double minEdgePct, double depthShare, double tick) {
+            this(bookCapital, maxPerPosition, maxItmPoints, maxSpreadPct, minSpreadAbs, maxQuoteAgeMs, minEdgeToSpread, minEdgePct,
+                    depthShare, tick, 0, false, 0);
+        }
+
         static Strict defaults() {
             return new Strict(200_000, 75_000, 300, 0.01, 0.20, 3_000, 3, 0.02, 0.5, 0.05);
         }
     }
 
     /** The market around one candidate: the book when it was bought, how old the quote was, and what it is expected to pay. */
-    record Market(double bid, double ask, Long quoteAgeMs, int lotsShown, double fair) {
+    record Market(double bid, double ask, Long quoteAgeMs, int lotsShown, double fair, double sd) {
+        Market(double bid, double ask, Long quoteAgeMs, int lotsShown, double fair) {
+            this(bid, ask, quoteAgeMs, lotsShown, fair, Double.NaN);
+        }
+
         double spread() {
             return Math.max(0, ask - bid);
         }
@@ -40,9 +57,14 @@ final class ExpiryRealism {
     }
 
     /** Expected payoff at settlement given its projection and the uncertainty left ({@code fractionDone} of the window). */
-    static double fair(int strike, String type, double projected, double fractionDone) {
+    /** Standard deviation of the settlement still to come, with {@code fractionDone} of the window fixed (0.04%/min index vol). */
+    static double sdLeft(double projected, double fractionDone) {
         double f = Math.max(0, Math.min(1, fractionDone));
-        double sd = (1 - f) * projected * 0.0004 * Math.sqrt(30 * (1 - f) / 3);
+        return (1 - f) * projected * 0.0004 * Math.sqrt(30 * (1 - f) / 3);
+    }
+
+    static double fair(int strike, String type, double projected, double fractionDone) {
+        double sd = sdLeft(projected, fractionDone);
         return Detectors.expectedPayoff(projected, sd, strike, "CE".equals(type) ? OptionType.CE : OptionType.PE);
     }
 
@@ -51,7 +73,11 @@ final class ExpiryRealism {
         if (m.ask() <= 0 || m.bid() <= 0) return new Screen("no two-sided quote", 0, 0, 0, itm);
         double spread = m.spread();
         double fill = fillPrice(m.ask(), spread, itm, s.tick());
-        double edge = m.fair() - fill;
+        double value = s.intrinsicEdge() ? Math.max(0, itm) : m.fair();
+        double edge = value - fill;
+        if (s.minItmPct() > 0 && itm < s.minItmPct() * projected)
+            return new Screen(itm <= 0 ? String.format("out of the money (%.0f pts): a bet on movement", -itm)
+                    : String.format("only %.0f pts in the money (need %.0f)", itm, s.minItmPct() * projected), fill, 0, edge, itm);
         if (itm > s.maxItmPoints()) return new Screen(String.format("deep in the money (%.0f pts): ties up capital for a thin edge", itm), fill, 0, edge, itm);
         if (spread > Math.max(s.maxSpreadPct() * m.ask(), s.minSpreadAbs()))
             return new Screen(String.format("spread %.2f too wide (%.1f%% of price)", spread, spread / m.ask() * 100), fill, 0, edge, itm);
@@ -61,7 +87,7 @@ final class ExpiryRealism {
             return new Screen(String.format("edge %.2f < %.0fx spread %.2f", edge, s.minEdgeToSpread(), spread), fill, 0, edge, itm);
         if (edge < s.minEdgePct() * fill)
             return new Screen(String.format("edge %.2f < %.0f%% of price", edge, s.minEdgePct() * 100), fill, 0, edge, itm);
-        double netPerLot = edge * lot - k.option(true, fill, lot) - k.exercise(Math.max(0, m.fair()), lot);
+        double netPerLot = edge * lot - k.option(true, fill, lot) - k.exercise(Math.max(0, value), lot);
         if (netPerLot <= 0) return new Screen(String.format("charges eat the edge (%.0f a lot)", netPerLot), fill, 0, edge, itm);
         int byDepth = (int) Math.floor(m.lotsShown() * s.depthShare());
         if (byDepth < 1) return new Screen("too little quantity shown (" + m.lotsShown() + " lot)", fill, 0, edge, itm);

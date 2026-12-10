@@ -542,6 +542,17 @@ def report(days=60):
                     rs_[k_] = rs_.get(k_, 0) + 1
             print(f"     skipped {sum(rs_.values())}: {sorted(rs_.items(), key=lambda kv: -kv[1])[:12]}")
             print(f"     history {ebs_.get('history')}")
+            for u_, d_ in (("SENSEX", "2026-12-10"), ("NIFTY", "2026-12-08")):
+                rr_ = call("GET", f"/api/mispricing/expiry-book/rerun?underlying={u_}&day={d_}", timeout=120)
+                a_ = rr_.get("after") or {}
+                print(f"   RERUN {u_} {d_} settle {rr_.get('settlement')} before {rr_.get('before')} after: positions {a_.get('positions')} capital {a_.get('capital')} net {a_.get('net')} worst {a_.get('worstWithinRange')} spreadAssumed {a_.get('spreadAssumed')}")
+                for t_ in a_.get("trades") or []:
+                    print(f"       {t_}")
+                print(f"       reasons {a_.get('skipReasons')}"[:900])
+            enb_ = call("GET", "/api/mispricing/expiry-book?underlying=NIFTY&day=2026-12-08", timeout=60)
+            print(f"   NIFTY 8 DEC REPLAY summary {enb_.get('summary')} stress {enb_.get('stress')} range {enb_.get('payoffRange')}"[:900])
+            for p_ in enb_.get("positions") or []:
+                print(f"     npos {str(p_.get('at'))[11:19]} Buy {p_.get('strike')} {p_.get('type')} x{p_.get('lots')} paid {p_.get('entry')} pays {p_.get('payoff')} net {p_.get('net')} | {p_.get('note')}"[:300])
         except Exception as e11:
             print("   sensex status: unavailable", e11)
         try:

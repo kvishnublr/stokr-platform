@@ -42,4 +42,29 @@ class ExpiryRealismTest {
         assertNull(r.reason(), String.valueOf(r.reason()));
         assertEquals(4, r.maxLots());
     }
+
+    static final ExpiryRealism.Strict ITM = new ExpiryRealism.Strict(200_000, 75_000, 100_000, 0.01, 0.20, 3_000, 3, 0.02, 0.5, 0.05, 0.001, true, 0.10);
+
+    @Test
+    void onlyOptionsAlreadyInTheMoneyAndTheEdgeIsTheirInTheMoneyValue() {
+        // SENSEX 10 Dec: 84000 CE at 5.45 with the projection at 83,920: out of the money, a bet on movement
+        var otm = ExpiryRealism.screen(ITM, 84000, "CE", 83920, new ExpiryRealism.Market(5.40, 5.45, 200L, 20, 12, 75), 20, K);
+        assertTrue(otm.reason().startsWith("out of the money"), otm.reason());
+        // 83900 CE only 20 points in: below 0.1% of the index (84 points)
+        var shallow = ExpiryRealism.screen(ITM, 83900, "CE", 83920, new ExpiryRealism.Market(35.1, 35.2, 200L, 20, 40, 75), 20, K);
+        assertTrue(shallow.reason().startsWith("only"), shallow.reason());
+        // 26450 PE 517 points in the money bought at 503.6: edge measured against 517, not time value
+        var deep = ExpiryRealism.screen(ITM, 26450, "PE", 25933, new ExpiryRealism.Market(501.95, 503.6, 200L, 2, 520, 20), 65, K);
+        assertNull(deep.reason(), String.valueOf(deep.reason()));
+        assertEquals(517 - deep.fill(), deep.edge(), 1e-9);
+    }
+
+    @Test
+    void theRelativeGuardLimitsLossToAShareOfCapitalWithinThreeSd() {
+        // a lone deep put (1 lot at 504.48, about 32,800 of capital, 12.5 points under its value): a 60-point rise
+        // (3 x 20) costs about 3,140, 9.6% of the capital -> refused at 5%, allowed at 15%
+        var put = new ExpiryBook.Candidate(1L, java.time.LocalDateTime.of(2026, 12, 8, 15, 14), "X", true, 26450, "PE", 504.48, 1, 65, 25933.0);
+        assertEquals(0, ExpiryBook.guardLots(new java.util.ArrayList<>(), put, 25933, K, 100_000, 200, 0.05, 20));
+        assertEquals(1, ExpiryBook.guardLots(new java.util.ArrayList<>(), put, 25933, K, 100_000, 200, 0.15, 20));
+    }
 }

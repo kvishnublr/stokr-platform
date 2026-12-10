@@ -526,7 +526,8 @@ public class MispricingMonitor {
                     if (mm.find() && q0 != null && fair0 instanceof Number fv)
                         expiryBook.offer(new ExpiryBook.Candidate(tradeId, now, l0.symbol(), l0.buy(), Integer.parseInt(mm.group(1)), mm.group(2),
                                         px.get(l0.symbol()), lots, p.lot(), proj instanceof Number n ? n.doubleValue() : null),
-                                new ExpiryRealism.Market(q0.bid(), q0.ask(), age0 == null || age0 < 0 ? null : age0, (int) (q0.askQty() / p.lot()), fv.doubleValue()), k);
+                                new ExpiryRealism.Market(q0.bid(), q0.ask(), age0 == null || age0 < 0 ? null : age0, (int) (q0.askQty() / p.lot()), fv.doubleValue(),
+                                        d.details().get("settlementSd") instanceof Number sdv ? sdv.doubleValue() : Double.NaN), k);
                 }
                 positions.onExecution(tradeId == null ? 0 : tradeId, d, description, p.detectedAt(), now, Duration.between(p.detectedAt(), now).toMillis(),
                         lots, Detectors.round(realized), status, bookLegs, p.lot(), thresholds().getOrDefault(d.detector(), 500.0), rate, k);
