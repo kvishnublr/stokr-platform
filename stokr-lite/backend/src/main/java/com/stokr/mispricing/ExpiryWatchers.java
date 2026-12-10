@@ -349,6 +349,9 @@ public class ExpiryWatchers {
                 signals++;
                 long first = firstSeen.computeIfAbsent(o.symbol(), x -> ms);
                 if (ms - first < confirmMs || offered.contains(o.symbol())) continue;
+                // only offers inside the book's entry window count (earlier ones would be ignored by the book and never retried)
+                ExpiryBook.Rules br = book.rules();
+                if (t.isBefore(br.from()) || !t.isBefore(br.to())) continue;
                 offered.add(o.symbol());
                 book.offerFor(spec.name(), new ExpiryBook.Candidate(null, now, o.symbol(), true, o.strike(), o.type(), b.ask(), shown, o.lot(), st.expected()),
                         new ExpiryRealism.Market(b.bid(), b.ask(), Math.max(0, ms - b.at()), (int) (b.askQty() / o.lot()), fair), k);
