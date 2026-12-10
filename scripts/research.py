@@ -519,6 +519,14 @@ def report(days=60):
         except Exception as e9:
             print("   expiry book: unavailable", e9)
         try:
+            bb_ = call("GET", "/api/buybacks", timeout=120)
+            print(f"   BUYBACKS quoteError {bb_.get('quoteError')}")
+            for o_ in bb_.get("offers") or []:
+                c_ = o_.get("calc") or {}
+                print(f"     {o_.get('symbol')} bb {o_.get('buyback_price')} rec {o_.get('record_date')} price {c_.get('price')} prem {c_.get('premiumPct')} enterable {c_.get('enterable')} exp {(c_.get('expected') or {}).get('net')} hedge {o_.get('hedge')}"[:400])
+        except Exception as e13:
+            print("   buybacks: unavailable", e13)
+        try:
             cp_ = call("GET", "/api/mispricing/capital-plan?weeks=4", timeout=180)
             print(f"   CAPITAL PLAN now {cp_.get('now')} totals {cp_.get('totals')}")
             for w_ in cp_.get("weeks") or []:
