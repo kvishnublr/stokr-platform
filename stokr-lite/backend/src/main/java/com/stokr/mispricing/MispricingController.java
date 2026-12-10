@@ -262,8 +262,9 @@ public class MispricingController {
 
     /** A day's stored expiry-book decisions re-run through the current rules (nothing written). */
     @GetMapping("/api/mispricing/expiry-book/rerun")
-    public Map<String, Object> expiryRerun(@RequestParam String day, @RequestParam(defaultValue = "NIFTY") String underlying) {
-        return expiryBook.rerun(underlying.toUpperCase(), LocalDate.parse(day));
+    public Map<String, Object> expiryRerun(@RequestParam String day, @RequestParam(defaultValue = "NIFTY") String underlying,
+                                           @RequestParam(defaultValue = "false") boolean plausibleRange) {
+        return expiryBook.rerun(underlying.toUpperCase(), LocalDate.parse(day), plausibleRange);
     }
 
     /** The real Zerodha account's positions, read-only (admin only: it is the owner's account). */

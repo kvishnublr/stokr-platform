@@ -561,6 +561,11 @@ public class ExpiryBook {
      * Where a spread or the quantity shown was not stored, an assumption is used and counted. Scored at the day's settlement.
      */
     public Map<String, Object> rerun(String u, LocalDate d) {
+        return rerun(u, d, false);
+    }
+
+    /** As above; {@code plausibleRange} applies the rupee cap over ±3 sd of the remaining average instead of the fixed range. */
+    public Map<String, Object> rerun(String u, LocalDate d, boolean plausibleRange) {
         MispricingMonitor m = monitor.getIfAvailable();
         OptionCosts k = m != null ? m.costs() : OptionCosts.defaults();
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM expiry_positions WHERE day = ? AND underlying = ? ORDER BY entered_at, id", Date.valueOf(d), u);
@@ -582,7 +587,15 @@ public class ExpiryBook {
             oldCap += ((Number) x.get("capital")).doubleValue();
         }
         out.put("before", Map.of("positions", oldTaken, "capital", PaperBook.round(oldCap), "net", PaperBook.round(oldNet)));
-        // the same signals through the current rules
+        // the same signals through the current rules: NIFTY from its recorded fills and minute quotes, others from stored decisions
+        List<Signal> sigs = new ArrayList<>();
+        if ("NIFTY".equals(u)) {
+            try {
+                sigs = loadDay(d, bars.minuteBars("NIFTY_50", d.atTime(14, 50), d.atTime(15, 31)), new int[]{0});
+            } catch (Exception e) {
+                out.put("error", e.getMessage());
+            }
+        }
         DayState st = new DayState();
         Rules r = rules();
         ExpiryRealism.Strict strict = strict();
@@ -591,7 +604,7 @@ public class ExpiryBook {
         Map<String, Integer> reasons = new LinkedHashMap<>();
         int assumed = 0;
         double net = 0, cap = 0;
-        for (Map<String, Object> x : rows) {
+        if (!"NIFTY".equals(u)) for (Map<String, Object> x : rows) {
             String note = String.valueOf(x.get("note"));
             java.util.regex.Matcher am = askP.matcher(note), sm = sprP.matcher(note);
             double ask = am.find() ? Double.parseDouble(am.group(1)) : ((Number) x.get("entry_price")).doubleValue();
@@ -603,14 +616,28 @@ public class ExpiryBook {
             }
             Number pj = (Number) x.get("projected_at_entry");
             if (pj == null) continue;
-            double proj = pj.doubleValue();
-            LocalDateTime at = ((Timestamp) x.get("entered_at")).toLocalDateTime();
-            double fd = Math.max(0, java.time.Duration.between(LocalTime.of(15, 0), at.toLocalTime()).toSeconds() / 1800.0);
-            int strike = ((Number) x.get("strike")).intValue(), lot = ((Number) x.get("lot")).intValue();
-            String type = (String) x.get("option_type");
-            boolean buy = "BUY".equals(x.get("side"));
-            Candidate c = new Candidate(null, at, (String) x.get("symbol"), buy, strike, type, ask, 10, lot, proj);
-            ExpiryRealism.Market mk = new ExpiryRealism.Market(ask - spread, ask, null, 10, ExpiryRealism.fair(strike, type, proj, fd), ExpiryRealism.sdLeft(proj, fd));
+            double proj0 = pj.doubleValue();
+            LocalDateTime at0 = ((Timestamp) x.get("entered_at")).toLocalDateTime();
+            double fd = Math.max(0, java.time.Duration.between(LocalTime.of(15, 0), at0.toLocalTime()).toSeconds() / 1800.0);
+            int strike0 = ((Number) x.get("strike")).intValue(), lot0 = ((Number) x.get("lot")).intValue();
+            String type0 = (String) x.get("option_type");
+            sigs.add(new Signal(new Candidate(null, at0, (String) x.get("symbol"), "BUY".equals(x.get("side")), strike0, type0, ask, 10, lot0, proj0),
+                    new ExpiryRealism.Market(ask - spread, ask, null, 10, ExpiryRealism.fair(strike0, type0, proj0, fd), ExpiryRealism.sdLeft(proj0, fd))));
+        }
+        for (Signal g : sigs) {
+            Candidate c0 = g.c();
+            ExpiryRealism.Market mk = g.m();
+            double proj = c0.projected() == null ? Double.NaN : c0.projected();
+            if (Double.isNaN(proj)) continue;
+            LocalDateTime at = c0.at();
+            if (at.toLocalTime().isBefore(r.from()) || !at.toLocalTime().isBefore(r.to())) continue;
+            int strike = c0.strike(), lot = c0.lot();
+            String type = c0.type();
+            boolean buy = c0.buy();
+            double ask = mk.ask(), spread = mk.spread();
+            Candidate c = new Candidate(null, at, c0.symbol(), buy, strike, type, ask, Math.min(10, c0.lotsAvailable()), lot, proj);
+            if (st.seen.contains(key(c))) continue;
+            st.seen.add(key(c));
             double scale = "NIFTY".equals(u) ? 1 : 26_000.0 / proj;
             Rules rr = scale == 1 ? r : new Rules(r.from(), r.to(), r.capital(), r.maxPerPoint() * scale, r.lossLimit());
             if (!buy) {
@@ -623,12 +650,14 @@ public class ExpiryBook {
                 continue;
             }
             Candidate use = new Candidate(null, at, c.symbol(), true, strike, type, scr.fill(), Math.min(10, scr.maxLots()), lot, proj);
-            int fit = guardLots(held, use, proj, k, worstCaseLimit, worstCaseRange / scale, worstPct, mk.sd());
+            double rangeNow = plausibleRange && !Double.isNaN(mk.sd()) ? Math.max(5, 3 * mk.sd()) : worstCaseRange / scale;
+            int fit = guardLots(held, use, proj, k, worstCaseLimit, rangeNow, worstPct, mk.sd());
             if (fit < 1) {
                 reasons.merge("worst-case guard", 1, Integer::sum);
                 continue;
             }
             use = new Candidate(null, at, c.symbol(), true, strike, type, scr.fill(), Math.min(use.lotsAvailable(), fit), lot, proj);
+            st.seen.remove(key(use));
             Decision dec = decide(rr, st, use, k);
             if (dec == null || dec.lots() < 1) {
                 reasons.merge(dec == null ? "outside window / repeat" : dec.note(), 1, Integer::sum);
@@ -661,7 +690,8 @@ public class ExpiryBook {
         after.put("trades", taken);
         after.put("skipReasons", reasons);
         after.put("spreadAssumed", assumed);
-        after.put("note", "quantity shown not stored: assumed up to 10 lots, halved by the depth rule");
+        after.put("guardRange", plausibleRange ? "±3 sd of the remaining average" : "±" + worstCaseRange + " pts (scaled)");
+        after.put("note", "NIFTY from recorded fills and minute quotes; others from stored decisions (quantity shown not stored: up to 10 lots assumed, halved by the depth rule)");
         out.put("after", after);
         return out;
     }

@@ -542,8 +542,9 @@ def report(days=60):
                     rs_[k_] = rs_.get(k_, 0) + 1
             print(f"     skipped {sum(rs_.values())}: {sorted(rs_.items(), key=lambda kv: -kv[1])[:12]}")
             print(f"     history {ebs_.get('history')}")
-            for u_, d_ in (("SENSEX", "2026-12-10"), ("NIFTY", "2026-12-08")):
-                rr_ = call("GET", f"/api/mispricing/expiry-book/rerun?underlying={u_}&day={d_}", timeout=120)
+            for u_, d_, pr_ in (("SENSEX", "2026-12-10", "false"), ("NIFTY", "2026-12-08", "false"), ("SENSEX", "2026-12-10", "true"), ("NIFTY", "2026-12-08", "true")):
+                rr_ = call("GET", f"/api/mispricing/expiry-book/rerun?underlying={u_}&day={d_}&plausibleRange={pr_}", timeout=180)
+                print(f"   RERUN-MODE {u_} plausibleRange={pr_} guard {(rr_.get('after') or {}).get('guardRange')}")
                 a_ = rr_.get("after") or {}
                 print(f"   RERUN {u_} {d_} settle {rr_.get('settlement')} before {rr_.get('before')} after: positions {a_.get('positions')} capital {a_.get('capital')} net {a_.get('net')} worst {a_.get('worstWithinRange')} spreadAssumed {a_.get('spreadAssumed')}")
                 for t_ in a_.get("trades") or []:
