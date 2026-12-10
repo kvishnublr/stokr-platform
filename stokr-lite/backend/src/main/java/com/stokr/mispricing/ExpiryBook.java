@@ -334,9 +334,16 @@ public class ExpiryBook {
         Rules neu = new Rules(LocalTime.parse(from), LocalTime.parse(to), strict.bookCapital(), maxPerPoint, lossLimit);
         Rules neuTight = new Rules(LocalTime.parse(from), LocalTime.parse(to), strict.bookCapital(), 130, lossLimit);
         List<Map<String, Object>> scen = new ArrayList<>();
-        for (String sc : new String[]{"A", "B", "C", "D"}) {
-            boolean strictRun = "C".equals(sc) || "D".equals(sc);
-            Rules rulesNow = "C".equals(sc) ? neu : "D".equals(sc) ? neuTight : old;
+        ExpiryRealism.Strict deepOk5 = new ExpiryRealism.Strict(500_000, 100_000, 100_000, strict.maxSpreadPct(), strict.minSpreadAbs(),
+                strict.maxQuoteAgeMs(), strict.minEdgeToSpread(), strict.minEdgePct(), strict.depthShare(), strict.tick());
+        ExpiryRealism.Strict deepOk2 = new ExpiryRealism.Strict(200_000, 75_000, 100_000, strict.maxSpreadPct(), strict.minSpreadAbs(),
+                strict.maxQuoteAgeMs(), strict.minEdgeToSpread(), strict.minEdgePct(), strict.depthShare(), strict.tick());
+        Rules r5 = new Rules(LocalTime.parse(from), LocalTime.parse(to), 500_000, maxPerPoint, lossLimit);
+        Rules r2 = new Rules(LocalTime.parse(from), LocalTime.parse(to), 200_000, 260, lossLimit);
+        for (String sc : new String[]{"A", "B", "C", "D", "E", "F"}) {
+            boolean strictRun = !"A".equals(sc) && !"B".equals(sc);
+            Rules rulesNow = "C".equals(sc) ? neu : "D".equals(sc) ? neuTight : "E".equals(sc) ? r5 : "F".equals(sc) ? r2 : old;
+            ExpiryRealism.Strict strictNow = "E".equals(sc) ? deepOk5 : "F".equals(sc) ? deepOk2 : strict;
             DayState st = new DayState();
             List<Map<String, Object>> taken = new ArrayList<>(), skipped = new ArrayList<>();
             List<double[]> held = new ArrayList<>();
@@ -358,7 +365,7 @@ public class ExpiryBook {
                         st.seen.add(key(c));
                         continue;
                     }
-                    ExpiryRealism.Screen scr = ExpiryRealism.screen(strict, c.strike(), c.type(), c.projected(), mkt, c.lot(), k);
+                    ExpiryRealism.Screen scr = ExpiryRealism.screen(strictNow, c.strike(), c.type(), c.projected(), mkt, c.lot(), k);
                     if (scr.reason() != null) {
                         st.seen.add(key(c));
                         skipped.add(Map.of("at", t.toString(), "option", c.strike() + " " + c.type(), "ask", c.price(), "spread", PaperBook.round(spread),
@@ -400,7 +407,9 @@ public class ExpiryBook {
             v.put("scenario", sc);
             v.put("label", "A".equals(sc) ? "As paper-traded: old rules, filled at the shown ask"
                     : "B".equals(sc) ? "Same trades, paying a realistic spread"
-                    : "C".equals(sc) ? "New rules, lean cap 650/pt" : "New rules, lean cap 130/pt");
+                    : "C".equals(sc) ? "New rules, lean cap 650/pt" : "D".equals(sc) ? "New rules, lean cap 130/pt"
+                    : "E".equals(sc) ? "Strict fills and filters, deep options allowed, 5L, 1L a position"
+                    : "Strict fills and filters, deep options allowed, 2L, 75k a position, lean cap 260/pt");
             Map<String, Object> stressV = new LinkedHashMap<>();
             for (int dp : new int[]{-20, -10, 10, 20}) stressV.put((dp > 0 ? "+" : "") + dp, held.isEmpty() ? null : PaperBook.round(bookAt(held, s + dp, k)));
             v.put("ifSettlementMoved", stressV);
