@@ -16,6 +16,7 @@ const main = [
 const swing = [
   { to: '/rotation', label: 'Month-end rotation', icon: '↻' },
   { to: '/mispricing', label: 'Mispricing Monitor', icon: '⚖' },
+  { to: '/buybacks', label: 'Buybacks', icon: '↺' },
 ];
 const system = [
   { to: '/data', label: 'Market Data', icon: '▦' },
