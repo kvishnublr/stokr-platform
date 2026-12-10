@@ -519,6 +519,10 @@ def report(days=60):
         except Exception as e9:
             print("   expiry book: unavailable", e9)
         try:
+            print(f"   SENSEX STATUS {call('GET', '/api/mispricing/sensex/status', timeout=120)}"[:900])
+        except Exception as e11:
+            print("   sensex status: unavailable", e11)
+        try:
             wi = call("GET", "/api/mispricing/expiry-book/what-if?day=2026-12-08", timeout=240)
             print(f"   WHAT-IF {wi.get('day')} settle {wi.get('settlement')} ({wi.get('settlementSource')}) signals {wi.get('signals')} spreadAssumed {wi.get('spreadAssumed')} rules {wi.get('rules')}")
             for sc_ in wi.get("scenarios") or []:

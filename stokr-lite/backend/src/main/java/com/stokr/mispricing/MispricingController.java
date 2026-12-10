@@ -35,6 +35,7 @@ public class MispricingController {
     private final com.stokr.core.data.BhavcopyLoader bhavcopy;
     private final ExpiryBook expiryBook;
     private final KitePositions kitePositions;
+    private final SensexWatcher sensexWatcher;
     /** Estimated margin to sell one NIFTY option on expiry day, as a share of index notional (SPAN + 2% extra exposure). */
     @org.springframework.beans.factory.annotation.Value("${stokr.mispricing.short-margin-pct:0.14}")
     double shortMarginPct = 0.14;
@@ -243,6 +244,12 @@ public class MispricingController {
     @GetMapping("/api/mispricing/expiry-book/what-if")
     public Map<String, Object> expiryWhatIf(@RequestParam String day) throws Exception {
         return expiryBook.whatIf(LocalDate.parse(day));
+    }
+
+    /** SENSEX watcher status and a read-only check of today's BSE option list. */
+    @GetMapping("/api/mispricing/sensex/status")
+    public Map<String, Object> sensexStatus() {
+        return sensexWatcher.probe();
     }
 
     /** The real Zerodha account's positions, read-only (admin only: it is the owner's account). */

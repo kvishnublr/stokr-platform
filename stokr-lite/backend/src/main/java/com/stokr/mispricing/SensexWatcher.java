@@ -104,6 +104,36 @@ public class SensexWatcher {
         return live;
     }
 
+    /** Checks the BFO list now: SENSEX options expiring today and the next expiries (read-only). */
+    public synchronized Map<String, Object> probe() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        LocalDate today = LocalDate.now(MarketCalendar.IST);
+        try {
+            String token = zerodha.accessToken();
+            if (token == null) throw new IllegalStateException("Zerodha is not connected");
+            HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create("https://api.kite.trade/instruments/BFO"))
+                    .header("X-Kite-Version", "3").header("Authorization", "token " + zerodha.apiKey() + ":" + token)
+                    .timeout(Duration.ofSeconds(60)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            m.put("http", r.statusCode());
+            java.util.TreeMap<LocalDate, Integer> byExpiry = new java.util.TreeMap<>();
+            for (int i = 0; i < 21; i++) {
+                LocalDate d = today.plusDays(i);
+                int n = parse(r.body(), d).size();
+                if (n > 0) byExpiry.put(d, n);
+            }
+            m.put("sensexOptionsByExpiry", byExpiry.entrySet().stream().limit(4).map(e -> e.getKey() + " (" + e.getKey().getDayOfWeek() + "): " + e.getValue()).toList());
+            m.put("expiresToday", byExpiry.containsKey(today));
+            List<Opt> td = parse(r.body(), today);
+            if (!td.isEmpty()) m.put("lotSize", td.get(0).lot());
+        } catch (Exception e) {
+            m.put("error", e.getMessage());
+        }
+        TickFeed.Book ib = feed.book(Long.parseLong(INDEX_TOKEN));
+        m.put("indexStreamed", ib != null);
+        m.put("live", live);
+        return m;
+    }
+
     @Scheduled(fixedDelay = 500, initialDelay = 45_000)
     public synchronized void tick() {
         if (!enabled) return;
