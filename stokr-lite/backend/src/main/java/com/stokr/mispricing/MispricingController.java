@@ -238,6 +238,12 @@ public class MispricingController {
         return expiryBook.view(day == null || day.isBlank() ? null : LocalDate.parse(day));
     }
 
+    /** The expiry book of one past day replayed three ways: as paper-traded, paying the spread, and under the stricter rules. */
+    @GetMapping("/api/mispricing/expiry-book/what-if")
+    public Map<String, Object> expiryWhatIf(@RequestParam String day) throws Exception {
+        return expiryBook.whatIf(LocalDate.parse(day));
+    }
+
     /** The real Zerodha account's positions, read-only (admin only: it is the owner's account). */
     @GetMapping("/api/admin/broker/positions")
     public Map<String, Object> brokerPositions() {

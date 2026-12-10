@@ -519,6 +519,17 @@ def report(days=60):
         except Exception as e9:
             print("   expiry book: unavailable", e9)
         try:
+            wi = call("GET", "/api/mispricing/expiry-book/what-if?day=2026-12-08")
+            print(f"   WHAT-IF {wi.get('day')} settle {wi.get('settlement')} ({wi.get('settlementSource')}) signals {wi.get('signals')} spreadAssumed {wi.get('spreadAssumed')} rules {wi.get('rules')}")
+            for sc_ in wi.get("scenarios") or []:
+                print(f"     [{sc_['scenario']}] {sc_['label']}: positions {sc_['positions']} lots {sc_['lots']} capital {sc_['capital']} net {sc_['net']} ret% {sc_['returnOnCapitalPct']} worst150 {sc_['worstWithin150']} perPt {sc_['exposurePerPoint']}")
+                for t_ in sc_.get("trades") or []:
+                    print(f"        {t_}")
+                for k_ in (sc_.get("skipped") or [])[:40]:
+                    print(f"        skip {k_}")
+        except Exception as e10:
+            print("   what-if: unavailable", e10)
+        try:
             mg = call("GET", "/api/mispricing/margin")
             print(f"   margin for a 1-lot reversal (Zerodha calculator): {mg}"[:400])
         except Exception as e2:

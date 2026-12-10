@@ -273,6 +273,148 @@ public class ExpiryBook {
         }
     }
 
+    /**
+     * What-if for one expiry day from its recorded paper fills: (A) the book as it was paper-traded (old rules, filled at the
+     * shown ask), (B) the same decisions paying a realistic spread, (C) the stricter rules of {@link ExpiryRealism}. Spreads
+     * come from the recorded minute quotes of each option at its entry; nothing is written.
+     */
+    public Map<String, Object> whatIf(LocalDate d) throws Exception {
+        MispricingMonitor m = monitor.getIfAvailable();
+        OptionCosts k = m != null ? m.costs() : OptionCosts.defaults();
+        Double proxy = SettlementPrice.proxy(bars, d);
+        Double official = SettlementPrice.official(bars, d, proxy);
+        Double s = official != null ? official : proxy;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("day", d.toString());
+        out.put("settlement", s);
+        out.put("settlementSource", official != null ? "NSE bhavcopy" : "minute-close average");
+        if (s == null) return out;
+        List<com.stokr.core.model.Bar> dayBars = bars.minuteBars("NIFTY_50", d.atTime(14, 50), d.atTime(15, 31));
+        com.fasterxml.jackson.databind.ObjectMapper om = new com.fasterxml.jackson.databind.ObjectMapper();
+        java.util.regex.Pattern pat = java.util.regex.Pattern.compile("(Buy|Sell) (\\d+) (CE|PE)");
+        List<Candidate> cands = new ArrayList<>();
+        Map<Candidate, ExpiryRealism.Market> mk = new HashMap<>();
+        int[] missingSpread = {0};
+        for (Map<String, Object> r : jdbc.queryForList("""
+                SELECT id, description, executed_at, lots_filled, legs FROM mispricing_trades
+                WHERE day = ? AND detector = 'SETTLEMENT' AND lots_filled > 0 ORDER BY executed_at, id""", Date.valueOf(d))) {
+            java.util.regex.Matcher mm = pat.matcher(String.valueOf(r.get("description")));
+            if (!mm.find()) continue;
+            com.fasterxml.jackson.databind.JsonNode legs = om.readTree(String.valueOf(r.get("legs")));
+            if (!legs.isArray() || legs.size() != 1) continue;
+            LocalDateTime at = ((Timestamp) r.get("executed_at")).toLocalDateTime();
+            LocalTime t = at.toLocalTime();
+            if (t.isBefore(LocalTime.of(15, 0)) || !t.isBefore(LocalTime.of(15, 30))) continue;
+            double proj = MispricingController.projectedSettlement(dayBars, t, Double.NaN);
+            if (Double.isNaN(proj)) continue;
+            int strike = Integer.parseInt(mm.group(2));
+            String type = mm.group(3);
+            double ask = legs.get(0).path("filled").asDouble();
+            Candidate c = new Candidate(((Number) r.get("id")).longValue(), at, legs.get(0).path("symbol").asText(), "Buy".equals(mm.group(1)),
+                    strike, type, ask, ((Number) r.get("lots_filled")).intValue(), 65, proj);
+            List<Map<String, Object>> q = jdbc.queryForList("""
+                    SELECT bid, ask FROM option_quote_snapshots WHERE expiry = ? AND strike = ? AND option_type = ? AND ts <= ? AND ts >= ?
+                      AND bid > 0 AND ask > 0 ORDER BY ts DESC LIMIT 1""",
+                    Date.valueOf(d), strike, type, Timestamp.valueOf(at), Timestamp.valueOf(at.minusMinutes(2)));
+            double spread = q.isEmpty() ? Double.NaN : ((Number) q.get(0).get("ask")).doubleValue() - ((Number) q.get(0).get("bid")).doubleValue();
+            long age = legs.get(0).path("ageFilledMs").asLong(-1);
+            double fd = Math.max(0, java.time.Duration.between(LocalTime.of(15, 0), t).toSeconds() / 1800.0);
+            if (Double.isNaN(spread)) {
+                spread = Math.max(0.01 * ask, 0.20);   // no recorded quote: assume a 1% spread
+                missingSpread[0]++;
+            }
+            mk.put(c, new ExpiryRealism.Market(ask - Math.max(0, spread), ask, age < 0 ? null : age,
+                    c.lotsAvailable(), ExpiryRealism.fair(strike, type, proj, fd)));
+            cands.add(c);
+        }
+        out.put("signals", cands.size());
+        out.put("spreadAssumed", missingSpread[0]);
+        ExpiryRealism.Strict strict = ExpiryRealism.Strict.defaults();
+        Rules old = new Rules(LocalTime.parse(from), LocalTime.parse(to), capital, maxPerPoint, lossLimit);
+        Rules neu = new Rules(LocalTime.parse(from), LocalTime.parse(to), strict.bookCapital(), maxPerPoint, lossLimit);
+        List<Map<String, Object>> scen = new ArrayList<>();
+        for (String sc : new String[]{"A", "B", "C"}) {
+            DayState st = new DayState();
+            List<Map<String, Object>> taken = new ArrayList<>(), skipped = new ArrayList<>();
+            List<double[]> held = new ArrayList<>();
+            double net = 0, cap = 0, edgeShown = 0;
+            int lots = 0;
+            for (Candidate c : cands) {
+                ExpiryRealism.Market mkt = mk.get(c);
+                double itm = ExpiryRealism.itmPoints(c.strike(), c.type(), c.projected());
+                double spread = mkt.spread();
+                Candidate use = c;
+                if ("B".equals(sc)) {
+                    use = new Candidate(c.tradeId(), c.at(), c.symbol(), c.buy(), c.strike(), c.type(),
+                            ExpiryRealism.fillPrice(c.price(), spread, itm, strict.tick()), c.lotsAvailable(), c.lot(), c.projected());
+                }
+                if ("C".equals(sc)) {
+                    LocalTime t = c.at().toLocalTime();
+                    if (t.isBefore(neu.from()) || !t.isBefore(neu.to()) || st.seen.contains(key(c))) continue;
+                    if (!c.buy()) {
+                        st.seen.add(key(c));
+                        continue;
+                    }
+                    ExpiryRealism.Screen scr = ExpiryRealism.screen(strict, c.strike(), c.type(), c.projected(), mkt, c.lot(), k);
+                    if (scr.reason() != null) {
+                        st.seen.add(key(c));
+                        skipped.add(Map.of("at", t.toString(), "option", c.strike() + " " + c.type(), "ask", c.price(), "spread", PaperBook.round(spread),
+                                "reason", scr.reason()));
+                        continue;
+                    }
+                    use = new Candidate(c.tradeId(), c.at(), c.symbol(), true, c.strike(), c.type(), scr.fill(),
+                            Math.min(c.lotsAvailable(), scr.maxLots()), c.lot(), c.projected());
+                }
+                Decision dec = decide("C".equals(sc) ? neu : old, st, use, k);
+                if (dec == null) continue;
+                if (dec.lots() < 1) {
+                    if ("C".equals(sc) && c.buy()) skipped.add(Map.of("at", c.at().toLocalTime().toString(), "option", c.strike() + " " + c.type(),
+                            "ask", c.price(), "spread", PaperBook.round(spread), "reason", dec.note()));
+                    continue;
+                }
+                ExpiryStudy.Scored r = ExpiryStudy.score("Buy " + c.strike() + " " + c.type(), use.price(), dec.lots(), c.lot(), s, k);
+                net += r.net();
+                cap += dec.lots() * dec.perLot();
+                lots += dec.lots();
+                held.add(new double[]{c.strike(), "CE".equals(c.type()) ? 1 : 0, use.price(), dec.lots(), c.lot()});
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("at", c.at().toLocalTime().toString());
+                row.put("option", "Buy " + c.strike() + " " + c.type());
+                row.put("lots", dec.lots());
+                row.put("ask", c.price());
+                row.put("spread", PaperBook.round(spread));
+                row.put("paid", PaperBook.round(use.price()));
+                row.put("capital", PaperBook.round(dec.lots() * dec.perLot()));
+                row.put("pays", PaperBook.round(r.payoff()));
+                row.put("net", PaperBook.round(r.net()));
+                row.put("itmPts", PaperBook.round(itm));
+                row.put("note", dec.note());
+                taken.add(row);
+            }
+            double worst = Double.MAX_VALUE;
+            for (double x = s - 150; x <= s + 150; x += 5) worst = Math.min(worst, bookAt(held, x, k));
+            Map<String, Object> v = new LinkedHashMap<>();
+            v.put("scenario", sc);
+            v.put("label", "A".equals(sc) ? "As paper-traded: old rules, filled at the shown ask"
+                    : "B".equals(sc) ? "Same trades, paying a realistic spread" : "New rules (stricter, realistic fills)");
+            v.put("positions", taken.size());
+            v.put("lots", lots);
+            v.put("capital", PaperBook.round(cap));
+            v.put("net", PaperBook.round(net));
+            v.put("returnOnCapitalPct", cap > 0 ? PaperBook.round(net / cap * 100) : null);
+            v.put("worstWithin150", held.isEmpty() ? null : PaperBook.round(worst));
+            v.put("exposurePerPoint", PaperBook.round(st.exposure));
+            v.put("trades", taken);
+            if ("C".equals(sc)) v.put("skipped", skipped);
+            scen.add(v);
+        }
+        out.put("rules", Map.of("bookCapital", strict.bookCapital(), "maxPerPosition", strict.maxPerPosition(), "maxItmPoints", strict.maxItmPoints(),
+                "maxSpreadPct", strict.maxSpreadPct() * 100, "maxQuoteAgeMs", strict.maxQuoteAgeMs(), "minEdgeToSpread", strict.minEdgeToSpread(),
+                "minEdgePct", strict.minEdgePct() * 100, "depthShare", strict.depthShare(), "slippage", "ask + 1 tick + 25% of spread (50% if >150 pts ITM)"));
+        out.put("scenarios", scen);
+        return out;
+    }
+
     // ------------------------------------------------------------------ view
 
     /** The book for {@code day} (default: the latest day with entries) with live marks, plus the history of all days. */
