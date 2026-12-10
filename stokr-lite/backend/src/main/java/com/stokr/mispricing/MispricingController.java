@@ -35,7 +35,7 @@ public class MispricingController {
     private final com.stokr.core.data.BhavcopyLoader bhavcopy;
     private final ExpiryBook expiryBook;
     private final KitePositions kitePositions;
-    private final SensexWatcher sensexWatcher;
+    private final ExpiryWatchers expiryWatchers;
     /** Estimated margin to sell one NIFTY option on expiry day, as a share of index notional (SPAN + 2% extra exposure). */
     @org.springframework.beans.factory.annotation.Value("${stokr.mispricing.short-margin-pct:0.14}")
     double shortMarginPct = 0.14;
@@ -236,7 +236,8 @@ public class MispricingController {
     /** The balanced expiry-day settlement book traded on paper: positions with live marks, decisions, payoff, history. */
     @GetMapping("/api/mispricing/expiry-book")
     public Map<String, Object> expiryBook(@RequestParam(required = false) String day, @RequestParam(defaultValue = "NIFTY") String underlying) {
-        String u = "SENSEX".equalsIgnoreCase(underlying) ? "SENSEX" : "NIFTY";
+        String up = underlying == null ? "NIFTY" : underlying.toUpperCase();
+        String u = expiryWatchers.names().contains(up) ? up : "NIFTY";
         return expiryBook.view(day == null || day.isBlank() ? null : LocalDate.parse(day), u);
     }
 
@@ -246,10 +247,10 @@ public class MispricingController {
         return expiryBook.whatIf(LocalDate.parse(day));
     }
 
-    /** SENSEX watcher status and a read-only check of today's BSE option list. */
-    @GetMapping("/api/mispricing/sensex/status")
-    public Map<String, Object> sensexStatus() {
-        return sensexWatcher.probe();
+    /** Expiry watchers (SENSEX, BANKEX, BANKNIFTY, FINNIFTY, MIDCPNIFTY): status and a read-only check of their option lists. */
+    @GetMapping({"/api/mispricing/expiry-watchers/status", "/api/mispricing/sensex/status"})
+    public Map<String, Object> expiryWatchersStatus() {
+        return expiryWatchers.probe();
     }
 
     /** The real Zerodha account's positions, read-only (admin only: it is the owner's account). */

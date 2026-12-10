@@ -188,11 +188,13 @@ public class MispricingMonitor {
 
     private final Set<String> extraSymbols = new LinkedHashSet<>();
     /** Tokens other books ask to stream on the same connection (e.g. SENSEX and its options on its expiry day). */
-    private final Set<Long> foreignTokens = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final Map<String, Set<Long>> foreignTokens = new java.util.concurrent.ConcurrentHashMap<>();
 
-    public void setForeignTokens(java.util.Collection<Long> tokens) {
-        foreignTokens.clear();
-        foreignTokens.addAll(tokens);
+    /** Tokens {@code owner} wants streamed (replaces that owner's earlier set; empty to stop). */
+    public void setForeignTokens(String owner, java.util.Collection<Long> tokens) {
+        if (tokens.isEmpty()) foreignTokens.remove(owner);
+        else foreignTokens.put(owner, Set.copyOf(tokens));
+        if (!"probe".equals(owner) && !tokens.isEmpty()) foreignTokens.remove("probe");
     }
 
     /** The legs of a 1-lot reversal at the monthly strike nearest the future (for the margin calculator). */
@@ -309,7 +311,7 @@ public class MispricingMonitor {
             Long t = symbolToken.get(sym);
             if (t != null) tokens.add(t);
         }
-        tokens.addAll(foreignTokens);
+        for (Set<Long> f : foreignTokens.values()) tokens.addAll(f);
         feed.ensure(tokens);
 
         Chain chain;

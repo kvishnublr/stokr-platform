@@ -12,6 +12,14 @@ import ReversalPositions from '../mispricing/Positions';
 const WD = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
 const dayName = (d) => (d ? WD.format(new Date(`${String(d).slice(0, 10)}T12:00:00+05:30`)) : '—');
 const hms = (s) => (s ? String(s).slice(11, 19) : '—');
+const INDICES = [
+  { v: 'NIFTY', label: 'NIFTY · weekly Tue' },
+  { v: 'SENSEX', label: 'SENSEX · weekly Thu' },
+  { v: 'BANKNIFTY', label: 'BANKNIFTY · monthly' },
+  { v: 'FINNIFTY', label: 'FINNIFTY · monthly' },
+  { v: 'MIDCPNIFTY', label: 'MIDCPNIFTY · monthly' },
+  { v: 'BANKEX', label: 'BANKEX · monthly' },
+];
 const signed = (v) => (v == null ? '—' : `${Number(v) > 0 ? '+' : ''}${inr(v)}`);
 
 function role() {
@@ -162,7 +170,9 @@ function ExpiryBook() {
         title={<span>{und} settlement book <span className="t-muted font-normal">· {dayName(d.day)}</span></span>}
         right={(
           <div className="flex flex-wrap items-center gap-2">
-            <Seg value={und} onChange={(v) => { setUnd(v); setDay(''); }} items={[{ v: 'NIFTY', label: 'NIFTY · Tue' }, { v: 'SENSEX', label: 'SENSEX · Thu' }]} />
+            <select className="btn text-xs" value={und} onChange={(e) => { setUnd(e.target.value); setDay(''); }} aria-label="Index">
+              {INDICES.map((x) => <option key={x.v} value={x.v}>{x.label}</option>)}
+            </select>
             <Pill tone="accent">PAPER</Pill>
             <Pill tone={stateTone} live={state === 'WINDOW LIVE' || state === 'HOLDING TO 15:30'}>{state}</Pill>
             <select className="btn text-xs" value={day} onChange={(e) => setDay(e.target.value)} aria-label="Expiry day">
@@ -172,7 +182,7 @@ function ExpiryBook() {
           </div>
         )}>
         <div className="text-xs t-muted mb-3 leading-relaxed">
-          {und === 'SENSEX' ? 'BSE SENSEX, Thursdays. Settles at the index’s official close; the lean cap and the guard range scale with the index level. ' : ''}On expiry days, buys options the monitor finds cheap against the settlement average between <b className="t-text">{r.window}</b> and holds them to the 15:30 settlement
+          {und !== 'NIFTY' ? `${und}: settles at the index’s official close; the lean cap and the guard range scale with the index level. ` : ''}On expiry days, buys options the monitor finds cheap against the settlement average between <b className="t-text">{r.window}</b> and holds them to the 15:30 settlement
           (no exit order, no exit charges). Lots are cut to the capital ({inr(r.capital)}) and so the book never gains or loses more than <b className="t-text">{inr(r.maxPerPoint)} per point</b> of
           settlement either way, and no position costs more than {inr(r.maxPerPosition)}. Fills are priced realistically: {r.fills}; signals pass only if {r.filters}.
           No buy is taken if it could let the book lose more than <b className="t-text">{inr(r.worstCaseLimit)}</b> at any settlement within ±{r.worstCaseRange} points.
@@ -218,7 +228,7 @@ function ExpiryBook() {
       </div>
 
       <Panel title="Positions" right={<span className="text-xs t-muted">held to the 15:30 settlement · bought at the ask</span>}>
-        {!(d.positions || []).length ? <Empty>No positions on this day. The book trades between {r.window} on {und === 'SENSEX' ? 'SENSEX expiry days (Thursdays)' : 'NIFTY expiry days (Tuesdays)'}.</Empty> : (
+        {!(d.positions || []).length ? <Empty>No positions on this day. The book trades between {r.window} on {und} expiry days ({(INDICES.find((x) => x.v === und) || {}).label?.split('· ')[1] || ''}).</Empty> : (
           <div className="overflow-x-auto">
             <table className="table-crystal text-xs">
               <thead><tr>

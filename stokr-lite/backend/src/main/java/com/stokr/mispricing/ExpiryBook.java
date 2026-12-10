@@ -305,7 +305,7 @@ public class ExpiryBook {
         }
         Double s = official != null ? official : proxy;
         if (s == null) return;
-        String source = official != null ? (nifty ? "NSE bhavcopy" : "BSE official close") : "minute-close average (provisional)";
+        String source = official != null ? (nifty ? "NSE bhavcopy" : "official index close") : "minute-close average (provisional)";
         for (Map<String, Object> r : jdbc.queryForList("""
                 SELECT id, strike, option_type, side, lots, lot, entry_price FROM expiry_positions
                 WHERE day = ? AND underlying = ? AND (status = 'OPEN' OR (status = 'SETTLED' AND settlement_source LIKE '%provisional%'))""", Date.valueOf(d), u)) {
