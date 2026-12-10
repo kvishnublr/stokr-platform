@@ -15,7 +15,7 @@ final class ExpiryRealism {
     record Strict(double bookCapital, double maxPerPosition, double maxItmPoints, double maxSpreadPct, double minSpreadAbs,
                   long maxQuoteAgeMs, double minEdgeToSpread, double minEdgePct, double depthShare, double tick) {
         static Strict defaults() {
-            return new Strict(200_000, 75_000, 300, 0.01, 0.20, 1_000, 3, 0.02, 0.5, 0.05);
+            return new Strict(200_000, 75_000, 300, 0.01, 0.20, 3_000, 3, 0.02, 0.5, 0.05);
         }
     }
 

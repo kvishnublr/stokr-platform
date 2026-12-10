@@ -561,7 +561,7 @@ public class ExpiryBook {
         rules.put("worstCaseLimit", worstCaseLimit);
         rules.put("worstCaseRange", worstCaseRange);
         rules.put("fills", "ask + 1 tick + 25% of the spread (50% over 150 pts in the money)");
-        rules.put("filters", "spread <= 1% of price, quote <= 1 s old, edge >= 3x spread and >= 2% of price after charges, at most half the quantity shown");
+        rules.put("filters", "spread <= 1% of price, quote <= 3 s old, edge >= 3x spread and >= 2% of price after charges, at most half the quantity shown");
         out.put("rules", rules);
         out.put("day", day.toString());
         out.put("underlying", u);

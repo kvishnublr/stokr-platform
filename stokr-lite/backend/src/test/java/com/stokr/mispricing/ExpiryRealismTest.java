@@ -31,7 +31,7 @@ class ExpiryRealismTest {
     @Test
     void wideOrStaleQuotesAndTinyDepthAreSkipped() {
         assertTrue(ExpiryRealism.screen(S, 25900, "CE", 25930, new ExpiryRealism.Market(28, 31, 200L, 10, 40), 65, K).reason().startsWith("spread"));
-        assertTrue(ExpiryRealism.screen(S, 25900, "CE", 25930, new ExpiryRealism.Market(30.5, 30.6, 2500L, 10, 40), 65, K).reason().startsWith("quote"));
+        assertTrue(ExpiryRealism.screen(S, 25900, "CE", 25930, new ExpiryRealism.Market(30.5, 30.6, 3500L, 10, 40), 65, K).reason().startsWith("quote"));
         assertTrue(ExpiryRealism.screen(S, 25900, "CE", 25930, new ExpiryRealism.Market(30.5, 30.6, 200L, 1, 40), 65, K).reason().startsWith("too little"));
     }
 
