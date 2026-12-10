@@ -192,6 +192,29 @@ public class ExpiryWatchers {
                 TickFeed.Book b = it == null ? null : feed.book(Long.parseLong(it));
                 m.put("indexLtp", b == null ? null : b.ltp());
                 if (it != null) indexTokens.add(Long.parseLong(it));
+                // on its expiry day: also stream the two strikes either side of the index and show their books,
+                // and check the index's minute history (what settlement will use) is reachable
+                List<Opt> td = parse(c, w.spec.name(), w.spec.optionExchange(), today);
+                if (!td.isEmpty() && b != null && b.ltp() > 0) {
+                    double spot = b.ltp();
+                    List<Opt> near = td.stream().sorted(java.util.Comparator.comparingDouble(o -> Math.abs(o.strike() - spot))).limit(4).toList();
+                    List<String> books = new ArrayList<>();
+                    long ms = System.currentTimeMillis();
+                    for (Opt o : near) {
+                        indexTokens.add(o.token());
+                        TickFeed.Book ob = feed.book(o.token());
+                        books.add(o.symbol() + (ob == null ? " not streamed yet"
+                                : String.format(" bid %.2f x%d ask %.2f x%d (%d ms old)", ob.bid(), ob.bidQty(), ob.ask(), ob.askQty(), ms - ob.at())));
+                    }
+                    m.put("nearOptions", books);
+                    try {
+                        List<Bar> mb = history.ready() ? history.fetchToken(it, MarketDataStore.MINUTE, today, today) : List.of();
+                        m.put("historyMinutesToday", mb.size());
+                        if (!mb.isEmpty()) m.put("historyLast", mb.get(mb.size() - 1).time() + " " + mb.get(mb.size() - 1).close());
+                    } catch (Exception he) {
+                        m.put("historyError", he.getMessage());
+                    }
+                }
             } catch (Exception e) {
                 m.put("error", e.getMessage());
             }

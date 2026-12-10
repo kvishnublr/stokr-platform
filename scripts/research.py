@@ -529,7 +529,9 @@ def report(days=60):
         try:
             ws_ = call('GET', '/api/mispricing/expiry-watchers/status', timeout=180)
             for k_, v_ in ws_.items():
-                print(f"   WATCHER {k_}: {v_}"[:500])
+                print(f"   WATCHER {k_}: {v_}"[:1200])
+            ebs_ = call("GET", "/api/mispricing/expiry-book?underlying=SENSEX", timeout=60)
+            print(f"   SENSEX BOOK day {ebs_.get('day')} underlying {ebs_.get('underlying')} rules {ebs_.get('rules', {}).get('capital')} summary {ebs_.get('summary')} live {ebs_.get('liveSettlement')}"[:700])
         except Exception as e11:
             print("   sensex status: unavailable", e11)
         try:
