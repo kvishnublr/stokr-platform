@@ -1,20 +1,72 @@
 // Expiry books, redesigned: a hero result, the rules at a glance, the 15:00-15:30 session timeline with every entry,
 // the payoff across settlement levels with the strikes held, settlement stress as diverging bars, the positions with
 // what was paid against the ask, why signals were skipped, and the record by expiry as a chart.
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import client from '../../api/client';
 import { Empty, Pill } from '../../components/ui';
 import { inr, num } from '../../lib/format';
 
 const INDICES = [
-  { v: 'NIFTY', label: 'NIFTY', cadence: 'Tue · weekly' },
-  { v: 'SENSEX', label: 'SENSEX', cadence: 'Thu · weekly' },
-  { v: 'BANKNIFTY', label: 'BANKNIFTY', cadence: 'monthly' },
-  { v: 'FINNIFTY', label: 'FINNIFTY', cadence: 'monthly' },
-  { v: 'MIDCPNIFTY', label: 'MIDCPNIFTY', cadence: 'monthly' },
-  { v: 'BANKEX', label: 'BANKEX', cadence: 'monthly' },
+  { v: 'NIFTY', label: 'NIFTY', cadence: 'Tue · weekly', ex: 'NSE', c1: '#6366f1', c2: '#22d3ee' },
+  { v: 'SENSEX', label: 'SENSEX', cadence: 'Thu · weekly', ex: 'BSE', c1: '#f59e0b', c2: '#ef4444' },
+  { v: 'BANKNIFTY', label: 'BANKNIFTY', cadence: 'monthly', ex: 'NSE', c1: '#10b981', c2: '#3b82f6' },
+  { v: 'FINNIFTY', label: 'FINNIFTY', cadence: 'monthly', ex: 'NSE', c1: '#ec4899', c2: '#8b5cf6' },
+  { v: 'MIDCPNIFTY', label: 'MIDCPNIFTY', cadence: 'monthly', ex: 'NSE', c1: '#14b8a6', c2: '#84cc16' },
+  { v: 'BANKEX', label: 'BANKEX', cadence: 'monthly', ex: 'BSE', c1: '#f97316', c2: '#eab308' },
 ];
+
+/** Counts up to {@code target} over ~0.7 s whenever it changes. */
+function useCountUp(target) {
+  const [v, setV] = useState(target ?? 0);
+  const from = useRef(0);
+  useEffect(() => {
+    if (target == null || Number.isNaN(Number(target))) return undefined;
+    const start = performance.now(), a = from.current, b = Number(target);
+    let raf;
+    const step = (t) => {
+      const k = Math.min(1, (t - start) / 700);
+      const e = 1 - (1 - k) ** 3;
+      setV(a + (b - a) * e);
+      if (k < 1) raf = requestAnimationFrame(step);
+      else from.current = b;
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [target]);
+  return v;
+}
+
+/** Ring gauge: share of the ring filled, with the label in the middle. */
+function Ring({ pct, color, label, sub }) {
+  const r = 46, c = 2 * Math.PI * r, f = Math.max(0, Math.min(1, pct));
+  return (
+    <div className="relative w-32 h-32 shrink-0">
+      <svg viewBox="0 0 120 120" className="w-full h-full -rotate-90">
+        <circle cx="60" cy="60" r={r} fill="none" stroke="rgba(255,255,255,0.10)" strokeWidth="10" />
+        <circle cx="60" cy="60" r={r} fill="none" stroke={color} strokeWidth="10" strokeLinecap="round"
+          strokeDasharray={`${c * f} ${c}`} style={{ filter: `drop-shadow(0 0 6px ${color})`, transition: 'stroke-dasharray .8s ease' }} />
+      </svg>
+      <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+        <div className="text-xl font-black text-white num">{label}</div>
+        <div className="text-[10px] uppercase tracking-wider" style={{ color: 'rgba(255,255,255,0.6)' }}>{sub}</div>
+      </div>
+    </div>
+  );
+}
+
+function Glass({ label, value, sub, color, children }) {
+  return (
+    <div className="rounded-2xl p-4 backdrop-blur" style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)' }}>
+      <div className="text-[10px] font-extrabold uppercase tracking-wider" style={{ color: 'rgba(255,255,255,0.55)' }}>{label}</div>
+      <div className="text-2xl font-extrabold num mt-1" style={{ color: color || '#fff' }}>{value}</div>
+      {sub && <div className="text-[11px] leading-snug mt-1" style={{ color: 'rgba(255,255,255,0.6)' }}>{sub}</div>}
+      {children}
+    </div>
+  );
+}
+
+const ICONS = { session: '⏱', payoff: '📈', stress: '🌡', positions: '🎟', skipped: '🧹', record: '🏆', log: '📜' };
 const WD = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', weekday: 'short', day: '2-digit', month: 'short' });
 const dayShort = (d) => (d ? WD.format(new Date(`${String(d).slice(0, 10)}T12:00:00+05:30`)) : '—');
 const hms = (s) => (s ? String(s).slice(11, 19) : '—');
@@ -26,15 +78,21 @@ const secOf = (s) => {
 };
 
 function Card({ children, className = '', style }) {
-  return <section className={`panel panel-pad ${className}`} style={style}>{children}</section>;
+  return <section className={`panel panel-pad rounded-3xl ${className}`} style={{ boxShadow: '0 10px 30px -18px rgba(15,23,42,0.35)', ...style }}>{children}</section>;
 }
 
-function Title({ children, right, sub }) {
+function Title({ children, right, sub, icon, color = 'var(--accent)' }) {
   return (
-    <div className="flex flex-wrap items-end justify-between gap-2 mb-3">
-      <div>
-        <h3 className="font-extrabold t-text text-[15px] tracking-tight">{children}</h3>
-        {sub && <div className="text-[11px] t-muted mt-0.5">{sub}</div>}
+    <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+      <div className="flex items-center gap-3">
+        {icon && (
+          <span className="w-9 h-9 rounded-xl flex items-center justify-center text-base shrink-0"
+            style={{ background: `color-mix(in srgb, ${color} 16%, transparent)`, boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${color} 30%, transparent)` }}>{icon}</span>
+        )}
+        <div>
+          <h3 className="font-extrabold t-text text-[15px] tracking-tight">{children}</h3>
+          {sub && <div className="text-[11px] t-muted mt-0.5">{sub}</div>}
+        </div>
       </div>
       {right}
     </div>
@@ -53,36 +111,11 @@ function Chip({ active, onClick, children, title }) {
   );
 }
 
-function Stat({ label, value, sub, color, children }) {
-  return (
-    <div className="rounded-2xl p-4 flex flex-col gap-1" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
-      <div className="text-[10px] font-extrabold uppercase tracking-wider t-muted">{label}</div>
-      <div className="text-2xl font-extrabold num" style={{ color: color || 'var(--text)' }}>{value}</div>
-      {sub && <div className="text-[11px] t-muted leading-snug">{sub}</div>}
-      {children}
-    </div>
-  );
-}
-
 function Bar({ value, max, color }) {
   const pct = Math.max(0, Math.min(100, max ? (value / max) * 100 : 0));
   return (
     <div className="h-1.5 rounded-full mt-1" style={{ background: 'var(--panel-border)' }}>
       <div className="h-1.5 rounded-full" style={{ width: `${pct}%`, background: color || 'var(--accent)' }} />
-    </div>
-  );
-}
-
-function Lean({ value, cap }) {
-  const v = Number(value || 0);
-  const pct = Math.max(-1, Math.min(1, cap ? v / cap : 0));
-  return (
-    <div className="mt-1">
-      <div className="relative h-2 rounded-full" style={{ background: 'linear-gradient(90deg, color-mix(in srgb, var(--red) 25%, transparent), var(--panel-border) 50%, color-mix(in srgb, var(--green) 25%, transparent))' }}>
-        <div className="absolute -top-1 h-4 w-1 rounded" style={{ left: `calc(${50 + pct * 50}% - 2px)`, background: Math.abs(pct) > 0.9 ? 'var(--amber)' : 'var(--accent)' }} />
-        <div className="absolute top-0 h-2 w-px" style={{ left: '50%', background: 'var(--muted)' }} />
-      </div>
-      <div className="flex justify-between text-[10px] t-muted mt-1"><span>−{inr(cap)}</span><span>0</span><span>+{inr(cap)}</span></div>
     </div>
   );
 }
@@ -96,7 +129,7 @@ function SessionTimeline({ taken, skipped, window }) {
   const ticks = [0, 5, 10, 15, 20, 25, 30];
   return (
     <div>
-      <div className="relative h-24 rounded-xl" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+      <div className="relative h-28 rounded-xl" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
         <div className="absolute top-0 bottom-0 rounded-lg" style={{ left: x(toSec(a)), width: `calc(${x(toSec(b))} - ${x(toSec(a))})`, background: 'color-mix(in srgb, var(--accent) 14%, transparent)', borderLeft: '2px solid var(--accent)', borderRight: '2px solid var(--accent)' }} />
         <div className="absolute text-[10px] font-bold" style={{ left: x(toSec(a) + 20), top: 4, color: 'var(--accent)' }}>entry window {a}–{b}</div>
         {skipped.map((s) => {
@@ -110,7 +143,7 @@ function SessionTimeline({ taken, skipped, window }) {
           let row = 0;
           for (let j = i - 1, r0 = 1; j >= 0 && r0 < 3; j--, r0++) if (sec != null && Math.abs(sec - secOf(taken[j].at)) < 60) row = r0;
           return sec == null ? null : (
-            <div key={`t${p.id}`} title={`${hms(p.at)} bought ${p.lots} × ${p.strike} ${p.type} @ ${num(p.entry, 2)}`} className="absolute flex flex-col items-center" style={{ left: x(sec), top: 18 + row * 18, transform: 'translateX(-50%)' }}>
+            <div key={`t${p.id}`} title={`${hms(p.at)} bought ${p.lots} × ${p.strike} ${p.type} @ ${num(p.entry, 2)}`} className="absolute flex flex-col items-center" style={{ left: x(sec), top: 16 + row * 26, transform: 'translateX(-50%)' }}>
               <div className="w-3 h-3 rounded-full" style={{ background: ce ? '#0ea5e9' : '#a855f7', boxShadow: '0 0 0 2px var(--panel)' }} />
               <div className="text-[9px] font-bold mt-0.5 px-1 rounded" style={{ color: ce ? '#0ea5e9' : '#a855f7', background: 'var(--panel-2)' }}>{p.strike}{ce ? 'C' : 'P'}</div>
             </div>
@@ -334,16 +367,32 @@ export default function ExpiryBookView() {
   const maxNet = Math.max(1, ...taken.map((p) => Math.abs(p.net ?? p.atCentre ?? 0)));
   const good = (result ?? 0) >= 0;
   const idx = INDICES.find((x) => x.v === und) || INDICES[0];
+  const shown = useCountUp(taken.length ? result : 0);
+  const [view, setView] = useState('cards');
 
   return (
     <div className="space-y-4">
       {/* index and day */}
-      <div className="flex flex-wrap items-center gap-2">
-        {INDICES.map((x) => (
-          <Chip key={x.v} active={und === x.v} onClick={() => { setUnd(x.v); setDay(''); }} title={x.cadence}>
-            {x.label} <span className="opacity-70 font-semibold">· {x.cadence}</span>
-          </Chip>
-        ))}
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2">
+        {INDICES.map((x) => {
+          const on = und === x.v;
+          return (
+            <button key={x.v} type="button" onClick={() => { setUnd(x.v); setDay(''); }}
+              className="rounded-2xl p-3 text-left transition hover:-translate-y-0.5"
+              style={on
+                ? { background: `linear-gradient(135deg, ${x.c1}, ${x.c2})`, color: '#fff', boxShadow: `0 10px 24px -10px ${x.c1}` }
+                : { background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-black tracking-tight" style={on ? undefined : { color: 'var(--text)' }}>{x.label}</span>
+                <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-md" style={on ? { background: 'rgba(255,255,255,0.22)' } : { background: 'var(--panel-2)', color: 'var(--muted)' }}>{x.ex}</span>
+              </div>
+              <div className="flex items-center gap-1.5 mt-1">
+                <span className="w-2 h-2 rounded-full" style={{ background: on ? '#fff' : `linear-gradient(135deg, ${x.c1}, ${x.c2})` }} />
+                <span className="text-[11px] font-semibold" style={on ? { opacity: 0.9 } : { color: 'var(--muted)' }}>{x.cadence}</span>
+              </div>
+            </button>
+          );
+        })}
       </div>
       {hist.length > 0 && (
         <div className="flex flex-wrap items-center gap-2">
@@ -359,53 +408,68 @@ export default function ExpiryBookView() {
 
       {q.isLoading ? <Card><Empty>Loading the {und} book…</Empty></Card> : q.isError ? <Card><Empty>Could not load the {und} book.</Empty></Card> : (
         <>
-          {/* hero */}
-          <section className="rounded-3xl p-5 md:p-6 relative overflow-hidden" style={{
-            background: taken.length ? (good
-              ? 'linear-gradient(135deg, color-mix(in srgb, var(--green) 16%, var(--panel)), var(--panel) 60%)'
-              : 'linear-gradient(135deg, color-mix(in srgb, var(--red) 16%, var(--panel)), var(--panel) 60%)') : 'var(--panel)',
-            border: '1px solid var(--panel-border)',
+          {/* hero: a dark terminal banner whatever the theme */}
+          <section className="rounded-3xl p-5 md:p-7 relative overflow-hidden text-white" style={{
+            background: `radial-gradient(900px 300px at 0% 0%, ${idx.c1}55, transparent 60%), radial-gradient(700px 260px at 100% 100%, ${idx.c2}40, transparent 60%), linear-gradient(135deg, #0b1020, #121a3a 60%, #0b1020)`,
+            boxShadow: '0 24px 60px -28px rgba(15,23,42,0.8)',
           }}>
-            <div className="flex flex-wrap items-center gap-2 mb-3">
-              <span className="text-lg md:text-xl font-extrabold t-text">{idx.label} settlement book</span>
-              <span className="t-muted">· {dayShort(d.day)}</span>
-              <Pill tone="accent">PAPER</Pill>
-              <Pill tone={s.settled ? 'green' : open.length || ls ? 'amber' : 'muted'} live={state === 'WINDOW LIVE' || state === 'HOLDING TO 15:30'}>{state}</Pill>
-            </div>
-            <div className="grid lg:grid-cols-[1.25fr_2fr] gap-4 items-stretch">
-              <div className="rounded-2xl p-5 flex flex-col justify-center" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
-                <div className="text-[11px] font-extrabold uppercase tracking-wider t-muted">{s.settled ? 'Result after all charges' : taken.length ? `Value at the ${s.centreIs}` : 'No positions'}</div>
-                <div className="text-5xl font-black num mt-1" style={{ color: taken.length ? tone(result) : 'var(--muted)' }}>{taken.length ? signed(result) : '—'}</div>
-                {taken.length > 0 && (
-                  <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-sm">
-                    <span><b className="num" style={{ color: tone(result) }}>{roc == null ? '—' : `${num(roc, 2)}%`}</b> <span className="t-muted">on capital used</span></span>
-                    <span><b className="num">{s.wins ?? 0}/{s.taken ?? 0}</b> <span className="t-muted">options paid</span></span>
-                    {s.centre != null && <span><span className="t-muted">{s.centreIs}</span> <b className="num">{num(s.centre, 2)}</b></span>}
+            <div className="absolute inset-0 pointer-events-none opacity-[0.07]" style={{ backgroundImage: 'linear-gradient(rgba(255,255,255,1) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,1) 1px, transparent 1px)', backgroundSize: '32px 32px' }} />
+            <div className="relative">
+              <div className="flex flex-wrap items-center gap-2 mb-5">
+                <span className="text-xs font-extrabold uppercase tracking-[0.2em]" style={{ color: 'rgba(255,255,255,0.6)' }}>{idx.ex} · {idx.label} settlement book</span>
+                <span className="text-xs" style={{ color: 'rgba(255,255,255,0.5)' }}>· {dayShort(d.day)}</span>
+                <span className="ml-auto flex gap-2">
+                  <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold" style={{ background: 'rgba(255,255,255,0.12)' }}>PAPER</span>
+                  <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold flex items-center gap-1.5" style={{ background: s.settled ? 'rgba(16,185,129,0.22)' : open.length || ls ? 'rgba(245,158,11,0.25)' : 'rgba(255,255,255,0.12)', color: s.settled ? '#6ee7b7' : open.length || ls ? '#fcd34d' : '#fff' }}>
+                    {(state === 'WINDOW LIVE' || state === 'HOLDING TO 15:30') && <span className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: '#fcd34d' }} />}{state}
+                  </span>
+                </span>
+              </div>
+              <div className="grid lg:grid-cols-[1.2fr_2fr] gap-5 items-center">
+                <div className="flex flex-col sm:flex-row items-center gap-4 sm:gap-5 text-center sm:text-left">
+                  <Ring pct={roc == null ? 0 : Math.abs(roc) / 5} color={good ? '#34d399' : '#fb7185'} label={roc == null ? '—' : `${num(roc, 1)}%`} sub="on capital" />
+                  <div>
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'rgba(255,255,255,0.6)' }}>{s.settled ? 'Result after all charges' : taken.length ? `At the ${s.centreIs}` : 'No positions yet'}</div>
+                    <div className="text-4xl sm:text-5xl md:text-6xl font-black num leading-none mt-1 whitespace-nowrap" style={{ color: taken.length ? (good ? '#34d399' : '#fb7185') : 'rgba(255,255,255,0.5)', textShadow: taken.length ? `0 0 28px ${good ? 'rgba(52,211,153,0.45)' : 'rgba(251,113,133,0.45)'}` : 'none' }}>
+                      {taken.length ? signed(Math.round(shown)) : '—'}
+                    </div>
+                    {taken.length > 0 && (
+                      <div className="flex flex-wrap justify-center sm:justify-start gap-2 mt-3 text-[11px]">
+                        <span className="px-2 py-1 rounded-lg" style={{ background: 'rgba(255,255,255,0.08)' }}><b>{s.wins ?? 0}/{s.taken ?? 0}</b> options paid</span>
+                        {s.centre != null && <span className="px-2 py-1 rounded-lg" style={{ background: 'rgba(255,255,255,0.08)' }}>{s.centreIs} <b>{num(s.centre, 2)}</b></span>}
+                        {s.settled && <span className="px-2 py-1 rounded-lg" style={{ background: 'rgba(255,255,255,0.08)' }}>{official}</span>}
+                      </div>
+                    )}
                   </div>
-                )}
-                {s.settled && <div className="text-[11px] t-muted mt-2">Source: {official || '—'}</div>}
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <Glass label="Capital used" value={inr(used)} sub={`${inr(s.capitalFree)} free of ${inr(r.capital)}`}>
+                    <div className="h-1.5 rounded-full mt-2" style={{ background: 'rgba(255,255,255,0.12)' }}>
+                      <div className="h-1.5 rounded-full" style={{ width: `${Math.min(100, (used / (r.capital || 1)) * 100)}%`, background: `linear-gradient(90deg, ${idx.c1}, ${idx.c2})` }} />
+                    </div>
+                  </Glass>
+                  <Glass label="Worst case" value={d.payoffRange ? signed(d.payoffRange.worst) : '—'} color={d.payoffRange ? (d.payoffRange.worst >= 0 ? '#34d399' : '#fb7185') : undefined}
+                    sub={`within ±150 pts · guard −${inr(r.worstCaseLimit)}`} />
+                  <Glass label="Lean per point" value={`${Number(s.exposurePerPoint) > 0 ? '+' : ''}${inr(s.exposurePerPoint)}`} sub={`limit ±${inr(r.maxPerPoint)}`}>
+                    <div className="relative h-1.5 rounded-full mt-2" style={{ background: 'linear-gradient(90deg, #fb7185, rgba(255,255,255,0.15) 50%, #34d399)' }}>
+                      <div className="absolute -top-1 w-1 h-3.5 rounded bg-white" style={{ left: `calc(${50 + Math.max(-1, Math.min(1, (Number(s.exposurePerPoint) || 0) / (r.maxPerPoint || 1))) * 50}% - 2px)` }} />
+                    </div>
+                  </Glass>
+                  <Glass label={open.length ? 'If sold now' : 'Loss stop'} value={open.length ? signed(s.markedToBid) : s.stopped ? 'STOPPED' : 'Armed'}
+                    color={open.length ? (s.markedToBid >= 0 ? '#34d399' : '#fb7185') : s.stopped ? '#fb7185' : '#34d399'}
+                    sub={open.length ? 'at the bid, after selling charges' : `stops new buys at −${inr(r.lossLimit)}`} />
+                </div>
               </div>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                <Stat label="Capital used" value={inr(used)} sub={`${inr(s.capitalFree)} free of ${inr(r.capital)}`}>
-                  <Bar value={used} max={r.capital} />
-                </Stat>
-                <Stat label="Worst case" value={d.payoffRange ? signed(d.payoffRange.worst) : '—'} color={d.payoffRange ? tone(d.payoffRange.worst) : undefined}
-                  sub={`any settlement within ±150 pts · guard −${inr(r.worstCaseLimit)}`} />
-                <Stat label="Lean per point" value={`${Number(s.exposurePerPoint) > 0 ? '+' : ''}${inr(s.exposurePerPoint)}`} sub="judged at entry">
-                  <Lean value={s.exposurePerPoint} cap={r.maxPerPoint} />
-                </Stat>
-                <Stat label={open.length ? 'If sold now' : 'Loss stop'} value={open.length ? signed(s.markedToBid) : s.stopped ? 'STOPPED' : 'Armed'}
-                  color={open.length ? tone(s.markedToBid) : s.stopped ? 'var(--red)' : 'var(--green)'}
-                  sub={open.length ? 'at the bid, after selling charges' : `no new entries below −${inr(r.lossLimit)}`} />
-              </div>
+              {ls && (
+                <div className="mt-5 grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+                  {[['Running average', num(ls.runningAverage, 2)], ['Window done', `${num((ls.fractionDone || 0) * 100, 0)}%`], ['Projected settlement', `${num(ls.expected, 2)} ± ${num(ls.sd, 1)}`], [idx.label, num(ls.spot, 2)]].map(([k, v]) => (
+                    <div key={k} className="rounded-xl px-3 py-2" style={{ background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.1)' }}>
+                      <div style={{ color: 'rgba(255,255,255,0.6)' }}>{k}</div><div className="font-extrabold num text-sm">{v}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-            {ls && (
-              <div className="mt-4 grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-                {[['Running average', num(ls.runningAverage, 2)], ['Window done', `${num((ls.fractionDone || 0) * 100, 0)}%`], ['Projected settlement', `${num(ls.expected, 2)} ± ${num(ls.sd, 1)}`], [idx.label, num(ls.spot, 2)]].map(([k, v]) => (
-                  <div key={k} className="rounded-xl px-3 py-2" style={{ background: 'var(--accent-soft)' }}><div className="t-muted">{k}</div><div className="font-extrabold num t-text text-sm">{v}</div></div>
-                ))}
-              </div>
-            )}
           </section>
 
           {/* rules at a glance */}
@@ -424,32 +488,77 @@ export default function ExpiryBookView() {
 
           {/* session timeline */}
           <Card>
-            <Title sub="each dot is a position bought; grey dots are signals the rules skipped">Session · 15:00 to 15:30</Title>
+            <Title icon={ICONS.session} color={idx.c1} sub="each dot is a position bought; grey dots are signals the rules skipped">Session · 15:00 to 15:30</Title>
             <SessionTimeline taken={taken} skipped={skipped} window={r.window} />
           </Card>
 
           {/* payoff and stress */}
           <div className="grid lg:grid-cols-3 gap-4">
             <Card className="lg:col-span-2">
-              <Title sub="whole book after buying charges and exercise STT · strikes held marked below the axis"
+              <Title icon={ICONS.payoff} color="#10b981" sub="whole book after buying charges and exercise STT · strikes held marked below the axis"
                 right={d.payoffRange && <span className="text-xs t-muted">worst <b style={{ color: tone(d.payoffRange.worst) }}>{signed(d.payoffRange.worst)}</b> · best <b style={{ color: tone(d.payoffRange.best) }}>{signed(d.payoffRange.best)}</b></span>}>
                 Payoff at settlement
               </Title>
               <PayoffChart curve={d.payoff} centre={s.centre} centreIs={s.centreIs} positions={taken} />
             </Card>
             <Card>
-              <Title sub={`from the ${s.centreIs || 'settlement'}`}>If settlement moves</Title>
+              <Title icon={ICONS.stress} color="#f59e0b" sub={`from the ${s.centreIs || 'settlement'}`}>If settlement moves</Title>
               <Stress stress={d.stress} />
             </Card>
           </div>
 
           {/* positions */}
           <Card>
-            <Title sub="bought at the ask plus part of the spread · held to the 15:30 settlement"
-              right={<span className="text-xs t-muted">{s.taken || 0} positions · {s.lots || 0} lots · {inr(used)}</span>}>
+            <Title icon={ICONS.positions} color="#a855f7" sub="bought at the ask plus part of the spread · held to the 15:30 settlement"
+              right={(
+                <div className="flex items-center gap-2">
+                  <span className="text-xs t-muted hidden sm:inline">{s.taken || 0} positions · {s.lots || 0} lots · {inr(used)}</span>
+                  <Chip active={view === 'cards'} onClick={() => setView('cards')}>Cards</Chip>
+                  <Chip active={view === 'table'} onClick={() => setView('table')}>Table</Chip>
+                </div>
+              )}>
               Positions
             </Title>
-            {!taken.length ? <Empty>No positions. The book trades {r.window} on {idx.label} expiry days ({idx.cadence}).</Empty> : (
+            {!taken.length ? <Empty>No positions. The book trades {r.window} on {idx.label} expiry days ({idx.cadence}).</Empty> : view === 'cards' ? (
+              <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                {taken.map((p) => {
+                  const ce = p.type === 'CE';
+                  const net = p.net ?? p.atCentre;
+                  const paidNote = String(p.note || '').match(/ask ([\d.]+), spread ([\d.]+)/);
+                  const exit = open.length ? p.bid : p.payoff;
+                  const cA = ce ? '#0ea5e9' : '#a855f7', cB = ce ? '#22d3ee' : '#ec4899';
+                  return (
+                    <div key={p.id} className="rounded-2xl overflow-hidden transition hover:-translate-y-0.5" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+                      <div className="px-4 py-3 text-white flex items-center justify-between" style={{ background: `linear-gradient(135deg, ${cA}, ${cB})` }}>
+                        <div>
+                          <div className="text-[10px] font-extrabold uppercase tracking-wider opacity-80">{ce ? 'Call' : 'Put'} · bought {hms(p.at)}</div>
+                          <div className="text-2xl font-black num leading-tight">{p.strike} <span className="text-sm opacity-90">{p.type}</span></div>
+                        </div>
+                        <div className="text-right">
+                          <div className="text-[10px] opacity-80">lots</div>
+                          <div className="text-xl font-black">{p.lots}</div>
+                        </div>
+                      </div>
+                      <div className="px-4 py-3">
+                        <div className="flex items-center justify-between text-sm">
+                          <div><div className="text-[10px] t-muted uppercase font-bold">Paid</div><b className="num t-text">{num(p.entry, 2)}</b></div>
+                          <div className="t-muted">→</div>
+                          <div className="text-right"><div className="text-[10px] t-muted uppercase font-bold">{open.length ? 'Bid now' : 'Settled at'}</div><b className="num t-text">{exit != null ? num(exit, 2) : '—'}</b></div>
+                        </div>
+                        {paidNote && <div className="text-[10px] t-muted mt-1">ask {paidNote[1]} · spread {paidNote[2]} · capital {inr(p.capital)}</div>}
+                        <div className="mt-3 flex items-end justify-between">
+                          <span className="text-[10px] t-muted">{p.exerciseStt != null ? `STT ${inr(p.exerciseStt)}` : p.status}</span>
+                          <span className="text-xl font-black num" style={{ color: tone(net) }}>{signed(net)}{p.net == null ? '*' : ''}</span>
+                        </div>
+                        <div className="h-1.5 rounded-full mt-2" style={{ background: 'var(--panel-border)' }}>
+                          <div className="h-1.5 rounded-full" style={{ width: `${(Math.abs(net || 0) / maxNet) * 100}%`, background: (net || 0) >= 0 ? 'var(--green)' : 'var(--red)' }} />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
               <div className="overflow-x-auto">
                 <table className="table-crystal text-xs">
                   <thead><tr>
@@ -504,14 +613,14 @@ export default function ExpiryBookView() {
           {/* why skipped + record */}
           <div className="grid lg:grid-cols-3 gap-4">
             <Card>
-              <Title sub={`${skipped.length} signals the rules did not take`}
+              <Title icon={ICONS.skipped} color="#64748b" sub={`${skipped.length} signals the rules did not take`}
                 right={<button type="button" className="text-[11px] font-bold" style={{ color: 'var(--accent)' }} onClick={() => setShowAll((v) => !v)}>{showAll ? 'Hide log' : 'Every decision'}</button>}>
                 Why signals were skipped
               </Title>
               <SkipReasons skipped={skipped} />
             </Card>
             <Card className="lg:col-span-2">
-              <Title sub="click a bar to open that expiry"
+              <Title icon={ICONS.record} color="#eab308" sub="click a bar to open that expiry"
                 right={<span className="text-xs t-muted">{settled.length} settled · {wins} profitable · total <b style={{ color: tone(total) }}>{signed(total)}</b></span>}>
                 Record by expiry
               </Title>
@@ -522,7 +631,7 @@ export default function ExpiryBookView() {
 
           {showAll && (
             <Card>
-              <Title sub="every signal in the entry window, first sighting per option">Decision log</Title>
+              <Title icon={ICONS.log} sub="every signal in the entry window, first sighting per option">Decision log</Title>
               <div className="overflow-x-auto max-h-96 overflow-y-auto">
                 <table className="table-crystal text-xs">
                   <thead><tr><th>Time</th><th>Signal</th><th className="text-right">Price</th><th className="text-right">Projected at entry</th><th className="text-right">Lots</th><th>Decision</th></tr></thead>
