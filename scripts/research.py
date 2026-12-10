@@ -509,6 +509,16 @@ def report(days=60):
         except Exception as e8:
             print("   settlement backtest: unavailable", e8)
         try:
+            eb = call("GET", "/api/mispricing/expiry-book")
+            print(f"   EXPIRY BOOK day {eb.get('day')} rules {eb.get('rules')}")
+            print(f"     summary {eb.get('summary')}")
+            print(f"     stress {eb.get('stress')} range {eb.get('payoffRange')}")
+            for p_ in eb.get("positions") or []:
+                print(f"     pos {p_.get('at','')[11:19]} Buy {p_.get('strike')} {p_.get('type')} x{p_.get('lots')} @ {p_.get('entry')} pays {p_.get('payoff')} net {p_.get('net')} {p_.get('note')}")
+            print(f"     decisions {len(eb.get('decisions') or [])}; history {eb.get('history')}")
+        except Exception as e9:
+            print("   expiry book: unavailable", e9)
+        try:
             mg = call("GET", "/api/mispricing/margin")
             print(f"   margin for a 1-lot reversal (Zerodha calculator): {mg}"[:400])
         except Exception as e2:
