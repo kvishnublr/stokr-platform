@@ -295,6 +295,14 @@ public class ExpiryBook {
         List<Candidate> cands = new ArrayList<>();
         Map<Candidate, ExpiryRealism.Market> mk = new HashMap<>();
         int[] missingSpread = {0};
+        // the day's recorded minute quotes in one read: strike|type -> time -> spread
+        Map<String, java.util.TreeMap<LocalDateTime, Double>> spreads = new HashMap<>();
+        jdbc.query("""
+                SELECT ts, strike, option_type, bid, ask FROM option_quote_snapshots
+                WHERE expiry = ? AND ts >= ? AND ts < ? AND bid > 0 AND ask > 0""", rs -> {
+            spreads.computeIfAbsent(rs.getInt("strike") + rs.getString("option_type"), x -> new java.util.TreeMap<>())
+                    .put(rs.getTimestamp("ts").toLocalDateTime(), rs.getDouble("ask") - rs.getDouble("bid"));
+        }, Date.valueOf(d), Timestamp.valueOf(d.atTime(14, 55)), Timestamp.valueOf(d.atTime(15, 31)));
         for (Map<String, Object> r : jdbc.queryForList("""
                 SELECT id, description, executed_at, lots_filled, legs FROM mispricing_trades
                 WHERE day = ? AND detector = 'SETTLEMENT' AND lots_filled > 0 ORDER BY executed_at, id""", Date.valueOf(d))) {
@@ -312,11 +320,9 @@ public class ExpiryBook {
             double ask = legs.get(0).path("filled").asDouble();
             Candidate c = new Candidate(((Number) r.get("id")).longValue(), at, legs.get(0).path("symbol").asText(), "Buy".equals(mm.group(1)),
                     strike, type, ask, ((Number) r.get("lots_filled")).intValue(), 65, proj);
-            List<Map<String, Object>> q = jdbc.queryForList("""
-                    SELECT bid, ask FROM option_quote_snapshots WHERE expiry = ? AND strike = ? AND option_type = ? AND ts <= ? AND ts >= ?
-                      AND bid > 0 AND ask > 0 ORDER BY ts DESC LIMIT 1""",
-                    Date.valueOf(d), strike, type, Timestamp.valueOf(at), Timestamp.valueOf(at.minusMinutes(2)));
-            double spread = q.isEmpty() ? Double.NaN : ((Number) q.get(0).get("ask")).doubleValue() - ((Number) q.get(0).get("bid")).doubleValue();
+            var series = spreads.get(strike + type);
+            var hit = series == null ? null : series.floorEntry(at);
+            double spread = hit == null || hit.getKey().isBefore(at.minusMinutes(2)) ? Double.NaN : hit.getValue();
             long age = legs.get(0).path("ageFilledMs").asLong(-1);
             double fd = Math.max(0, java.time.Duration.between(LocalTime.of(15, 0), t).toSeconds() / 1800.0);
             if (Double.isNaN(spread)) {
