@@ -8,6 +8,7 @@ import ErrorBoundary from './ErrorBoundary';
 
 const main = [
   { to: '/', label: 'Cockpit', icon: '◎', end: true },
+  { to: '/positions', label: 'Positions', icon: '◧' },
   { to: '/paper', label: 'Paper Trades', icon: '▤' },
   { to: '/backtest', label: 'Backtest', icon: '↗' },
   { to: '/strategies', label: 'Settings & Risk', icon: '⚙' },

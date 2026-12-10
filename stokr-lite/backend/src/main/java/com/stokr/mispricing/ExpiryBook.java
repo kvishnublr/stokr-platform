@@ -1,0 +1,459 @@
+package com.stokr.mispricing;
+
+import com.stokr.core.data.BhavcopyLoader;
+import com.stokr.core.data.MarketDataStore;
+import com.stokr.marketdata.MarketCalendar;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.sql.Date;
+import java.sql.Timestamp;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * The balanced expiry-day settlement book, traded on paper as real positions. Each settlement-window signal the monitor
+ * paper-fills between {@code from} and {@code to} on an expiry day is offered here; the first sighting of each option
+ * decides. Only buys; lots are cut to the capital still free and so the book's gain or loss per point of settlement stays
+ * within {@code maxPerPoint} rupees (judged from the settlement projected at entry). New entries stop for the day once
+ * the open book is down {@code lossLimit} at the bid. Taken options are held to the 15:30 settlement: valued at the
+ * minute-close average as soon as it exists and re-valued at NSE's official settlement once the bhavcopy is in.
+ * Paper only: nothing here places an order.
+ */
+@Service
+@Slf4j
+public class ExpiryBook {
+
+    public record Rules(LocalTime from, LocalTime to, double capital, double maxPerPoint, double lossLimit) {
+    }
+
+    /** One paper fill of a settlement-window signal. */
+    public record Candidate(Long tradeId, LocalDateTime at, String symbol, boolean buy, int strike, String type, double price,
+                            int lotsAvailable, int lot, Double projected) {
+        ExpiryStudy.Item item(double settlementGuess) {
+            return new ExpiryStudy.Item(at.toLocalDate(), at, (buy ? "Buy " : "Sell ") + strike + " " + type, buy, strike, type,
+                    price, lotsAvailable, settlementGuess);
+        }
+    }
+
+    /** The day's book so far. */
+    public static final class DayState {
+        double used;
+        double exposure;
+        boolean stopped;
+        final Set<String> seen = new HashSet<>();
+    }
+
+    /** What to do with a candidate; null = not recorded (outside the window, or the option was already decided today). */
+    public record Decision(String status, int lots, double perLot, double exposurePerLot, String note) {
+    }
+
+    static String key(Candidate c) {
+        return (c.buy() ? "B " : "S ") + c.strike() + c.type();
+    }
+
+    /** The balanced rule, as in {@link ExpiryStudy#replayBalanced}, for one live candidate. Updates {@code st}. */
+    static Decision decide(Rules r, DayState st, Candidate c, OptionCosts k) {
+        LocalTime t = c.at().toLocalTime();
+        if (t.isBefore(r.from()) || !t.isBefore(r.to())) return null;
+        if (!st.seen.add(key(c))) return null;
+        if (!c.buy()) return new Decision("SKIPPED", 0, 0, 0, "sell signal (book buys only)");
+        if (st.stopped) return new Decision("SKIPPED", 0, 0, 0, "loss limit reached: no new entries today");
+        double perLot = c.price() * c.lot() + k.option(true, c.price(), c.lot());
+        int byCapital = (int) Math.min(c.lotsAvailable(), Math.floor((r.capital() - st.used) / perLot));
+        if (byCapital < 1) return new Decision("SKIPPED", 0, perLot, 0, "no capital left");
+        double projected = c.projected() != null ? c.projected() : c.strike();
+        double e = ExpiryStudy.exposurePerLot(c.item(projected), projected, c.lot());
+        int lots = byCapital;
+        while (lots > 0 && Math.abs(st.exposure + lots * e) > Math.max(r.maxPerPoint(), Math.abs(st.exposure)) + 1e-9) lots--;
+        if (lots < 1) return new Decision("SKIPPED", 0, perLot, e, "book already leans this way");
+        st.used += lots * perLot;
+        st.exposure += lots * e;
+        String note = lots < byCapital ? "cut to balance" : lots < c.lotsAvailable() ? "cut to capital" : "taken";
+        return new Decision("OPEN", lots, perLot, e, note);
+    }
+
+    private final JdbcTemplate jdbc;
+    private final MarketDataStore bars;
+    private final BhavcopyLoader bhavcopy;
+    private final ObjectProvider<MispricingMonitor> monitor;
+    private final Map<LocalDate, DayState> days = new HashMap<>();
+    private LocalDateTime lastBhavRequest;
+
+    @Value("${stokr.mispricing.expiry-book.enabled:true}")
+    boolean enabled = true;
+    @Value("${stokr.mispricing.expiry-book.capital:500000}")
+    double capital = 500000;
+    @Value("${stokr.mispricing.expiry-book.from:15:10}")
+    String from = "15:10";
+    @Value("${stokr.mispricing.expiry-book.to:15:20}")
+    String to = "15:20";
+    @Value("${stokr.mispricing.balance-max-per-point:650}")
+    double maxPerPoint = 650;
+    @Value("${stokr.mispricing.expiry-book.loss-limit:5000}")
+    double lossLimit = 5000;
+
+    public ExpiryBook(JdbcTemplate jdbc, MarketDataStore bars, BhavcopyLoader bhavcopy, ObjectProvider<MispricingMonitor> monitor) {
+        this.jdbc = jdbc;
+        this.bars = bars;
+        this.bhavcopy = bhavcopy;
+        this.monitor = monitor;
+    }
+
+    Rules rules() {
+        return new Rules(LocalTime.parse(from), LocalTime.parse(to), capital, maxPerPoint, lossLimit);
+    }
+
+    /** Rebuilds the day's state from the stored decisions (after a restart). */
+    private DayState state(LocalDate d) {
+        return days.computeIfAbsent(d, x -> {
+            DayState st = new DayState();
+            jdbc.query("SELECT strike, option_type, side, status, capital, exposure_per_point, note FROM expiry_positions WHERE day = ?", rs -> {
+                st.seen.add(("BUY".equals(rs.getString("side")) ? "B " : "S ") + rs.getInt("strike") + rs.getString("option_type"));
+                if (!"SKIPPED".equals(rs.getString("status"))) {
+                    st.used += rs.getDouble("capital");
+                    st.exposure += rs.getDouble("exposure_per_point");
+                }
+                if (rs.getString("note") != null && rs.getString("note").startsWith("loss limit")) st.stopped = true;
+            }, Date.valueOf(d));
+            return st;
+        });
+    }
+
+    /** Called by the monitor for every filled settlement-window paper trade. */
+    public synchronized void offer(Candidate c, OptionCosts k) {
+        if (!enabled) return;
+        try {
+            LocalDate d = c.at().toLocalDate();
+            DayState st = state(d);
+            if (!st.stopped && lossLimit > 0 && openMtm(d, k) <= -lossLimit) {
+                st.stopped = true;
+                log.warn("expiry book: open positions down {} at the bid, no new entries today", lossLimit);
+            }
+            Decision dec = decide(rules(), st, c, k);
+            if (dec == null) return;
+            int units = dec.lots() * c.lot();
+            jdbc.update("""
+                    INSERT INTO expiry_positions (day, trade_id, entered_at, symbol, strike, option_type, side, lots, lot, entry_price,
+                        entry_charges, capital, projected_at_entry, exposure_per_point, status, note)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    Date.valueOf(d), c.tradeId(), Timestamp.valueOf(c.at()), c.symbol(), c.strike(), c.type(), c.buy() ? "BUY" : "SELL",
+                    dec.lots(), c.lot(), c.price(), units > 0 ? k.option(true, c.price(), units) : 0, dec.lots() * dec.perLot(),
+                    c.projected(), dec.lots() * dec.exposurePerLot(), dec.status(), dec.note());
+            if (dec.lots() > 0) log.info("expiry book: bought {} lots {} at {} ({})", dec.lots(), c.symbol(), c.price(), dec.note());
+        } catch (Exception e) {
+            log.warn("expiry book: offer failed: {}", e.getMessage());
+        }
+    }
+
+    /** Open positions of the day marked at the live bid, after entry charges and the charges of selling now. */
+    private double openMtm(LocalDate d, OptionCosts k) {
+        MispricingMonitor m = monitor.getIfAvailable();
+        if (m == null) return 0;
+        double mtm = 0;
+        for (Map<String, Object> r : jdbc.queryForList("SELECT symbol, lots, lot, entry_price, entry_charges FROM expiry_positions WHERE day = ? AND status = 'OPEN'", Date.valueOf(d))) {
+            PositionBook.Quote q = m.liveQuote((String) r.get("symbol"));
+            if (q == null || q.bid() <= 0) continue;
+            int units = ((Number) r.get("lots")).intValue() * ((Number) r.get("lot")).intValue();
+            double entry = ((Number) r.get("entry_price")).doubleValue();
+            mtm += (q.bid() - entry) * units - ((Number) r.get("entry_charges")).doubleValue() - k.option(false, q.bid(), units);
+        }
+        return mtm;
+    }
+
+    /** Settles open positions after 15:30 at the best settlement known, and re-values provisional ones once NSE's is in. */
+    @Scheduled(fixedDelay = 60_000, initialDelay = 90_000)
+    public void settleDue() {
+        MispricingMonitor m = monitor.getIfAvailable();
+        OptionCosts k = m != null ? m.costs() : OptionCosts.defaults();
+        LocalDateTime now = LocalDateTime.now(MarketCalendar.IST);
+        List<Date> due = jdbc.queryForList("""
+                SELECT DISTINCT day FROM expiry_positions
+                WHERE status = 'OPEN' OR (status = 'SETTLED' AND settlement_source NOT LIKE 'NSE%')""", Date.class);
+        for (Date dd : due) {
+            LocalDate d = dd.toLocalDate();
+            if (now.isBefore(d.atTime(15, 31))) continue;
+            settleDay(d, k, now);
+        }
+    }
+
+    synchronized void settleDay(LocalDate d, OptionCosts k, LocalDateTime now) {
+        Double proxy = SettlementPrice.proxy(bars, d);
+        Double official = SettlementPrice.official(bars, d, proxy);
+        if (official == null && now.toLocalTime().isAfter(LocalTime.of(18, 0)) || official == null && now.toLocalDate().isAfter(d)) {
+            if (lastBhavRequest == null || lastBhavRequest.isBefore(now.minusHours(1))) {
+                lastBhavRequest = now;
+                try {
+                    bhavcopy.start(d, d);
+                } catch (Exception e) {
+                    log.debug("bhavcopy start: {}", e.getMessage());
+                }
+            }
+        }
+        Double s = official != null ? official : proxy;
+        if (s == null) return;
+        String source = official != null ? "NSE bhavcopy" : "minute-close average (provisional)";
+        for (Map<String, Object> r : jdbc.queryForList("""
+                SELECT id, strike, option_type, side, lots, lot, entry_price FROM expiry_positions
+                WHERE day = ? AND (status = 'OPEN' OR (status = 'SETTLED' AND settlement_source NOT LIKE 'NSE%'))""", Date.valueOf(d))) {
+            String desc = ("BUY".equals(r.get("side")) ? "Buy " : "Sell ") + r.get("strike") + " " + r.get("option_type");
+            ExpiryStudy.Scored sc = ExpiryStudy.score(desc, ((Number) r.get("entry_price")).doubleValue(), ((Number) r.get("lots")).intValue(),
+                    ((Number) r.get("lot")).intValue(), s, k);
+            if (sc == null) continue;
+            jdbc.update("""
+                    UPDATE expiry_positions SET status = 'SETTLED', settlement = ?, settlement_source = ?, payoff = ?, exercise_stt = ?, net = ?,
+                        settled_at = ? WHERE id = ?""",
+                    s, source, sc.payoff(), sc.exercise(), sc.net(), Timestamp.valueOf(now), r.get("id"));
+        }
+    }
+
+    /**
+     * Once after start: past expiry days that had settlement-window paper fills but no book yet are replayed through the
+     * same rule (projection at each entry from the minute closes known then), so the page shows them. Marked as replays.
+     */
+    @Scheduled(initialDelay = 60_000, fixedDelay = Long.MAX_VALUE)
+    public void backfill() {
+        if (!enabled) return;
+        try {
+            MispricingMonitor m = monitor.getIfAvailable();
+            OptionCosts k = m != null ? m.costs() : OptionCosts.defaults();
+            LocalDate today = LocalDate.now(MarketCalendar.IST);
+            com.fasterxml.jackson.databind.ObjectMapper om = new com.fasterxml.jackson.databind.ObjectMapper();
+            java.util.regex.Pattern p = java.util.regex.Pattern.compile("(Buy|Sell) (\\d+) (CE|PE)");
+            for (Date dd : jdbc.queryForList("""
+                    SELECT DISTINCT day FROM mispricing_trades WHERE detector = 'SETTLEMENT' AND lots_filled > 0 AND day < ?
+                      AND day NOT IN (SELECT DISTINCT day FROM expiry_positions) ORDER BY day""", Date.class, Date.valueOf(today))) {
+                LocalDate d = dd.toLocalDate();
+                List<com.stokr.core.model.Bar> dayBars = bars.minuteBars("NIFTY_50", d.atTime(14, 50), d.atTime(15, 31));
+                int n = 0;
+                for (Map<String, Object> r : jdbc.queryForList("""
+                        SELECT id, description, executed_at, lots_filled, legs FROM mispricing_trades
+                        WHERE day = ? AND detector = 'SETTLEMENT' AND lots_filled > 0 ORDER BY executed_at, id""", dd)) {
+                    java.util.regex.Matcher mm = p.matcher(String.valueOf(r.get("description")));
+                    if (!mm.find()) continue;
+                    com.fasterxml.jackson.databind.JsonNode legs = om.readTree(String.valueOf(r.get("legs")));
+                    if (!legs.isArray() || legs.size() != 1) continue;
+                    LocalDateTime at = ((Timestamp) r.get("executed_at")).toLocalDateTime();
+                    double proj = MispricingController.projectedSettlement(dayBars, at.toLocalTime(), Double.NaN);
+                    Candidate c = new Candidate(((Number) r.get("id")).longValue(), at, legs.get(0).path("symbol").asText(), "Buy".equals(mm.group(1)),
+                            Integer.parseInt(mm.group(2)), mm.group(3), legs.get(0).path("filled").asDouble(), ((Number) r.get("lots_filled")).intValue(),
+                            65, Double.isNaN(proj) ? null : proj);
+                    DayState st = state(d);
+                    Decision dec = decide(rules(), st, c, k);
+                    if (dec == null) continue;
+                    int units = dec.lots() * c.lot();
+                    jdbc.update("""
+                            INSERT INTO expiry_positions (day, trade_id, entered_at, symbol, strike, option_type, side, lots, lot, entry_price,
+                                entry_charges, capital, projected_at_entry, exposure_per_point, status, note)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            Date.valueOf(d), c.tradeId(), Timestamp.valueOf(c.at()), c.symbol(), c.strike(), c.type(), c.buy() ? "BUY" : "SELL",
+                            dec.lots(), c.lot(), c.price(), units > 0 ? k.option(true, c.price(), units) : 0, dec.lots() * dec.perLot(),
+                            c.projected(), dec.lots() * dec.exposurePerLot(), dec.status(), "replay: " + dec.note());
+                    n++;
+                }
+                if (n > 0) {
+                    log.info("expiry book: replayed {} decisions for {}", n, d);
+                    settleDay(d, k, LocalDateTime.now(MarketCalendar.IST));
+                }
+            }
+        } catch (Exception e) {
+            log.warn("expiry book backfill failed: {}", e.getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------ view
+
+    /** The book for {@code day} (default: the latest day with entries) with live marks, plus the history of all days. */
+    public Map<String, Object> view(LocalDate day) {
+        MispricingMonitor m = monitor.getIfAvailable();
+        OptionCosts k = m != null ? m.costs() : OptionCosts.defaults();
+        LocalDate today = LocalDate.now(MarketCalendar.IST);
+        if (day == null) {
+            List<Date> last = jdbc.queryForList("SELECT MAX(day) FROM expiry_positions", Date.class);
+            day = last.isEmpty() || last.get(0) == null ? today : last.get(0).toLocalDate();
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        Rules r = rules();
+        Map<String, Object> rules = new LinkedHashMap<>();
+        rules.put("enabled", enabled);
+        rules.put("window", r.from() + "-" + r.to());
+        rules.put("capital", r.capital());
+        rules.put("maxPerPoint", r.maxPerPoint());
+        rules.put("lossLimit", r.lossLimit());
+        rules.put("buyOnly", true);
+        rules.put("mode", "PAPER");
+        out.put("rules", rules);
+        out.put("day", day.toString());
+
+        // live settlement estimate from the monitor (only during the window)
+        Double projected = null, spot = null;
+        Map<String, Object> st0 = null;
+        if (m != null && day.equals(today) && m.live().get("settlement") instanceof Map<?, ?> sm) {
+            st0 = new LinkedHashMap<>();
+            for (var e : sm.entrySet()) st0.put(String.valueOf(e.getKey()), e.getValue());
+            if (sm.get("expected") instanceof Number n) projected = n.doubleValue();
+            if (sm.get("spot") instanceof Number n) spot = n.doubleValue();
+        }
+        if (spot == null && m != null && m.live().get("spot") instanceof Number n) spot = n.doubleValue();
+        out.put("liveSettlement", st0);
+        out.put("spot", spot);
+
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM expiry_positions WHERE day = ? ORDER BY entered_at, id", Date.valueOf(day));
+        if (m != null) m.watchSymbols(rows.stream().filter(x -> "OPEN".equals(x.get("status"))).map(x -> (String) x.get("symbol")).toList());
+        Double settled = rows.stream().map(x -> (Number) x.get("settlement")).filter(java.util.Objects::nonNull).map(Number::doubleValue).findFirst().orElse(null);
+        Double centre = settled != null ? settled : projected != null ? projected : spot;
+        List<Map<String, Object>> positions = new ArrayList<>(), decisions = new ArrayList<>();
+        double used = 0, expo = 0, mtm = 0, net = 0, atCentre = 0;
+        int taken = 0, lotsTot = 0, wins = 0, marked = 0;
+        List<double[]> held = new ArrayList<>();   // strike, isCall, entry, lots, lot
+        for (Map<String, Object> x : rows) {
+            Map<String, Object> v = new LinkedHashMap<>();
+            String status = (String) x.get("status");
+            v.put("id", x.get("id"));
+            v.put("at", String.valueOf(x.get("entered_at")).replace(' ', 'T'));
+            v.put("symbol", x.get("symbol"));
+            v.put("strike", x.get("strike"));
+            v.put("type", x.get("option_type"));
+            v.put("side", x.get("side"));
+            v.put("lots", x.get("lots"));
+            v.put("lot", x.get("lot"));
+            v.put("entry", x.get("entry_price"));
+            v.put("status", status);
+            v.put("note", x.get("note"));
+            v.put("projectedAtEntry", x.get("projected_at_entry"));
+            v.put("exposurePerPoint", x.get("exposure_per_point"));
+            v.put("capital", x.get("capital"));
+            v.put("entryCharges", x.get("entry_charges"));
+            if ("SKIPPED".equals(status)) {
+                decisions.add(v);
+                continue;
+            }
+            int lots = ((Number) x.get("lots")).intValue(), lot = ((Number) x.get("lot")).intValue(), units = lots * lot;
+            double entry = ((Number) x.get("entry_price")).doubleValue();
+            taken++;
+            lotsTot += lots;
+            used += ((Number) x.get("capital")).doubleValue();
+            expo += ((Number) x.get("exposure_per_point")).doubleValue();
+            held.add(new double[]{((Number) x.get("strike")).doubleValue(), "CE".equals(x.get("option_type")) ? 1 : 0, entry, lots, lot});
+            if ("OPEN".equals(status) && m != null) {
+                PositionBook.Quote q = m.liveQuote((String) x.get("symbol"));
+                if (q != null && q.bid() > 0) {
+                    double ifSold = (q.bid() - entry) * units - ((Number) x.get("entry_charges")).doubleValue() - k.option(false, q.bid(), units);
+                    v.put("bid", q.bid());
+                    v.put("ask", q.ask());
+                    v.put("ifSoldNow", PaperBook.round(ifSold));
+                    mtm += ifSold;
+                    marked++;
+                }
+            }
+            if (x.get("net") != null) {
+                double n = ((Number) x.get("net")).doubleValue();
+                net += n;
+                if (n > 0) wins++;
+                v.put("settlement", x.get("settlement"));
+                v.put("settlementSource", x.get("settlement_source"));
+                v.put("payoff", x.get("payoff"));
+                v.put("exerciseStt", x.get("exercise_stt"));
+                v.put("net", PaperBook.round(n));
+            }
+            if (centre != null) {
+                ExpiryStudy.Scored sc = ExpiryStudy.score((("BUY".equals(x.get("side"))) ? "Buy " : "Sell ") + x.get("strike") + " " + x.get("option_type"),
+                        entry, lots, lot, centre, k);
+                if (sc != null) {
+                    v.put("atCentre", PaperBook.round(sc.net()));
+                    atCentre += sc.net();
+                }
+            }
+            v.put("held", true);
+            positions.add(v);
+            decisions.add(v);
+        }
+        Map<String, Object> sum = new LinkedHashMap<>();
+        sum.put("taken", taken);
+        sum.put("lots", lotsTot);
+        sum.put("capitalUsed", PaperBook.round(used));
+        sum.put("capitalFree", PaperBook.round(Math.max(0, r.capital() - used)));
+        sum.put("exposurePerPoint", PaperBook.round(expo));
+        sum.put("markedToBid", marked > 0 ? PaperBook.round(mtm) : null);
+        sum.put("settled", settled != null);
+        sum.put("settlement", settled);
+        sum.put("settlementSource", rows.stream().map(x -> (String) x.get("settlement_source")).filter(java.util.Objects::nonNull).findFirst().orElse(null));
+        sum.put("net", settled != null ? PaperBook.round(net) : null);
+        sum.put("wins", wins);
+        sum.put("centre", centre);
+        sum.put("centreIs", settled != null ? "settlement" : projected != null ? "projected settlement" : "index");
+        sum.put("atCentre", centre == null ? null : PaperBook.round(atCentre));
+        sum.put("skipped", decisions.size() - taken);
+        sum.put("stopped", days.containsKey(day) && days.get(day).stopped);
+        out.put("summary", sum);
+        out.put("positions", positions);
+        out.put("decisions", decisions);
+        if (centre != null && !held.isEmpty()) {
+            Map<String, Object> stress = new LinkedHashMap<>();
+            for (int dPts : new int[]{-50, -20, -10, 10, 20, 50}) stress.put((dPts > 0 ? "+" : "") + dPts, PaperBook.round(bookAt(held, centre + dPts, k)));
+            out.put("stress", stress);
+            List<Map<String, Object>> curve = new ArrayList<>();
+            double lo = centre - 150, hi = centre + 150, worst = Double.MAX_VALUE, best = -Double.MAX_VALUE;
+            for (double s = Math.floor(lo / 5) * 5; s <= hi; s += 5) {
+                double v = bookAt(held, s, k);
+                worst = Math.min(worst, v);
+                best = Math.max(best, v);
+                curve.add(Map.of("s", s, "net", PaperBook.round(v)));
+            }
+            out.put("payoff", curve);
+            out.put("payoffRange", Map.of("worst", PaperBook.round(worst), "best", PaperBook.round(best)));
+        }
+        out.put("history", history());
+        return out;
+    }
+
+    /** Net of the held options if settlement is {@code s}. */
+    private static double bookAt(List<double[]> held, double s, OptionCosts k) {
+        double t = 0;
+        for (double[] h : held) {
+            ExpiryStudy.Scored sc = ExpiryStudy.score("Buy " + (int) h[0] + " " + (h[1] == 1 ? "CE" : "PE"), h[2], (int) h[3], (int) h[4], s, k);
+            if (sc != null) t += sc.net();
+        }
+        return t;
+    }
+
+    /** One row per expiry day traded, newest first, with running totals. */
+    List<Map<String, Object>> history() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : jdbc.queryForList("""
+                SELECT day, COUNT(*) FILTER (WHERE status <> 'SKIPPED') AS taken, COUNT(*) FILTER (WHERE status = 'SKIPPED') AS skipped,
+                       COALESCE(SUM(lots) FILTER (WHERE status <> 'SKIPPED'), 0) AS lots,
+                       COALESCE(SUM(capital) FILTER (WHERE status <> 'SKIPPED'), 0) AS capital,
+                       COALESCE(SUM(exposure_per_point) FILTER (WHERE status <> 'SKIPPED'), 0) AS exposure,
+                       SUM(net) AS net, COUNT(*) FILTER (WHERE net > 0) AS wins, COUNT(*) FILTER (WHERE status = 'OPEN') AS open,
+                       MAX(settlement) AS settlement, MAX(settlement_source) AS source
+                FROM expiry_positions GROUP BY day ORDER BY day DESC""")) {
+            Map<String, Object> v = new LinkedHashMap<>();
+            v.put("day", String.valueOf(r.get("day")));
+            v.put("taken", r.get("taken"));
+            v.put("skipped", r.get("skipped"));
+            v.put("lots", r.get("lots"));
+            v.put("capital", PaperBook.round(((Number) r.get("capital")).doubleValue()));
+            v.put("exposurePerPoint", PaperBook.round(((Number) r.get("exposure")).doubleValue()));
+            v.put("net", r.get("net") == null ? null : PaperBook.round(((Number) r.get("net")).doubleValue()));
+            v.put("wins", r.get("wins"));
+            v.put("open", r.get("open"));
+            v.put("settlement", r.get("settlement"));
+            v.put("source", r.get("source"));
+            out.add(v);
+        }
+        return out;
+    }
+}

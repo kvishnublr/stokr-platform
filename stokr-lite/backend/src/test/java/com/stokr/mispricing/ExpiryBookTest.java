@@ -1,0 +1,53 @@
+package com.stokr.mispricing;
+
+import org.junit.jupiter.api.Test;
+
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ExpiryBookTest {
+
+    static final OptionCosts K = OptionCosts.defaults();
+    static final ExpiryBook.Rules R = new ExpiryBook.Rules(LocalTime.of(15, 10), LocalTime.of(15, 20), 500_000, 650, 5000);
+
+    static ExpiryBook.Candidate c(int min, boolean buy, int strike, String type, double price, int lots) {
+        return new ExpiryBook.Candidate(1L, LocalDateTime.of(2026, 12, 15, 15, min), "NIFTY" + strike + type, buy, strike, type, price, lots, 65, 26000.0);
+    }
+
+    @Test
+    void onlyTheWindowAndTheFirstSightingOfEachOptionCount() {
+        ExpiryBook.DayState st = new ExpiryBook.DayState();
+        assertNull(ExpiryBook.decide(R, st, c(9, true, 26100, "PE", 100, 10), K));    // before 15:10
+        assertNull(ExpiryBook.decide(R, st, c(20, true, 26100, "PE", 100, 10), K));   // 15:20 is outside [15:10, 15:20)
+        assertEquals("OPEN", ExpiryBook.decide(R, st, c(10, true, 26100, "PE", 100, 10), K).status());
+        assertNull(ExpiryBook.decide(R, st, c(11, true, 26100, "PE", 95, 10), K));    // same option again
+    }
+
+    @Test
+    void sellsAreSkippedAndTheBookStaysBalanced() {
+        ExpiryBook.DayState st = new ExpiryBook.DayState();
+        assertEquals("sell signal (book buys only)", ExpiryBook.decide(R, st, c(10, false, 25900, "CE", 100, 10), K).note());
+        ExpiryBook.Decision a = ExpiryBook.decide(R, st, c(10, true, 26100, "PE", 100, 10), K);
+        assertEquals(10, a.lots());                                    // -650/pt: at the cap
+        ExpiryBook.Decision b = ExpiryBook.decide(R, st, c(11, true, 26150, "PE", 150, 10), K);
+        assertEquals("SKIPPED", b.status());
+        assertEquals("book already leans this way", b.note());
+        ExpiryBook.Decision call = ExpiryBook.decide(R, st, c(12, true, 25900, "CE", 100, 10), K);
+        assertEquals(10, call.lots());                                 // brings it back to zero
+        assertEquals(0, st.exposure, 1e-9);
+    }
+
+    @Test
+    void capitalAndTheLossStopLimitEntries() {
+        ExpiryBook.DayState st = new ExpiryBook.DayState();
+        ExpiryBook.Rules small = new ExpiryBook.Rules(LocalTime.of(15, 10), LocalTime.of(15, 20), 30_000, 100_000, 5000);
+        ExpiryBook.Decision a = ExpiryBook.decide(small, st, c(10, true, 26100, "PE", 100, 10), K);
+        assertEquals(4, a.lots());                                     // 6,500 + charges a lot: 4 fit in 30,000
+        assertEquals("cut to capital", a.note());
+        assertEquals("no capital left", ExpiryBook.decide(small, st, c(11, true, 25900, "CE", 100, 10), K).note());
+        st.stopped = true;
+        assertEquals("loss limit reached: no new entries today", ExpiryBook.decide(small, st, c(12, true, 26000, "PE", 1, 10), K).note());
+    }
+}

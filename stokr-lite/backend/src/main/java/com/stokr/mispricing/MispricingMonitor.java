@@ -60,6 +60,7 @@ public class MispricingMonitor {
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
     private final PaperPositions positions;
+    private final ExpiryBook expiryBook;
 
     @Value("${stokr.mispricing.enabled:true}")
     boolean enabled;
@@ -505,6 +506,14 @@ public class MispricingMonitor {
                         d.netTotal(), Detectors.round(realized), status, json.writeValueAsString(legs), RULE);
                 if (tradeId != null && !d.legs().isEmpty())
                     seqJobs.add(new SeqJob(tradeId, new SequentialFill(d, p.lot()), p.dueAt() - execDelayMs, p.dueAt()));
+                if (Detection.SETTLEMENT.equals(d.detector()) && lots >= 1 && d.legs().size() == 1) {
+                    Detection.LegSpec l0 = d.legs().get(0);
+                    java.util.regex.Matcher mm = java.util.regex.Pattern.compile("(\\d+) (CE|PE)").matcher(d.description());
+                    Object proj = d.details().get("expectedSettlement");
+                    if (mm.find())
+                        expiryBook.offer(new ExpiryBook.Candidate(tradeId, now, l0.symbol(), l0.buy(), Integer.parseInt(mm.group(1)), mm.group(2),
+                                px.get(l0.symbol()), lots, p.lot(), proj instanceof Number n ? n.doubleValue() : null), k);
+                }
                 positions.onExecution(tradeId == null ? 0 : tradeId, d, description, p.detectedAt(), now, Duration.between(p.detectedAt(), now).toMillis(),
                         lots, Detectors.round(realized), status, bookLegs, p.lot(), thresholds().getOrDefault(d.detector(), 500.0), rate, k);
             } catch (Exception ex) {

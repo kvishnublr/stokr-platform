@@ -33,6 +33,8 @@ public class MispricingController {
     private final PaperPositions positions;
     private final com.stokr.core.data.MarketDataStore bars;
     private final com.stokr.core.data.BhavcopyLoader bhavcopy;
+    private final ExpiryBook expiryBook;
+    private final KitePositions kitePositions;
     /** Estimated margin to sell one NIFTY option on expiry day, as a share of index notional (SPAN + 2% extra exposure). */
     @org.springframework.beans.factory.annotation.Value("${stokr.mispricing.short-margin-pct:0.14}")
     double shortMarginPct = 0.14;
@@ -230,6 +232,28 @@ public class MispricingController {
      * Live paper positions with early unwind: open ones (with the live unwind value when the market is open) and those
      * closed in the last {@code days}, unwound early or settled at expiry.
      */
+    /** The balanced expiry-day settlement book traded on paper: positions with live marks, decisions, payoff, history. */
+    @GetMapping("/api/mispricing/expiry-book")
+    public Map<String, Object> expiryBook(@RequestParam(required = false) String day) {
+        return expiryBook.view(day == null || day.isBlank() ? null : LocalDate.parse(day));
+    }
+
+    /** The real Zerodha account's positions, read-only (admin only: it is the owner's account). */
+    @GetMapping("/api/admin/broker/positions")
+    public Map<String, Object> brokerPositions() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("liveTrading", false);
+        try {
+            m.put("positions", kitePositions.net());
+            m.put("connected", true);
+        } catch (Exception e) {
+            m.put("connected", false);
+            m.put("error", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage().replaceAll("[A-Za-z0-9]{20,}", "…"));
+            m.put("positions", List.of());
+        }
+        return m;
+    }
+
     @GetMapping("/api/mispricing/positions")
     public Map<String, Object> positions(@RequestParam(defaultValue = "30") int days) {
         Date from = Date.valueOf(LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1)));
@@ -606,19 +630,7 @@ public class MispricingController {
      * are tried (settle, strike + settle for calls); only values within 1% of the minute-bar proxy count, median taken.
      */
     Double officialSettlement(LocalDate day, Double proxy) {
-        try {
-            List<Double> v = new ArrayList<>();
-            for (com.stokr.core.data.MarketDataStore.BhavRow r : bars.bhavcopy("NIFTY", day)) {
-                if (!day.equals(r.expiry()) || r.settle() <= 0) continue;
-                for (double c : new double[]{r.settle(), "CE".equals(r.type()) ? r.strike() + r.settle() : r.strike() - r.settle()})
-                    if (proxy == null ? c > 1000 : Math.abs(c - proxy) <= proxy * 0.01) v.add(c);
-            }
-            if (v.size() < 3) return null;
-            v.sort(Double::compare);
-            return v.get(v.size() / 2);
-        } catch (Exception e) {
-            return null;
-        }
+        return SettlementPrice.official(bars, day, proxy);
     }
 
     /** First sighting of each option and side whose entry time is in [from, to): later sightings are the same opportunity. */
