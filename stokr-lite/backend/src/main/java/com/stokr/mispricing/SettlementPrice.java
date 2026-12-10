@@ -17,6 +17,24 @@ final class SettlementPrice {
         return ExpiryStudy.settlementAverage(bars.minuteBars("NIFTY_50", day.atTime(14, 59), day.atTime(15, 31)));
     }
 
+    /** Average of an index's stored minute closes 15:00-15:29 (e.g. SENSEX, saved after the close by its watcher). */
+    static Double proxy(MarketDataStore bars, String symbol, LocalDate day) {
+        return ExpiryStudy.settlementAverage(bars.minuteBars(symbol, day.atTime(14, 59), day.atTime(15, 31)));
+    }
+
+    /** The index's official close for the day (its expiry settlement), from the stored daily bar; only within 1% of the proxy. */
+    static Double officialClose(MarketDataStore bars, String symbol, LocalDate day, Double proxy) {
+        try {
+            for (com.stokr.core.model.Bar b : bars.dailyBars(symbol, day, day)) {
+                if (!b.time().toLocalDate().equals(day) || b.close() <= 0) continue;
+                if (proxy == null || Math.abs(b.close() - proxy) <= proxy * 0.01) return b.close();
+            }
+        } catch (Exception e) {
+            return null;
+        }
+        return null;
+    }
+
     /**
      * Official final settlement of NIFTY options expiring on {@code day}, from NSE's bhavcopy. For expiring options the
      * settlement column carries either the index settlement itself or the option's intrinsic value, so both readings

@@ -134,9 +134,10 @@ function PayoffChart({ curve, centre, centreIs, spot }) {
 
 function ExpiryBook() {
   const [day, setDay] = useState('');
+  const [und, setUnd] = useState('NIFTY');
   const q = useQuery({
-    queryKey: ['expiry-book', day],
-    queryFn: () => client.get('/mispricing/expiry-book', { params: day ? { day } : {} }).then((r) => r.data),
+    queryKey: ['expiry-book', und, day],
+    queryFn: () => client.get('/mispricing/expiry-book', { params: { underlying: und, ...(day ? { day } : {}) } }).then((r) => r.data),
     refetchInterval: 3000,
   });
   if (q.isLoading) return <Panel><Empty>Loading the expiry book…</Empty></Panel>;
@@ -158,9 +159,10 @@ function ExpiryBook() {
   return (
     <div className="space-y-4">
       <Panel
-        title={<span>Balanced settlement book <span className="t-muted font-normal">· {dayName(d.day)}</span></span>}
+        title={<span>{und} settlement book <span className="t-muted font-normal">· {dayName(d.day)}</span></span>}
         right={(
           <div className="flex flex-wrap items-center gap-2">
+            <Seg value={und} onChange={(v) => { setUnd(v); setDay(''); }} items={[{ v: 'NIFTY', label: 'NIFTY · Tue' }, { v: 'SENSEX', label: 'SENSEX · Thu' }]} />
             <Pill tone="accent">PAPER</Pill>
             <Pill tone={stateTone} live={state === 'WINDOW LIVE' || state === 'HOLDING TO 15:30'}>{state}</Pill>
             <select className="btn text-xs" value={day} onChange={(e) => setDay(e.target.value)} aria-label="Expiry day">
@@ -170,7 +172,7 @@ function ExpiryBook() {
           </div>
         )}>
         <div className="text-xs t-muted mb-3 leading-relaxed">
-          On expiry days, buys options the monitor finds cheap against the settlement average between <b className="t-text">{r.window}</b> and holds them to the 15:30 settlement
+          {und === 'SENSEX' ? 'BSE SENSEX, Thursdays. Settles at the index’s official close; the lean cap and the guard range scale with the index level. ' : ''}On expiry days, buys options the monitor finds cheap against the settlement average between <b className="t-text">{r.window}</b> and holds them to the 15:30 settlement
           (no exit order, no exit charges). Lots are cut to the capital ({inr(r.capital)}) and so the book never gains or loses more than <b className="t-text">{inr(r.maxPerPoint)} per point</b> of
           settlement either way, and no position costs more than {inr(r.maxPerPosition)}. Fills are priced realistically: {r.fills}; signals pass only if {r.filters}.
           No buy is taken if it could let the book lose more than <b className="t-text">{inr(r.worstCaseLimit)}</b> at any settlement within ±{r.worstCaseRange} points.
@@ -216,7 +218,7 @@ function ExpiryBook() {
       </div>
 
       <Panel title="Positions" right={<span className="text-xs t-muted">held to the 15:30 settlement · bought at the ask</span>}>
-        {!(d.positions || []).length ? <Empty>No positions on this day. The book trades between {r.window} on expiry days (Tuesdays).</Empty> : (
+        {!(d.positions || []).length ? <Empty>No positions on this day. The book trades between {r.window} on {und === 'SENSEX' ? 'SENSEX expiry days (Thursdays)' : 'NIFTY expiry days (Tuesdays)'}.</Empty> : (
           <div className="overflow-x-auto">
             <table className="table-crystal text-xs">
               <thead><tr>

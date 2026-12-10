@@ -234,8 +234,9 @@ public class MispricingController {
      */
     /** The balanced expiry-day settlement book traded on paper: positions with live marks, decisions, payoff, history. */
     @GetMapping("/api/mispricing/expiry-book")
-    public Map<String, Object> expiryBook(@RequestParam(required = false) String day) {
-        return expiryBook.view(day == null || day.isBlank() ? null : LocalDate.parse(day));
+    public Map<String, Object> expiryBook(@RequestParam(required = false) String day, @RequestParam(defaultValue = "NIFTY") String underlying) {
+        String u = "SENSEX".equalsIgnoreCase(underlying) ? "SENSEX" : "NIFTY";
+        return expiryBook.view(day == null || day.isBlank() ? null : LocalDate.parse(day), u);
     }
 
     /** The expiry book of one past day replayed three ways: as paper-traded, paying the spread, and under the stricter rules. */
