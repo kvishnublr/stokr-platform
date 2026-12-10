@@ -33,7 +33,7 @@ echo "== open positions"; q "select 'options' kind, strategy_type, (engine_trade
 LOG=$(systemctl cat stokr-lite 2>/dev/null | sed -n "s/^StandardOutput=append://p" | tail -1)
 echo "== app log ($LOG): v10 core lines, last 60"
 if [ -n "$LOG" ] && [ -f "$LOG" ]; then
-  tail -n 20000 "$LOG" | grep -E "com\.stokr\.core|c\.s\.core|CORE_|Started Stokr|Exception" | grep -vi "password" | cut -c1-260 | mask | tail -60
+  tail -n 20000 "$LOG" | grep -E "com\.stokr\.core|c\.s\.core|CORE_|Started Stokr|Exception|expiry book|ExpiryBook" | grep -vi "password" | cut -c1-260 | mask | tail -60
 else
   journalctl -u stokr-lite -n 2000 --no-pager | grep -E "CORE_|core live|history|Started Stokr|ERROR" | cut -c1-220 | mask | tail -40
 fi
