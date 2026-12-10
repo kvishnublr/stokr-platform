@@ -531,7 +531,17 @@ def report(days=60):
             for k_, v_ in ws_.items():
                 print(f"   WATCHER {k_}: {v_}"[:1200])
             ebs_ = call("GET", "/api/mispricing/expiry-book?underlying=SENSEX", timeout=60)
-            print(f"   SENSEX BOOK day {ebs_.get('day')} underlying {ebs_.get('underlying')} rules {ebs_.get('rules', {}).get('capital')} summary {ebs_.get('summary')} live {ebs_.get('liveSettlement')}"[:700])
+            print(f"   SENSEX BOOK day {ebs_.get('day')} underlying {ebs_.get('underlying')} rules {ebs_.get('rules', {}).get('capital')} summary {ebs_.get('summary')} live {ebs_.get('liveSettlement')}"[:900])
+            print(f"     stress {ebs_.get('stress')} range {ebs_.get('payoffRange')}")
+            for p_ in ebs_.get("positions") or []:
+                print(f"     pos {str(p_.get('at'))[11:19]} Buy {p_.get('strike')} {p_.get('type')} x{p_.get('lots')} paid {p_.get('entry')} pays {p_.get('payoff')} net {p_.get('net')} cap {p_.get('capital')} | {p_.get('note')}"[:400])
+            rs_ = {}
+            for x_ in ebs_.get("decisions") or []:
+                if not x_.get("held"):
+                    k_ = str(x_.get("note"))[:45]
+                    rs_[k_] = rs_.get(k_, 0) + 1
+            print(f"     skipped {sum(rs_.values())}: {sorted(rs_.items(), key=lambda kv: -kv[1])[:12]}")
+            print(f"     history {ebs_.get('history')}")
         except Exception as e11:
             print("   sensex status: unavailable", e11)
         try:
