@@ -94,14 +94,17 @@ public class ExpiryBook {
 
     @Value("${stokr.mispricing.expiry-book.enabled:true}")
     boolean enabled = true;
-    @Value("${stokr.mispricing.expiry-book.capital:500000}")
-    double capital = 500000;
+    @Value("${stokr.mispricing.expiry-book.capital:200000}")
+    double capital = 200000;
     @Value("${stokr.mispricing.expiry-book.from:15:10}")
     String from = "15:10";
     @Value("${stokr.mispricing.expiry-book.to:15:20}")
     String to = "15:20";
-    @Value("${stokr.mispricing.balance-max-per-point:650}")
-    double maxPerPoint = 650;
+    /** Most the book may gain or lose per point of settlement (scaled to the 2-lakh book). */
+    @Value("${stokr.mispricing.expiry-book.max-per-point:260}")
+    double maxPerPoint = 260;
+    @Value("${stokr.mispricing.expiry-book.max-per-position:75000}")
+    double maxPerPosition = 75000;
     @Value("${stokr.mispricing.expiry-book.loss-limit:5000}")
     double lossLimit = 5000;
 
@@ -132,30 +135,64 @@ public class ExpiryBook {
         });
     }
 
-    /** Called by the monitor for every filled settlement-window paper trade. */
-    public synchronized void offer(Candidate c, OptionCosts k) {
+    /** The realistic screen (version F): spread and quote-age filters, edge 3x the spread and 2% of the price, half the depth. */
+    ExpiryRealism.Strict strict() {
+        ExpiryRealism.Strict d = ExpiryRealism.Strict.defaults();
+        return new ExpiryRealism.Strict(capital, maxPerPosition, 100_000, d.maxSpreadPct(), d.minSpreadAbs(), d.maxQuoteAgeMs(),
+                d.minEdgeToSpread(), d.minEdgePct(), d.depthShare(), d.tick());
+    }
+
+    /** Called by the monitor for every filled settlement-window paper trade, with the book it was bought from. */
+    public synchronized void offer(Candidate c, ExpiryRealism.Market market, OptionCosts k) {
         if (!enabled) return;
         try {
-            LocalDate d = c.at().toLocalDate();
-            DayState st = state(d);
-            if (!st.stopped && lossLimit > 0 && openMtm(d, k) <= -lossLimit) {
-                st.stopped = true;
-                log.warn("expiry book: open positions down {} at the bid, no new entries today", lossLimit);
-            }
-            Decision dec = decide(rules(), st, c, k);
-            if (dec == null) return;
-            int units = dec.lots() * c.lot();
-            jdbc.update("""
-                    INSERT INTO expiry_positions (day, trade_id, entered_at, symbol, strike, option_type, side, lots, lot, entry_price,
-                        entry_charges, capital, projected_at_entry, exposure_per_point, status, note)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    Date.valueOf(d), c.tradeId(), Timestamp.valueOf(c.at()), c.symbol(), c.strike(), c.type(), c.buy() ? "BUY" : "SELL",
-                    dec.lots(), c.lot(), c.price(), units > 0 ? k.option(true, c.price(), units) : 0, dec.lots() * dec.perLot(),
-                    c.projected(), dec.lots() * dec.exposurePerLot(), dec.status(), dec.note());
-            if (dec.lots() > 0) log.info("expiry book: bought {} lots {} at {} ({})", dec.lots(), c.symbol(), c.price(), dec.note());
+            process(c, market, k, "", true);
         } catch (Exception e) {
             log.warn("expiry book: offer failed: {}", e.getMessage());
         }
+    }
+
+    /** One candidate through the window, first-sighting, buy-only, loss-stop, realistic screen and balance rules; stored. */
+    private void process(Candidate c, ExpiryRealism.Market market, OptionCosts k, String notePrefix, boolean live) {
+        LocalDate d = c.at().toLocalDate();
+        DayState st = state(d);
+        Rules r = rules();
+        LocalTime t = c.at().toLocalTime();
+        if (t.isBefore(r.from()) || !t.isBefore(r.to()) || st.seen.contains(key(c))) return;
+        if (live && !st.stopped && lossLimit > 0 && openMtm(d, k) <= -lossLimit) {
+            st.stopped = true;
+            log.warn("expiry book: open positions down {} at the bid, no new entries today", lossLimit);
+        }
+        String why = null;
+        Candidate use = c;
+        if (!c.buy()) why = "sell signal (book buys only)";
+        else if (st.stopped) why = "loss limit reached: no new entries today";
+        else {
+            double proj = c.projected() != null ? c.projected() : c.strike();
+            ExpiryRealism.Screen scr = ExpiryRealism.screen(strict(), c.strike(), c.type(), proj, market, c.lot(), k);
+            if (scr.reason() != null) why = scr.reason();
+            else use = new Candidate(c.tradeId(), c.at(), c.symbol(), true, c.strike(), c.type(), scr.fill(),
+                    Math.min(c.lotsAvailable(), scr.maxLots()), c.lot(), c.projected());
+        }
+        Decision dec;
+        if (why != null) {
+            st.seen.add(key(c));
+            dec = new Decision("SKIPPED", 0, 0, 0, why);
+        } else {
+            dec = decide(r, st, use, k);
+            if (dec == null) return;
+        }
+        int units = dec.lots() * c.lot();
+        String note = notePrefix + dec.note() + (dec.lots() > 0
+                ? String.format(" · paid %.2f (ask %.2f, spread %.2f)", use.price(), market.ask(), market.spread()) : "");
+        jdbc.update("""
+                INSERT INTO expiry_positions (day, trade_id, entered_at, symbol, strike, option_type, side, lots, lot, entry_price,
+                    entry_charges, capital, projected_at_entry, exposure_per_point, status, note)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                Date.valueOf(d), c.tradeId(), Timestamp.valueOf(c.at()), c.symbol(), c.strike(), c.type(), c.buy() ? "BUY" : "SELL",
+                dec.lots(), c.lot(), use.price(), units > 0 ? k.option(true, use.price(), units) : 0, dec.lots() * dec.perLot(),
+                c.projected(), dec.lots() * dec.exposurePerLot(), dec.status(), note.length() > 200 ? note.substring(0, 200) : note);
+        if (dec.lots() > 0 && live) log.info("expiry book: bought {} lots {} at {} ({})", dec.lots(), c.symbol(), use.price(), dec.note());
     }
 
     /** Open positions of the day marked at the live bid, after entry charges and the charges of selling now. */
@@ -230,71 +267,38 @@ public class ExpiryBook {
             MispricingMonitor m = monitor.getIfAvailable();
             OptionCosts k = m != null ? m.costs() : OptionCosts.defaults();
             LocalDate today = LocalDate.now(MarketCalendar.IST);
-            com.fasterxml.jackson.databind.ObjectMapper om = new com.fasterxml.jackson.databind.ObjectMapper();
-            java.util.regex.Pattern p = java.util.regex.Pattern.compile("(Buy|Sell) (\\d+) (CE|PE)");
+            // replays made under the earlier rules are redone under the current ones
+            int dropped = jdbc.update("DELETE FROM expiry_positions WHERE day IN (SELECT DISTINCT day FROM expiry_positions WHERE note LIKE 'replay: %')");
+            if (dropped > 0) {
+                days.clear();
+                log.info("expiry book: dropped {} replay rows made under the old rules", dropped);
+            }
             for (Date dd : jdbc.queryForList("""
                     SELECT DISTINCT day FROM mispricing_trades WHERE detector = 'SETTLEMENT' AND lots_filled > 0 AND day < ?
                       AND day NOT IN (SELECT DISTINCT day FROM expiry_positions) ORDER BY day""", Date.class, Date.valueOf(today))) {
                 LocalDate d = dd.toLocalDate();
                 List<com.stokr.core.model.Bar> dayBars = bars.minuteBars("NIFTY_50", d.atTime(14, 50), d.atTime(15, 31));
-                int n = 0;
-                for (Map<String, Object> r : jdbc.queryForList("""
-                        SELECT id, description, executed_at, lots_filled, legs FROM mispricing_trades
-                        WHERE day = ? AND detector = 'SETTLEMENT' AND lots_filled > 0 ORDER BY executed_at, id""", dd)) {
-                    java.util.regex.Matcher mm = p.matcher(String.valueOf(r.get("description")));
-                    if (!mm.find()) continue;
-                    com.fasterxml.jackson.databind.JsonNode legs = om.readTree(String.valueOf(r.get("legs")));
-                    if (!legs.isArray() || legs.size() != 1) continue;
-                    LocalDateTime at = ((Timestamp) r.get("executed_at")).toLocalDateTime();
-                    double proj = MispricingController.projectedSettlement(dayBars, at.toLocalTime(), Double.NaN);
-                    Candidate c = new Candidate(((Number) r.get("id")).longValue(), at, legs.get(0).path("symbol").asText(), "Buy".equals(mm.group(1)),
-                            Integer.parseInt(mm.group(2)), mm.group(3), legs.get(0).path("filled").asDouble(), ((Number) r.get("lots_filled")).intValue(),
-                            65, Double.isNaN(proj) ? null : proj);
-                    DayState st = state(d);
-                    Decision dec = decide(rules(), st, c, k);
-                    if (dec == null) continue;
-                    int units = dec.lots() * c.lot();
-                    jdbc.update("""
-                            INSERT INTO expiry_positions (day, trade_id, entered_at, symbol, strike, option_type, side, lots, lot, entry_price,
-                                entry_charges, capital, projected_at_entry, exposure_per_point, status, note)
-                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                            Date.valueOf(d), c.tradeId(), Timestamp.valueOf(c.at()), c.symbol(), c.strike(), c.type(), c.buy() ? "BUY" : "SELL",
-                            dec.lots(), c.lot(), c.price(), units > 0 ? k.option(true, c.price(), units) : 0, dec.lots() * dec.perLot(),
-                            c.projected(), dec.lots() * dec.exposurePerLot(), dec.status(), "replay: " + dec.note());
-                    n++;
+                int[] missing = {0};
+                List<Signal> sigs = loadDay(d, dayBars, missing);
+                synchronized (this) {
+                    for (Signal g : sigs) process(g.c(), g.m(), k, "replay F: ", false);
                 }
-                if (n > 0) {
-                    log.info("expiry book: replayed {} decisions for {}", n, d);
-                    settleDay(d, k, LocalDateTime.now(MarketCalendar.IST));
-                }
+                log.info("expiry book: replayed {} signals for {} under the realistic rules", sigs.size(), d);
+                settleDay(d, k, LocalDateTime.now(MarketCalendar.IST));
             }
         } catch (Exception e) {
             log.warn("expiry book backfill failed: {}", e.getMessage());
         }
     }
 
-    /**
-     * What-if for one expiry day from its recorded paper fills: (A) the book as it was paper-traded (old rules, filled at the
-     * shown ask), (B) the same decisions paying a realistic spread, (C) the stricter rules of {@link ExpiryRealism}. Spreads
-     * come from the recorded minute quotes of each option at its entry; nothing is written.
-     */
-    public Map<String, Object> whatIf(LocalDate d) throws Exception {
-        MispricingMonitor m = monitor.getIfAvailable();
-        OptionCosts k = m != null ? m.costs() : OptionCosts.defaults();
-        Double proxy = SettlementPrice.proxy(bars, d);
-        Double official = SettlementPrice.official(bars, d, proxy);
-        Double s = official != null ? official : proxy;
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("day", d.toString());
-        out.put("settlement", s);
-        out.put("settlementSource", official != null ? "NSE bhavcopy" : "minute-close average");
-        if (s == null) return out;
-        List<com.stokr.core.model.Bar> dayBars = bars.minuteBars("NIFTY_50", d.atTime(14, 50), d.atTime(15, 31));
+    /** A recorded settlement-window paper fill with the book around it (spread from the recorded minute quotes). */
+    record Signal(Candidate c, ExpiryRealism.Market m) {
+    }
+
+    List<Signal> loadDay(LocalDate d, List<com.stokr.core.model.Bar> dayBars, int[] missingSpread) throws Exception {
+        List<Signal> outSig = new ArrayList<>();
         com.fasterxml.jackson.databind.ObjectMapper om = new com.fasterxml.jackson.databind.ObjectMapper();
         java.util.regex.Pattern pat = java.util.regex.Pattern.compile("(Buy|Sell) (\\d+) (CE|PE)");
-        List<Candidate> cands = new ArrayList<>();
-        Map<Candidate, ExpiryRealism.Market> mk = new HashMap<>();
-        int[] missingSpread = {0};
         // the day's recorded minute quotes in one read: strike|type -> time -> spread
         Map<String, java.util.TreeMap<LocalDateTime, Double>> spreads = new HashMap<>();
         jdbc.query("""
@@ -329,22 +333,49 @@ public class ExpiryBook {
                 spread = Math.max(0.01 * ask, 0.20);   // no recorded quote: assume a 1% spread
                 missingSpread[0]++;
             }
-            mk.put(c, new ExpiryRealism.Market(ask - Math.max(0, spread), ask, age < 0 ? null : age,
-                    c.lotsAvailable(), ExpiryRealism.fair(strike, type, proj, fd)));
-            cands.add(c);
+            outSig.add(new Signal(c, new ExpiryRealism.Market(ask - Math.max(0, spread), ask, age < 0 ? null : age,
+                    c.lotsAvailable(), ExpiryRealism.fair(strike, type, proj, fd))));
+        }
+        return outSig;
+    }
+
+    /**
+     * What-if for one expiry day from its recorded paper fills: (A) the book as it was paper-traded (old rules, filled at the
+     * shown ask), (B) the same decisions paying a realistic spread, (C) the stricter rules of {@link ExpiryRealism}. Spreads
+     * come from the recorded minute quotes of each option at its entry; nothing is written.
+     */
+    public Map<String, Object> whatIf(LocalDate d) throws Exception {
+        MispricingMonitor m = monitor.getIfAvailable();
+        OptionCosts k = m != null ? m.costs() : OptionCosts.defaults();
+        Double proxy = SettlementPrice.proxy(bars, d);
+        Double official = SettlementPrice.official(bars, d, proxy);
+        Double s = official != null ? official : proxy;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("day", d.toString());
+        out.put("settlement", s);
+        out.put("settlementSource", official != null ? "NSE bhavcopy" : "minute-close average");
+        if (s == null) return out;
+        List<com.stokr.core.model.Bar> dayBars = bars.minuteBars("NIFTY_50", d.atTime(14, 50), d.atTime(15, 31));
+        int[] missingSpread = {0};
+        List<Signal> sigs = loadDay(d, dayBars, missingSpread);
+        List<Candidate> cands = new ArrayList<>();
+        Map<Candidate, ExpiryRealism.Market> mk = new HashMap<>();
+        for (Signal g : sigs) {
+            cands.add(g.c());
+            mk.put(g.c(), g.m());
         }
         out.put("signals", cands.size());
         out.put("spreadAssumed", missingSpread[0]);
         ExpiryRealism.Strict strict = ExpiryRealism.Strict.defaults();
-        Rules old = new Rules(LocalTime.parse(from), LocalTime.parse(to), capital, maxPerPoint, lossLimit);
-        Rules neu = new Rules(LocalTime.parse(from), LocalTime.parse(to), strict.bookCapital(), maxPerPoint, lossLimit);
+        Rules old = new Rules(LocalTime.parse(from), LocalTime.parse(to), 500_000, 650, lossLimit);
+        Rules neu = new Rules(LocalTime.parse(from), LocalTime.parse(to), strict.bookCapital(), 650, lossLimit);
         Rules neuTight = new Rules(LocalTime.parse(from), LocalTime.parse(to), strict.bookCapital(), 130, lossLimit);
         List<Map<String, Object>> scen = new ArrayList<>();
         ExpiryRealism.Strict deepOk5 = new ExpiryRealism.Strict(500_000, 100_000, 100_000, strict.maxSpreadPct(), strict.minSpreadAbs(),
                 strict.maxQuoteAgeMs(), strict.minEdgeToSpread(), strict.minEdgePct(), strict.depthShare(), strict.tick());
         ExpiryRealism.Strict deepOk2 = new ExpiryRealism.Strict(200_000, 75_000, 100_000, strict.maxSpreadPct(), strict.minSpreadAbs(),
                 strict.maxQuoteAgeMs(), strict.minEdgeToSpread(), strict.minEdgePct(), strict.depthShare(), strict.tick());
-        Rules r5 = new Rules(LocalTime.parse(from), LocalTime.parse(to), 500_000, maxPerPoint, lossLimit);
+        Rules r5 = new Rules(LocalTime.parse(from), LocalTime.parse(to), 500_000, 650, lossLimit);
         Rules r2 = new Rules(LocalTime.parse(from), LocalTime.parse(to), 200_000, 260, lossLimit);
         for (String sc : new String[]{"A", "B", "C", "D", "E", "F"}) {
             boolean strictRun = !"A".equals(sc) && !"B".equals(sc);
@@ -458,6 +489,9 @@ public class ExpiryBook {
         rules.put("lossLimit", r.lossLimit());
         rules.put("buyOnly", true);
         rules.put("mode", "PAPER");
+        rules.put("maxPerPosition", maxPerPosition);
+        rules.put("fills", "ask + 1 tick + 25% of the spread (50% over 150 pts in the money)");
+        rules.put("filters", "spread <= 1% of price, quote <= 1 s old, edge >= 3x spread and >= 2% of price after charges, at most half the quantity shown");
         out.put("rules", rules);
         out.put("day", day.toString());
 

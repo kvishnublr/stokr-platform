@@ -510,9 +510,13 @@ public class MispricingMonitor {
                     Detection.LegSpec l0 = d.legs().get(0);
                     java.util.regex.Matcher mm = java.util.regex.Pattern.compile("(\\d+) (CE|PE)").matcher(d.description());
                     Object proj = d.details().get("expectedSettlement");
-                    if (mm.find())
+                    Chain.Leg q0 = bySymbol.get(l0.symbol());
+                    Object fair0 = d.details().get("fair");
+                    Long age0 = agesNow.get(l0.symbol());
+                    if (mm.find() && q0 != null && fair0 instanceof Number fv)
                         expiryBook.offer(new ExpiryBook.Candidate(tradeId, now, l0.symbol(), l0.buy(), Integer.parseInt(mm.group(1)), mm.group(2),
-                                px.get(l0.symbol()), lots, p.lot(), proj instanceof Number n ? n.doubleValue() : null), k);
+                                        px.get(l0.symbol()), lots, p.lot(), proj instanceof Number n ? n.doubleValue() : null),
+                                new ExpiryRealism.Market(q0.bid(), q0.ask(), age0 == null || age0 < 0 ? null : age0, (int) (q0.askQty() / p.lot()), fv.doubleValue()), k);
                 }
                 positions.onExecution(tradeId == null ? 0 : tradeId, d, description, p.detectedAt(), now, Duration.between(p.detectedAt(), now).toMillis(),
                         lots, Detectors.round(realized), status, bookLegs, p.lot(), thresholds().getOrDefault(d.detector(), 500.0), rate, k);
