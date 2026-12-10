@@ -130,6 +130,10 @@ public class SensexWatcher {
         }
         TickFeed.Book ib = feed.book(Long.parseLong(INDEX_TOKEN));
         m.put("indexStreamed", ib != null);
+        if (ib != null) m.put("indexLtp", ib.ltp());
+        // before the watcher starts, stream just the index so this check can confirm it arrives (the watcher resets it at 14:50)
+        MispricingMonitor mon = monitor.getIfAvailable();
+        if (mon != null && LocalTime.now(MarketCalendar.IST).isBefore(START)) mon.setForeignTokens(List.of(Long.parseLong(INDEX_TOKEN)));
         m.put("live", live);
         return m;
     }
