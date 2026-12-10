@@ -105,6 +105,11 @@ public class ExpiryBook {
     double maxPerPoint = 260;
     @Value("${stokr.mispricing.expiry-book.max-per-position:75000}")
     double maxPerPosition = 75000;
+    /** No buy may let the book lose more than this at any settlement within ±{@code worstCaseRange} points. */
+    @Value("${stokr.mispricing.expiry-book.worst-case-limit:2000}")
+    double worstCaseLimit = 2000;
+    @Value("${stokr.mispricing.expiry-book.worst-case-range:200}")
+    double worstCaseRange = 200;
     @Value("${stokr.mispricing.expiry-book.loss-limit:5000}")
     double lossLimit = 5000;
 
@@ -171,8 +176,15 @@ public class ExpiryBook {
             double proj = c.projected() != null ? c.projected() : c.strike();
             ExpiryRealism.Screen scr = ExpiryRealism.screen(strict(), c.strike(), c.type(), proj, market, c.lot(), k);
             if (scr.reason() != null) why = scr.reason();
-            else use = new Candidate(c.tradeId(), c.at(), c.symbol(), true, c.strike(), c.type(), scr.fill(),
-                    Math.min(c.lotsAvailable(), scr.maxLots()), c.lot(), c.projected());
+            else {
+                use = new Candidate(c.tradeId(), c.at(), c.symbol(), true, c.strike(), c.type(), scr.fill(),
+                        Math.min(c.lotsAvailable(), scr.maxLots()), c.lot(), c.projected());
+                // worst case: the whole book with this buy must not lose more than worstCaseLimit at any settlement within ±worstCaseRange
+                int fit = guardLots(heldOf(d), use, proj, k);
+                if (fit < 1) why = String.format("would let the book lose more than %s at some settlement within ±%.0f pts", Math.round(worstCaseLimit), worstCaseRange);
+                else if (fit < use.lotsAvailable()) use = new Candidate(use.tradeId(), use.at(), use.symbol(), true, use.strike(), use.type(), use.price(),
+                        fit, use.lot(), use.projected());
+            }
         }
         Decision dec;
         if (why != null) {
@@ -193,6 +205,32 @@ public class ExpiryBook {
                 dec.lots(), c.lot(), use.price(), units > 0 ? k.option(true, use.price(), units) : 0, dec.lots() * dec.perLot(),
                 c.projected(), dec.lots() * dec.exposurePerLot(), dec.status(), note.length() > 200 ? note.substring(0, 200) : note);
         if (dec.lots() > 0 && live) log.info("expiry book: bought {} lots {} at {} ({})", dec.lots(), c.symbol(), use.price(), dec.note());
+    }
+
+    /** The day's bought options so far: strike, isCall, price paid, lots, lot. */
+    private List<double[]> heldOf(LocalDate d) {
+        List<double[]> held = new ArrayList<>();
+        for (Map<String, Object> x : jdbc.queryForList(
+                "SELECT strike, option_type, entry_price, lots, lot FROM expiry_positions WHERE day = ? AND status <> 'SKIPPED' AND lots > 0", Date.valueOf(d)))
+            held.add(new double[]{((Number) x.get("strike")).doubleValue(), "CE".equals(x.get("option_type")) ? 1 : 0,
+                    ((Number) x.get("entry_price")).doubleValue(), ((Number) x.get("lots")).doubleValue(), ((Number) x.get("lot")).doubleValue()});
+        return held;
+    }
+
+    /** Most lots of {@code c} (up to what it offers) that keep the book's worst settlement result within the limit; 0 if none. */
+    int guardLots(List<double[]> held, Candidate c, double centre, OptionCosts k) {
+        return guardLots(held, c, centre, k, worstCaseLimit, worstCaseRange);
+    }
+
+    static int guardLots(List<double[]> held, Candidate c, double centre, OptionCosts k, double limit, double range) {
+        for (int n = c.lotsAvailable(); n >= 1; n--) {
+            List<double[]> with = new ArrayList<>(held);
+            with.add(new double[]{c.strike(), "CE".equals(c.type()) ? 1 : 0, c.price(), n, c.lot()});
+            double worst = Double.MAX_VALUE;
+            for (double s = Math.floor((centre - range) / 5) * 5; s <= centre + range; s += 5) worst = Math.min(worst, bookAt(with, s, k));
+            if (worst >= -limit) return n;
+        }
+        return 0;
     }
 
     /** Open positions of the day marked at the live bid, after entry charges and the charges of selling now. */
@@ -268,7 +306,7 @@ public class ExpiryBook {
             OptionCosts k = m != null ? m.costs() : OptionCosts.defaults();
             LocalDate today = LocalDate.now(MarketCalendar.IST);
             // replays made under the earlier rules are redone under the current ones
-            int dropped = jdbc.update("DELETE FROM expiry_positions WHERE day IN (SELECT DISTINCT day FROM expiry_positions WHERE note LIKE 'replay: %')");
+            int dropped = jdbc.update("DELETE FROM expiry_positions WHERE day IN (SELECT DISTINCT day FROM expiry_positions WHERE note LIKE 'replay: %' OR note LIKE 'replay F: %')");
             if (dropped > 0) {
                 days.clear();
                 log.info("expiry book: dropped {} replay rows made under the old rules", dropped);
@@ -281,7 +319,7 @@ public class ExpiryBook {
                 int[] missing = {0};
                 List<Signal> sigs = loadDay(d, dayBars, missing);
                 synchronized (this) {
-                    for (Signal g : sigs) process(g.c(), g.m(), k, "replay F: ", false);
+                    for (Signal g : sigs) process(g.c(), g.m(), k, "replay F2: ", false);
                 }
                 log.info("expiry book: replayed {} signals for {} under the realistic rules", sigs.size(), d);
                 settleDay(d, k, LocalDateTime.now(MarketCalendar.IST));
@@ -490,6 +528,8 @@ public class ExpiryBook {
         rules.put("buyOnly", true);
         rules.put("mode", "PAPER");
         rules.put("maxPerPosition", maxPerPosition);
+        rules.put("worstCaseLimit", worstCaseLimit);
+        rules.put("worstCaseRange", worstCaseRange);
         rules.put("fills", "ask + 1 tick + 25% of the spread (50% over 150 pts in the money)");
         rules.put("filters", "spread <= 1% of price, quote <= 1 s old, edge >= 3x spread and >= 2% of price after charges, at most half the quantity shown");
         out.put("rules", rules);

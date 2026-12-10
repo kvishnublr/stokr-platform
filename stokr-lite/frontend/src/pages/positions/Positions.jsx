@@ -173,6 +173,7 @@ function ExpiryBook() {
           On expiry days, buys options the monitor finds cheap against the settlement average between <b className="t-text">{r.window}</b> and holds them to the 15:30 settlement
           (no exit order, no exit charges). Lots are cut to the capital ({inr(r.capital)}) and so the book never gains or loses more than <b className="t-text">{inr(r.maxPerPoint)} per point</b> of
           settlement either way, and no position costs more than {inr(r.maxPerPosition)}. Fills are priced realistically: {r.fills}; signals pass only if {r.filters}.
+          No buy is taken if it could let the book lose more than <b className="t-text">{inr(r.worstCaseLimit)}</b> at any settlement within ±{r.worstCaseRange} points.
           New entries stop if the open book is down {inr(r.lossLimit)}. Valued at the minute-close average after 15:30, then at NSE&apos;s official settlement.
         </div>
         <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">

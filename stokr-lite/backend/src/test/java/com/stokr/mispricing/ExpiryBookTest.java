@@ -50,4 +50,17 @@ class ExpiryBookTest {
         st.stopped = true;
         assertEquals("loss limit reached: no new entries today", ExpiryBook.decide(small, st, c(12, true, 26000, "PE", 1, 10), K).note());
     }
+
+    @Test
+    void theWorstCaseGuardCutsLotsSoNoSettlementLosesMoreThanTheLimit() {
+        // an at-the-money call bought at 40 with nothing else held: below the strike it is worth 0, so each lot can lose 2,600
+        var c = new ExpiryBook.Candidate(1L, LocalDateTime.of(2026, 12, 15, 15, 12), "X", true, 26000, "CE", 40, 10, 65, 26000.0);
+        assertEquals(0, ExpiryBook.guardLots(new java.util.ArrayList<>(), c, 26000, K, 2000, 200));
+        assertEquals(2, ExpiryBook.guardLots(new java.util.ArrayList<>(), c, 26000, K, 6000, 200));
+        // a put at 26100 already held makes a band: the pair pays at least 100 wherever it settles, so the call fits
+        java.util.List<double[]> held = new java.util.ArrayList<>();
+        held.add(new double[]{26100, 0, 60, 2, 65});
+        var call = new ExpiryBook.Candidate(1L, LocalDateTime.of(2026, 12, 15, 15, 12), "X", true, 26000, "CE", 38, 2, 65, 26050.0);
+        assertEquals(2, ExpiryBook.guardLots(held, call, 26050, K, 2000, 200));
+    }
 }
