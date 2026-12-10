@@ -321,6 +321,79 @@ function ExpiryBook() {
   );
 }
 
+function WeeklyPlan() {
+  const q = useQuery({ queryKey: ['capital-plan'], queryFn: () => client.get('/mispricing/capital-plan', { params: { weeks: 12 } }).then((r) => r.data), refetchInterval: 30000 });
+  if (q.isLoading) return <Panel><Empty>Loading the plan…</Empty></Panel>;
+  if (q.isError) return <Panel><Empty>Could not load the plan.</Empty></Panel>;
+  const d = q.data || {};
+  const p = d.plan || {};
+  const n = d.now || {};
+  const t = d.totals || {};
+  const weeks = d.weeks || [];
+  const thisWeek = weeks[0] || {};
+  return (
+    <div className="space-y-4">
+      <Panel title="How the capital works" right={<Pill tone="accent">PAPER</Pill>}>
+        <div className="text-xs t-muted mb-3">All {inr(p.capital)} sits in a liquid ETF earning about {num(p.liquidRatePct, 1)}% a year every day. Slices of it work on top:</div>
+        <div className="grid sm:grid-cols-3 gap-3">
+          <Kpi label="Liquid ETF (all capital)" value={inr(p.capital)} sub={`≈ ${inr((p.capital || 0) * (p.liquidRatePct || 0) / 100 / 52)} a week`} />
+          {(p.slices || []).map((sl) => (
+            <Kpi key={sl.name} label={sl.name} value={inr(sl.amount)} sub={sl.how} />
+          ))}
+        </div>
+        <div className="grid sm:grid-cols-3 gap-3 mt-3">
+          <Kpi label="Reversal margin in use" value={inr(n.reversalMarginUsed)} tone={n.reversalOverBy > 0 ? 'amber' : undefined}
+            sub={n.reversalOverBy > 0 ? `${inr(n.reversalOverBy)} over its ${inr(n.reversalSlice)} slice` : `within its ${inr(n.reversalSlice)} slice`} />
+          <Kpi label="Reversals locked, paid at expiry" value={signed(n.reversalLockedOpen)} tone="green" sub="open positions" />
+          <Kpi label="Since the plan started" value={signed(t.total)} tone={t.total >= 0 ? 'green' : 'red'} sub={`${num(t.returnPct, 2)}% of capital · from ${p.start}`} />
+        </div>
+      </Panel>
+
+      <Panel title="Coming expiries" right={<span className="text-xs t-muted">the expiry books trade 15:10–15:20 on these days</span>}>
+        <div className="flex flex-wrap gap-2">
+          {(d.upcoming || []).map((u) => (
+            <span key={u.index} className="rounded-lg px-3 py-1.5 text-xs" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+              <b className="t-text">{u.index}</b> <span className="t-muted">{u.next}</span>
+            </span>
+          ))}
+        </div>
+      </Panel>
+
+      <Panel title="Week by week" right={<span className="text-xs t-muted">this week {signed(thisWeek.total)}{thisWeek.partial ? ' so far' : ''}</span>}>
+        {!weeks.length ? <Empty>No weeks yet.</Empty> : (
+          <div className="overflow-x-auto">
+            <table className="table-crystal text-xs">
+              <thead><tr><th>Week of</th><th className="text-right">Liquid ETF</th><th className="text-right">Expiry books</th><th>By index</th><th className="text-right">Reversals locked</th><th className="text-right">Total</th><th className="text-right">% of capital</th></tr></thead>
+              <tbody>
+                {weeks.map((w) => (
+                  <tr key={w.week}>
+                    <td className="t-text font-bold">{dayName(w.week)}{w.partial ? <span className="t-muted font-normal"> · so far</span> : ''}</td>
+                    <td className="text-right font-mono">{signed(w.liquidInterest)}</td>
+                    <td className={`text-right font-mono ${pnlClass(w.expiryBooks)}`}>{signed(w.expiryBooks)}{w.expiryOpen ? <span className="t-muted"> ({w.expiryOpen} open)</span> : ''}</td>
+                    <td className="text-[11px] t-muted">{Object.entries(w.expiryByIndex || {}).map(([k, v]) => `${k} ${signed(v)}`).join(' · ') || '—'}</td>
+                    <td className="text-right font-mono">{signed(w.reversalsLocked)}</td>
+                    <td className={`text-right font-mono font-bold ${pnlClass(w.total)}`}>{signed(w.total)}</td>
+                    <td className="text-right font-mono">{num(w.returnPct, 2)}%</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot><tr>
+                <td className="font-bold">Total</td>
+                <td className="text-right font-mono">{signed(t.liquidInterest)}</td>
+                <td className={`text-right font-mono ${pnlClass(t.expiryBooks)}`}>{signed(t.expiryBooks)}</td><td />
+                <td className="text-right font-mono">{signed(t.reversalsLocked)}</td>
+                <td className={`text-right font-mono font-bold ${pnlClass(t.total)}`}>{signed(t.total)}</td>
+                <td className="text-right font-mono">{num(t.returnPct, 2)}%</td>
+              </tr></tfoot>
+            </table>
+          </div>
+        )}
+        <ul className="text-[11px] t-muted mt-2 list-disc pl-4 space-y-0.5">{(d.notes || []).map((x) => <li key={x}>{x}</li>)}</ul>
+      </Panel>
+    </div>
+  );
+}
+
 function CoreStrategies() {
   const to = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
   const from = new Date(Date.now() + 5.5 * 3600 * 1000 - 60 * 86400000).toISOString().slice(0, 10);
@@ -425,10 +498,12 @@ export default function Positions() {
       {mode === 'LIVE' ? <LivePositions /> : (
         <>
           <Seg value={tab} onChange={setTab} items={[
-            { v: 'expiry', label: 'Expiry book (balanced)' },
+            { v: 'plan', label: 'Weekly plan' },
+            { v: 'expiry', label: 'Expiry books' },
             { v: 'reversals', label: 'Reversals' },
             { v: 'core', label: 'Strategy engine' },
           ]} />
+          {tab === 'plan' && <WeeklyPlan />}
           {tab === 'expiry' && <ExpiryBook />}
           {tab === 'reversals' && <ReversalPositions live={live} />}
           {tab === 'core' && <CoreStrategies />}

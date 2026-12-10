@@ -36,6 +36,7 @@ public class MispricingController {
     private final ExpiryBook expiryBook;
     private final KitePositions kitePositions;
     private final ExpiryWatchers expiryWatchers;
+    private final CapitalPlan capitalPlan;
     /** Estimated margin to sell one NIFTY option on expiry day, as a share of index notional (SPAN + 2% extra exposure). */
     @org.springframework.beans.factory.annotation.Value("${stokr.mispricing.short-margin-pct:0.14}")
     double shortMarginPct = 0.14;
@@ -248,6 +249,12 @@ public class MispricingController {
     }
 
     /** Expiry watchers (SENSEX, BANKEX, BANKNIFTY, FINNIFTY, MIDCPNIFTY): status and a read-only check of their option lists. */
+    /** The paper account as one weekly plan: liquid-fund interest, expiry books by index, reversals locked. */
+    @GetMapping("/api/mispricing/capital-plan")
+    public Map<String, Object> capitalPlan(@RequestParam(defaultValue = "8") int weeks) {
+        return capitalPlan.view(Math.max(1, Math.min(52, weeks)));
+    }
+
     @GetMapping({"/api/mispricing/expiry-watchers/status", "/api/mispricing/sensex/status"})
     public Map<String, Object> expiryWatchersStatus() {
         return expiryWatchers.probe();

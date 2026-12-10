@@ -519,6 +519,14 @@ def report(days=60):
         except Exception as e9:
             print("   expiry book: unavailable", e9)
         try:
+            cp_ = call("GET", "/api/mispricing/capital-plan?weeks=4", timeout=180)
+            print(f"   CAPITAL PLAN now {cp_.get('now')} totals {cp_.get('totals')}")
+            for w_ in cp_.get("weeks") or []:
+                print(f"     week {w_}")
+            print(f"     upcoming {cp_.get('upcoming')}")
+        except Exception as e12:
+            print("   capital plan: unavailable", e12)
+        try:
             ws_ = call('GET', '/api/mispricing/expiry-watchers/status', timeout=180)
             for k_, v_ in ws_.items():
                 print(f"   WATCHER {k_}: {v_}"[:500])
