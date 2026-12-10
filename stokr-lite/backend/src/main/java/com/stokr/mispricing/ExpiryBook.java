@@ -332,8 +332,11 @@ public class ExpiryBook {
         ExpiryRealism.Strict strict = ExpiryRealism.Strict.defaults();
         Rules old = new Rules(LocalTime.parse(from), LocalTime.parse(to), capital, maxPerPoint, lossLimit);
         Rules neu = new Rules(LocalTime.parse(from), LocalTime.parse(to), strict.bookCapital(), maxPerPoint, lossLimit);
+        Rules neuTight = new Rules(LocalTime.parse(from), LocalTime.parse(to), strict.bookCapital(), 130, lossLimit);
         List<Map<String, Object>> scen = new ArrayList<>();
-        for (String sc : new String[]{"A", "B", "C"}) {
+        for (String sc : new String[]{"A", "B", "C", "D"}) {
+            boolean strictRun = "C".equals(sc) || "D".equals(sc);
+            Rules rulesNow = "C".equals(sc) ? neu : "D".equals(sc) ? neuTight : old;
             DayState st = new DayState();
             List<Map<String, Object>> taken = new ArrayList<>(), skipped = new ArrayList<>();
             List<double[]> held = new ArrayList<>();
@@ -348,9 +351,9 @@ public class ExpiryBook {
                     use = new Candidate(c.tradeId(), c.at(), c.symbol(), c.buy(), c.strike(), c.type(),
                             ExpiryRealism.fillPrice(c.price(), spread, itm, strict.tick()), c.lotsAvailable(), c.lot(), c.projected());
                 }
-                if ("C".equals(sc)) {
+                if (strictRun) {
                     LocalTime t = c.at().toLocalTime();
-                    if (t.isBefore(neu.from()) || !t.isBefore(neu.to()) || st.seen.contains(key(c))) continue;
+                    if (t.isBefore(rulesNow.from()) || !t.isBefore(rulesNow.to()) || st.seen.contains(key(c))) continue;
                     if (!c.buy()) {
                         st.seen.add(key(c));
                         continue;
@@ -365,10 +368,10 @@ public class ExpiryBook {
                     use = new Candidate(c.tradeId(), c.at(), c.symbol(), true, c.strike(), c.type(), scr.fill(),
                             Math.min(c.lotsAvailable(), scr.maxLots()), c.lot(), c.projected());
                 }
-                Decision dec = decide("C".equals(sc) ? neu : old, st, use, k);
+                Decision dec = decide(rulesNow, st, use, k);
                 if (dec == null) continue;
                 if (dec.lots() < 1) {
-                    if ("C".equals(sc) && c.buy()) skipped.add(Map.of("at", c.at().toLocalTime().toString(), "option", c.strike() + " " + c.type(),
+                    if (strictRun && c.buy()) skipped.add(Map.of("at", c.at().toLocalTime().toString(), "option", c.strike() + " " + c.type(),
                             "ask", c.price(), "spread", PaperBook.round(spread), "reason", dec.note()));
                     continue;
                 }
@@ -396,7 +399,11 @@ public class ExpiryBook {
             Map<String, Object> v = new LinkedHashMap<>();
             v.put("scenario", sc);
             v.put("label", "A".equals(sc) ? "As paper-traded: old rules, filled at the shown ask"
-                    : "B".equals(sc) ? "Same trades, paying a realistic spread" : "New rules (stricter, realistic fills)");
+                    : "B".equals(sc) ? "Same trades, paying a realistic spread"
+                    : "C".equals(sc) ? "New rules, lean cap 650/pt" : "New rules, lean cap 130/pt");
+            Map<String, Object> stressV = new LinkedHashMap<>();
+            for (int dp : new int[]{-20, -10, 10, 20}) stressV.put((dp > 0 ? "+" : "") + dp, held.isEmpty() ? null : PaperBook.round(bookAt(held, s + dp, k)));
+            v.put("ifSettlementMoved", stressV);
             v.put("positions", taken.size());
             v.put("lots", lots);
             v.put("capital", PaperBook.round(cap));
@@ -405,7 +412,7 @@ public class ExpiryBook {
             v.put("worstWithin150", held.isEmpty() ? null : PaperBook.round(worst));
             v.put("exposurePerPoint", PaperBook.round(st.exposure));
             v.put("trades", taken);
-            if ("C".equals(sc)) v.put("skipped", skipped);
+            if (strictRun) v.put("skipped", skipped);
             scen.add(v);
         }
         out.put("rules", Map.of("bookCapital", strict.bookCapital(), "maxPerPosition", strict.maxPerPosition(), "maxItmPoints", strict.maxItmPoints(),
