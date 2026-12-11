@@ -51,6 +51,13 @@ public class PaperPositions {
     @Value("${stokr.mispricing.swap-min-gain:300}")
     double swapMinGain;
 
+    /** Capital the reversal book may tie up (its slice of the plan), never more than the risk capital. */
+    @Value("${stokr.mispricing.reversal-capital:300000}")
+    double reversalCapital = 300000;
+    /** A new reversal must lock at least this return a year on the margin it blocks (liquid funds pay about 6.5%). */
+    @Value("${stokr.mispricing.min-annual-return:0.10}")
+    double minAnnualReturn = 0.10;
+
     private List<PositionBook.Position> open;          // loaded lazily
     private final Map<Long, Long> unwindSeenMs = new HashMap<>();
     private final Map<Long, Long> unwindDueMs = new HashMap<>();
@@ -68,7 +75,14 @@ public class PaperPositions {
     }
 
     double capital() {
-        return coreSettings.risk().capital();
+        double risk = coreSettings.risk().capital();
+        return reversalCapital > 0 ? Math.min(risk, reversalCapital) : risk;
+    }
+
+    /** Yearly return of locking {@code cashPerLot} on {@code marginPerLot} from {@code at} until 15:30 on expiry. */
+    static double annualReturn(double cashPerLot, double marginPerLot, LocalDateTime at, LocalDate expiry) {
+        double days = Math.max(1, java.time.Duration.between(at, expiry.atTime(15, 30)).toMinutes() / 1440.0);
+        return marginPerLot > 0 ? cashPerLot / marginPerLot * 365 / days : 0;
     }
 
     synchronized double marginPerLot() {
@@ -125,6 +139,8 @@ public class PaperPositions {
         // judged on cash at expiry after all charges (no assumed interest on the premium)
         double cash = b.cashAtExpiry() != null ? b.cashAtExpiry() : realized;
         if (cash < minNet) return null;
+        if (minAnnualReturn > 0 && b.expiry() != null
+                && annualReturn(cash / lotsFilled, marginPerLot(), at, b.expiry()) < minAnnualReturn) return null;
         String key = b.kind() + " " + b.strike() + " " + b.expiry();
         if (open().stream().anyMatch(p -> p.key().equals(key))) return null;
         int fit = (int) Math.floor((capital() - marginUsed()) / marginPerLot());
@@ -262,6 +278,7 @@ public class PaperPositions {
     synchronized Map<String, Object> view(LocalDateTime now) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("capital", capital());
+        m.put("minAnnualReturnPct", Detectors.round(minAnnualReturn * 100));
         m.put("marginPerLot", Detectors.round(marginPerLot()));
         m.put("marginSource", marginSource);
         m.put("marginUsed", Detectors.round(marginUsed()));

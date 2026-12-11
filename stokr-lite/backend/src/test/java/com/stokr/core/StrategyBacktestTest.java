@@ -89,6 +89,16 @@ class StrategyBacktestTest {
     }
 
     @Test
+    void condorPausedTakesNoNewTrades() {
+        FakeMarket fm = new FakeMarket()
+                .index("NIFTY_50", 25000, DAYS, d -> d.getDayOfWeek().getValue() <= 2 ? FakeMarket.Shape.RANGE
+                        : (d.getDayOfMonth() % 2 == 0 ? FakeMarket.Shape.TREND_UP : FakeMarket.Shape.TREND_DOWN), 5)
+                .flatVix(DAYS, 13);
+        assertEquals(0, runner(fm).run(cfg(RangeExpiryCondorStrategy.ID, Map.of("pausedUntil", "2100-01-01"))).metrics().trades());
+        assertTrue(runner(fm).run(cfg(RangeExpiryCondorStrategy.ID, Map.of("pausedUntil", "2000-01-01"))).metrics().trades() > 5);
+    }
+
+    @Test
     void condorSkipsTrendDays() {
         FakeMarket fm = new FakeMarket()
                 .index("NIFTY_50", 25000, DAYS, d -> FakeMarket.Shape.TREND_DOWN, 5)

@@ -47,6 +47,8 @@ public final class RangeExpiryCondorStrategy implements Strategy, Explainable {
     private final double targetCreditFraction;
     private final double strikeStopTolerancePct;
     private final int maxLots;
+    /** No new condors before this day (a pause after a bad month); open trades are still managed. */
+    private final LocalDate pausedUntil;
     private final DayTypeClassifier classifier;
     private final Map<String, Object> params;
     private final Map<String, Map<String, Object>> decisions = new java.util.concurrent.ConcurrentHashMap<>();
@@ -69,6 +71,14 @@ public final class RangeExpiryCondorStrategy implements Strategy, Explainable {
         this.targetCreditFraction = r.num("targetCreditFraction", 0.7);
         this.strikeStopTolerancePct = r.num("strikeStopTolerancePct", 0.05);
         this.maxLots = r.integer("maxLots", 4);
+        Object pu = overrides == null ? null : overrides.get("pausedUntil");
+        LocalDate pause = null;
+        try {
+            if (pu != null && !pu.toString().isBlank()) pause = LocalDate.parse(pu.toString().trim());
+        } catch (Exception ignored) {
+            // unreadable date: not paused
+        }
+        this.pausedUntil = pause;
         DayTypeClassifier.Params d = DayTypeClassifier.Params.defaults();
         this.classifier = new DayTypeClassifier(new DayTypeClassifier.Params(
                 r.integer("orMinutes", d.orMinutes()), d.noTradeGapPct(), d.noTradeVixRisePct(),
@@ -93,6 +103,7 @@ public final class RangeExpiryCondorStrategy implements Strategy, Explainable {
         p.put("targetCreditFraction", targetCreditFraction);
         p.put("strikeStopTolerancePct", strikeStopTolerancePct);
         p.put("maxLots", maxLots);
+        if (pausedUntil != null) p.put("pausedUntil", pausedUntil.toString());
         p.put("orMinutes", classifier.params().orMinutes());
         p.put("rangeMaxGapPct", classifier.params().rangeMaxGapPct());
         p.put("rangeMaxOrToAtr", classifier.params().rangeMaxOrToAtr());
@@ -144,6 +155,9 @@ public final class RangeExpiryCondorStrategy implements Strategy, Explainable {
         d.put("daysToExpiry", dte);
         d.put("entryWindow", entryStart + "-" + entryEnd);
 
+        if (pausedUntil != null && today.isBefore(pausedUntil)) {
+            return status(d, "PAUSED", "Paused until " + pausedUntil + " (monthly loss limit nearly used)");
+        }
         if (dte > maxDaysToExpiry || (dte == 1 && !tradeDayBefore)) {
             return status(d, "NOT_TODAY", (maxDaysToExpiry == 1 && !tradeDayBefore ? "Trades on expiry day only" : "Outside the trading days")
                     + "; next expiry " + expiry);

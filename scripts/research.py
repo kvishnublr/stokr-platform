@@ -362,9 +362,10 @@ def report(days=60):
         for e_ in call("GET", "/api/mispricing/events?days=7&catchableOnly=true")[:15]:
             print(f"   {str(e_['first_at'])[:19]} {e_['detector']:10} {e_['description'][:60]:60} {float(e_['seconds']):5.1f}s net {e_['best_net']:.0f} lots {e_['lots']}")
         pp = call("GET", "/api/mispricing/paper?days=7")
-        print(f"   paper executions today {pp['today']}  |  7 days {pp['period']}")
-        for d_ in pp.get("byDetector") or []:
-            print(f"   paper {d_['detector']:11} trades {d_['trades']:>4} filled {d_['filled']:>4} realized {d_['realized']:>8} expected {d_['expected']:>8}")
+        # raw signals assume every gap filled with unlimited margin: counts only, never their rupee totals
+        def _cnt(x_):
+            return {k_: x_.get(k_) for k_ in ("trades", "filled", "missed")} if isinstance(x_, dict) else x_
+        print(f"   raw paper signals (no margin limit; P&L only from the validated book below) today {_cnt(pp['today'])}  |  7 days {_cnt(pp['period'])}")
         for t_ in call("GET", "/api/mispricing/trades?days=1")[:40]:
             try:
                 lg_ = json.loads(t_["legs"]) if isinstance(t_["legs"], str) else (t_["legs"] or [])
