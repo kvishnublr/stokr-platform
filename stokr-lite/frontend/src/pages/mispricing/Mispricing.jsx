@@ -233,8 +233,8 @@ export default function Mispricing() {
           </div>
         </div>
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-5">
-          <Stat label="Raw log today" value={<span className={pnlClass(today.realized)}>{inr(today.realized ?? 0)}</span>} sub={`${today.trades ?? 0} trades · ${today.wins ?? 0} won · ${today.losses ?? 0} lost`} />
-          <Stat label="Raw log 7 days" value={<span className="t-2">{inr(period.realized ?? 0)}</span>} sub="every sighting, unlimited margin — see validated book below" />
+          <Stat label="Signals today" value={today.trades ?? 0} sub="every sighting, counted — rupees only in the validated book" />
+          <Stat label="Signals 7 days" value={period.trades ?? 0} sub="no margin limit, repeats included, so never a P&L" />
           <Stat label="Fill rate today" value={fillRate == null ? '—' : `${fillRate}%`} sub={`still there ${set.execDelayMs ?? 700} ms after seen`} />
           <Stat label="Live now" value={opps.length} sub={`${l.evaluationsToday ?? 0} checks today · ${l.instruments ?? 0} contracts`} />
         </div>
