@@ -9,9 +9,8 @@ import { Empty, Panel, Pill } from '../../components/ui';
 import { inr, num, pnlClass } from '../../lib/format';
 import ReversalPositions from '../mispricing/Positions';
 import ExpiryBookView from './ExpiryBookView';
+import { ExpiryTimeline, WeekByWeek } from './WeekPlanVisuals';
 
-const WD = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
-const dayName = (d) => (d ? WD.format(new Date(`${String(d).slice(0, 10)}T12:00:00+05:30`)) : '—');
 const signed = (v) => (v == null ? '—' : `${Number(v) > 0 ? '+' : ''}${inr(v)}`);
 
 function role() {
@@ -76,46 +75,12 @@ function WeeklyPlan() {
         </div>
       </Panel>
 
-      <Panel title="Coming expiries" right={<span className="text-xs t-muted">the expiry books trade 15:10–15:20 on these days</span>}>
-        <div className="flex flex-wrap gap-2">
-          {(d.upcoming || []).map((u) => (
-            <span key={u.index} className="rounded-lg px-3 py-1.5 text-xs" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
-              <b className="t-text">{u.index}</b> <span className="t-muted">{u.next}</span>
-            </span>
-          ))}
-        </div>
+      <Panel title="Coming expiries" right={<span className="text-xs t-muted">expiry books trade 15:10–15:20</span>}>
+        <ExpiryTimeline upcoming={d.upcoming} />
       </Panel>
 
-      <Panel title="Week by week" right={<span className="text-xs t-muted">this week {signed(thisWeek.total)}{thisWeek.partial ? ' so far' : ''}</span>}>
-        {!weeks.length ? <Empty>No weeks yet.</Empty> : (
-          <div className="overflow-x-auto">
-            <table className="table-crystal text-xs">
-              <thead><tr><th>Week of</th><th className="text-right">Liquid ETF</th><th className="text-right">Expiry books</th><th>By index</th><th className="text-right">Reversals locked</th><th className="text-right">Total</th><th className="text-right">% of capital</th></tr></thead>
-              <tbody>
-                {weeks.map((w) => (
-                  <tr key={w.week}>
-                    <td className="t-text font-bold">{dayName(w.week)}{w.partial ? <span className="t-muted font-normal"> · so far</span> : ''}</td>
-                    <td className="text-right font-mono">{signed(w.liquidInterest)}</td>
-                    <td className={`text-right font-mono ${pnlClass(w.expiryBooks)}`}>{signed(w.expiryBooks)}{w.expiryOpen ? <span className="t-muted"> ({w.expiryOpen} open)</span> : ''}</td>
-                    <td className="text-[11px] t-muted">{Object.entries(w.expiryByIndex || {}).map(([k, v]) => `${k} ${signed(v)}`).join(' · ') || '—'}</td>
-                    <td className="text-right font-mono">{signed(w.reversalsLocked)}</td>
-                    <td className={`text-right font-mono font-bold ${pnlClass(w.total)}`}>{signed(w.total)}</td>
-                    <td className="text-right font-mono">{num(w.returnPct, 2)}%</td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot><tr>
-                <td className="font-bold">Total</td>
-                <td className="text-right font-mono">{signed(t.liquidInterest)}</td>
-                <td className={`text-right font-mono ${pnlClass(t.expiryBooks)}`}>{signed(t.expiryBooks)}</td><td />
-                <td className="text-right font-mono">{signed(t.reversalsLocked)}</td>
-                <td className={`text-right font-mono font-bold ${pnlClass(t.total)}`}>{signed(t.total)}</td>
-                <td className="text-right font-mono">{num(t.returnPct, 2)}%</td>
-              </tr></tfoot>
-            </table>
-          </div>
-        )}
-        <ul className="text-[11px] t-muted mt-2 list-disc pl-4 space-y-0.5">{(d.notes || []).map((x) => <li key={x}>{x}</li>)}</ul>
+      <Panel title="Week by week" right={<span className={`text-xs font-bold ${pnlClass(thisWeek.total)}`}>this week {signed(thisWeek.total)}{thisWeek.partial ? ' so far' : ''}</span>}>
+        {!weeks.length ? <Empty>No weeks yet.</Empty> : <WeekByWeek weeks={weeks} totals={t} capital={p.capital} notes={d.notes} />}
       </Panel>
     </div>
   );
