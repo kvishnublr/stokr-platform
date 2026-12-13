@@ -208,3 +208,18 @@ html, body {
 
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.25); border-radius: 10px; }
+
+/* ---- Mispricing Monitor ---- */
+.mp-ring { position: absolute; inset: 0; border-radius: 9999px; border: 2px solid; animation: mpRing 1.8s ease-out infinite; }
+@keyframes mpRing { 0% { transform: scale(1); opacity: .8; } 100% { transform: scale(1.7); opacity: 0; } }
+.mp-up { animation: fadeInUp .45s ease both; }
+.mp-grow { animation: mpGrow .9s cubic-bezier(.2,.8,.2,1) both; transform-origin: left; }
+@keyframes mpGrow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+.mp-tabs { display: flex; gap: 4px; padding: 4px; border-radius: 14px; background: var(--panel-2); border: 1px solid var(--panel-border); overflow-x: auto; }
+.mp-tab { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 700; color: var(--muted); white-space: nowrap; transition: all .2s ease; }
+.mp-tab:hover { color: var(--text); }
+.mp-tab.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 6px rgba(0,0,0,.08); }
+.mp-tab .mp-badge { min-width: 18px; padding: 0 6px; border-radius: 9999px; font-size: 11px; background: var(--green); color: #fff; }
+.mp-hero { background: radial-gradient(1200px 300px at 0% 0%, var(--accent-soft), transparent 60%), radial-gradient(800px 260px at 100% 100%, var(--green-soft), transparent 60%), var(--panel); }
+.mp-shimmer { background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--green) 25%, transparent), transparent); background-size: 200% 100%; animation: mpShimmer 2.2s linear infinite; }
+@keyframes mpShimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }

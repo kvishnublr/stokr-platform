@@ -77,6 +77,35 @@ public class MispricingController {
         return m;
     }
 
+    /** Reversal gap by minute for one day (default: the latest recorded day). */
+    @GetMapping("/api/mispricing/gap")
+    public Map<String, Object> gapDay(@RequestParam(required = false) String day) {
+        LocalDate d = day != null ? LocalDate.parse(day)
+                : jdbc.queryForObject("SELECT max(day) FROM mispricing_gap_minutes", LocalDate.class);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("day", d == null ? null : d.toString());
+        m.put("minutes", d == null ? List.of() : jdbc.queryForList("""
+                SELECT to_char(minute, 'HH24:MI') AS t, gap_mid AS mid, best_exec AS exec, future, spot, days_left
+                FROM mispricing_gap_minutes WHERE day = ? ORDER BY minute""", Date.valueOf(d)));
+        return m;
+    }
+
+    /** Reversal gap per recorded day: is it there every day, and how big against what a trade needs ({@code needPts}). */
+    @GetMapping("/api/mispricing/gap-history")
+    public Map<String, Object> gapHistory(@RequestParam(defaultValue = "120") int days, @RequestParam(defaultValue = "7") double needPts) {
+        Date from = Date.valueOf(LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1)));
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("needPts", needPts);
+        m.put("days", jdbc.queryForList("""
+                SELECT day, max(expiry) AS expiry, min(days_left) AS days_left, count(*) AS minutes,
+                       round((percentile_cont(0.5) WITHIN GROUP (ORDER BY gap_mid))::numeric, 2) AS median,
+                       round(min(gap_mid)::numeric, 2) AS low, round(max(gap_mid)::numeric, 2) AS high,
+                       round(max(best_exec)::numeric, 2) AS best_exec,
+                       count(*) FILTER (WHERE best_exec >= ?) AS minutes_tradeable
+                FROM mispricing_gap_minutes WHERE day >= ? GROUP BY day ORDER BY day""", needPts, from));
+        return m;
+    }
+
     @GetMapping("/api/mispricing/summary")
     public Map<String, Object> summary(@RequestParam(defaultValue = "7") int days) {
         Date from = Date.valueOf(LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1)));

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ResponsiveContainer, ScatterChart, Scatter, XAxis, YAxis, ZAxis, Tooltip, CartesianGrid, ReferenceLine, Cell } from 'recharts';
 import client from '../../api/client';
@@ -6,6 +7,7 @@ import { errorText, inr, num, pnlClass } from '../../lib/format';
 import TradeBook, { istTime } from './TradeBook';
 import Positions from './Positions';
 import ExpiryPanel from './ExpiryPanel';
+import { AnimatedNumber, Funnel, FeedMeter, GapDayChart, GapGauge, GapHistoryChart, Icon, Kpi, StatusOrb } from './MonitorVisuals';
 
 const NAMES = {
   BOX: 'Box spread',
@@ -26,19 +28,6 @@ const HOW = {
 const COLORS = { BOX: 'var(--accent)', CONVERSION: 'var(--green)', SETTLEMENT: 'var(--amber)', IV_OUTLIER: 'var(--muted)', MAKER_BOX: 'var(--accent-2)', BAND: 'var(--green)' };
 const hhmmss = istTime;
 const ageText = (ms) => (ms < 1000 ? `${ms} ms` : ms < 60000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`);
-
-function FeedChip({ live }) {
-  const f = live.feed || {};
-  const stream = live.source === 'STREAM';
-  const age = f.lastMessageAgeMs ?? -1;
-  const tone = stream && age >= 0 && age < 1500 ? 'green' : live.source === 'REST' ? 'amber' : 'muted';
-  return (
-    <Pill tone={tone} live={tone === 'green'}>
-      {stream ? 'WebSocket' : live.source === 'REST' ? 'REST fallback' : 'Feed idle'}
-      {stream && ` · ${num(f.ticksPerSecond, 0)} ticks/s · ${age < 0 ? '—' : `${age} ms`}`}
-    </Pill>
-  );
-}
 
 function Leg({ l }) {
   const buy = l.side === 'BUY';
@@ -191,135 +180,233 @@ function Timeline({ rows, thresholds }) {
   );
 }
 
+const TABS = [
+  ['live', 'Live', Icon.bolt],
+  ['results', 'Results', Icon.wallet],
+  ['gap', 'Gap history', Icon.gauge],
+  ['expiry', 'Expiry day', Icon.clock],
+  ['how', 'How it works', Icon.layers],
+];
+const ON = { BOX: 'boxesEnabled' };
+
+function useTab() {
+  const [tab, setTab] = useState(() => {
+    try { return localStorage.getItem('mp-tab') || 'live'; } catch { return 'live'; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('mp-tab', tab); } catch { /* private window */ }
+  }, [tab]);
+  return [tab, setTab];
+}
+
+/** Points the gap must reach for a reversal to clear its minimum at ~5 lots, after ~Rs 150 of charges a lot. */
+const needPts = (min) => Math.round((((Number(min) || 1500) / 5 + 150) / 65) * 2) / 2;
+
 export default function Mispricing() {
+  const [tab, setTab] = useTab();
   const lv = useQuery({ queryKey: ['mispricing-live'], queryFn: () => client.get('/mispricing/live').then((r) => r.data), refetchInterval: 1000 });
   const st = useQuery({ queryKey: ['mispricing'], queryFn: () => client.get('/mispricing/status').then((r) => r.data), refetchInterval: 15000 });
-  const tl = useQuery({ queryKey: ['mispricing-timeline'], queryFn: () => client.get('/mispricing/timeline').then((r) => r.data), refetchInterval: 15000 });
+  const tl = useQuery({ queryKey: ['mispricing-timeline'], queryFn: () => client.get('/mispricing/timeline').then((r) => r.data), refetchInterval: 15000, enabled: tab === 'live' });
+  const bk = useQuery({ queryKey: ['mispricing-book', 7], queryFn: () => client.get('/mispricing/book', { params: { days: 7 } }).then((r) => r.data), refetchInterval: 15000 });
+  const pq = useQuery({ queryKey: ['mispricing-positions'], queryFn: () => client.get('/mispricing/positions', { params: { days: 30 } }).then((r) => r.data), refetchInterval: 10000 });
+  const gd = useQuery({ queryKey: ['mispricing-gap-day'], queryFn: () => client.get('/mispricing/gap').then((r) => r.data), refetchInterval: 60000 });
+  const gh = useQuery({ queryKey: ['mispricing-gap-history'], queryFn: () => client.get('/mispricing/gap-history', { params: { days: 120 } }).then((r) => r.data), refetchInterval: 300000, enabled: tab === 'gap' });
 
   if (lv.isLoading) return <div className="t-muted">Loading…</div>;
   if (lv.isError) return <Panel><div className="t-red">{errorText(lv.error)}</div></Panel>;
   const l = lv.data.live || {};
   const set = lv.data.settings || {};
   const th = set.thresholds || {};
-  const paper = st.data?.paper || {};
-  const today = paper.today || {};
-  const period = paper.period || {};
+  const today = st.data?.paper?.today || {};
   const det = Object.fromEntries((st.data?.summary?.detectors || []).map((d) => [d.detector, d]));
   const running = l.state === 'RUNNING';
   const opps = l.opportunities || [];
-  const fillRate = Number(today.trades) ? Math.round((Number(today.filled) / Number(today.trades)) * 100) : null;
+  const need = needPts(th.CONVERSION);
+  const book = bk.data?.summary || {};
+  const capital = bk.data?.settings?.capital;
+  const validated = Number(book.feasibleCashAtExpiry ?? book.feasibleNet ?? 0);
+  const openPos = (pq.data?.positions || []).filter((p) => p.status === 'OPEN');
+  const lockedOpen = openPos.reduce((a, p) => a + Number(p.hold_cash || 0), 0);
+  // live minutes while running; the last recorded day otherwise
+  const liveRows = (l.gap?.today || []).map(([t, mid, exec]) => ({ t: String(t).slice(0, 5), mid, exec }));
+  const dayRows = running && liveRows.length ? liveRows : (gd.data?.minutes || []).map((r) => ({ t: r.t, mid: Number(r.mid), exec: Number(r.exec) }));
+  const gapNow = l.gap || (dayRows.length ? { mid: dayRows[dayRows.length - 1].mid, bestExec: dayRows[dayRows.length - 1].exec } : null);
 
   return (
     <div className="space-y-5">
       {/* hero */}
-      <div className="panel panel-pad" style={{ background: 'linear-gradient(135deg, var(--accent-soft), transparent 60%)' }}>
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <div className="label">NIFTY options · streaming depth · checks 4× a second · paper only</div>
-            <h1 className="text-3xl font-extrabold t-text mt-1">Mispricing Monitor</h1>
-            <div className="text-sm t-muted mt-1">
-              Alerts only when net after brokerage, STT, exchange, stamp, SEBI and GST clears{' '}
-              <b className="t-text">{inr(th.CONVERSION)}</b> on a conversion / reversal{set.boxesEnabled ? <> or <b className="t-text">{inr(th.BOX)}</b> on a box</> : ''}, at the size the book actually shows — and only after it holds for {((set.confirmMs ?? 1500) / 1000).toFixed(1)} s, so every leg has refreshed (shorter blips are legs quoted at different moments).
+      <div className="panel panel-pad mp-hero mp-up">
+        <div className="flex flex-wrap items-center justify-between gap-5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="text-3xl font-extrabold t-text">Mispricing Monitor</h1>
+              <Pill tone="accent">PAPER</Pill>
+            </div>
+            <div className="text-sm t-muted mt-1">Finds NIFTY futures priced below their options and locks the difference until expiry. Never places real orders.</div>
+            <div className="flex flex-wrap gap-2 mt-3 text-xs">
+              {l.spot && <Pill tone="muted">NIFTY <b className="t-text num ml-1">{num(l.spot)}</b></Pill>}
+              {l.future?.basis != null && <Pill tone="muted">future basis <b className="t-text num ml-1">{num(l.future.basis)}</b></Pill>}
+              <Pill tone="green">min profit {inr(th.CONVERSION)} per trade</Pill>
             </div>
           </div>
-          <div className="flex flex-wrap gap-2 items-center">
-            <Pill tone="accent">PAPER</Pill>
-            <Pill tone={running ? 'green' : l.state === 'WAITING' ? 'amber' : 'muted'} live={running}>
-              {running ? `Live ${hhmmss(l.at)}` : l.state === 'NOT_STARTED' ? 'Starts 09:15' : l.state === 'CLOSED' ? `Closed · last ${hhmmss(l.at)}` : l.state}
-            </Pill>
-            {running && <FeedChip live={l} />}
-            {l.spot && <Pill tone="muted">NIFTY {num(l.spot)}</Pill>}
-            {l.future?.basis != null && <Pill tone="muted">basis {num(l.future.basis)}</Pill>}
+          <div className="flex flex-wrap items-center gap-6">
+            <StatusOrb state={l.state} problem={l.problem} />
+            <FeedMeter live={running ? l : null} />
           </div>
-        </div>
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-5">
-          <Stat label="Signals today" value={today.trades ?? 0} sub="every sighting, counted — rupees only in the validated book" />
-          <Stat label="Signals 7 days" value={period.trades ?? 0} sub="no margin limit, repeats included, so never a P&L" />
-          <Stat label="Fill rate today" value={fillRate == null ? '—' : `${fillRate}%`} sub={`still there ${set.execDelayMs ?? 700} ms after seen`} />
-          <Stat label="Live now" value={opps.length} sub={`${l.evaluationsToday ?? 0} checks today · ${l.instruments ?? 0} contracts`} />
         </div>
       </div>
-      {l.problem && <div className="panel panel-pad t-amber text-sm">⚠️ {l.problem}</div>}
-      {running && l.spotFrozen && <div className="panel panel-pad t-amber text-sm">⚠️ NIFTY has not changed for {l.spotUnchangedSeconds}s — the index feed looks frozen. Expiry-day trades (settlement window, band lock) are paused until it moves.</div>}
-      {running && l.feed?.problem && l.source !== 'STREAM' && <div className="panel panel-pad t-amber text-xs">Stream: {l.feed.problem}</div>}
 
-      {/* live tickets */}
-      <Panel title="Opportunities above the bar — live" right={<span className="text-xs t-muted">updates every second</span>}>
-        {opps.length ? (
-          <div className="grid gap-4 lg:grid-cols-2">{opps.map((d) => <TicketCard key={d.key} d={d} threshold={th[d.detector]} confirmMs={set.confirmMs} lot={l.lot} />)}</div>
-        ) : (
-          <Empty>{running ? 'Nothing clears the bar right now — the closest gaps are below.' : 'The monitor runs 09:15–15:30 on trading days.'}</Empty>
-        )}
-      </Panel>
+      {l.problem && <div className="panel panel-pad t-amber text-sm flex items-center gap-2"><span className="w-5 h-5">{Icon.bolt}</span>{l.problem}</div>}
+      {running && l.spotFrozen && <div className="panel panel-pad t-amber text-sm">NIFTY hasn't moved for {l.spotUnchangedSeconds}s — the index feed looks frozen, so expiry-day trades are paused.</div>}
 
-      {/* near misses */}
-      {running && (
-        <div>
-          <div className="label mb-2">Closest to the bar right now</div>
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {(set.boxesEnabled ? ['BOX', 'CONVERSION', 'SETTLEMENT', 'IV_OUTLIER'] : ['CONVERSION', 'SETTLEMENT', 'IV_OUTLIER']).map((k) => <NearMiss key={k} name={k} rows={l.nearMisses?.[k]} threshold={th[k]} />)}
-          </div>
-        </div>
-      )}
-
-      {l.settlement && (
-        <Panel title="Expiry settlement (live)">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
-            <Stat label="Live index" value={num(l.settlement.spot)} />
-            <Stat label="Average since 15:00" value={num(l.settlement.runningAverage)} sub={`${Math.round(l.settlement.fractionDone * 100)}% of the window`} />
-            <Stat label="Expected settlement" value={num(l.settlement.expected)} sub={`± ${num(l.settlement.sd)} (1 sd)`} />
-            <Stat label="Live − expected" value={num(l.settlement.spot - l.settlement.expected)} sub="ATM options are off by ~half of this" />
-          </div>
-        </Panel>
-      )}
-
-      <div className="grid gap-5 xl:grid-cols-5">
-        <Panel title="Today's opportunities" className="xl:col-span-3" right={<span className="text-xs t-muted">dot size = seconds open · faded = gone before confirmation</span>}>
-          <Timeline rows={tl.data} thresholds={th} />
-        </Panel>
-        <Panel title="By kind (7 days)" className="xl:col-span-2">
-          <table className="table-crystal text-sm">
-            <thead><tr><th>Kind</th><th className="text-right">Seen</th><th className="text-right">Confirmed</th><th className="text-right">Paper P&L</th></tr></thead>
-            <tbody>{['BOX', 'CONVERSION', 'SETTLEMENT', 'MAKER_BOX', 'IV_OUTLIER'].map((k) => {
-              const d = det[k] || {};
-              const p = (paper.byDetector || []).find((x) => x.detector === k) || {};
-              return (
-                <tr key={k} title={HOW[k]}>
-                  <td><span className="inline-block w-2 h-2 rounded-full mr-2" style={{ background: COLORS[k] }} />{NAMES[k]}</td>
-                  <td className="text-right">{d.events ?? 0}</td>
-                  <td className="text-right">{d.catchable ?? 0}</td>
-                  <td className={`text-right font-mono ${pnlClass(p.realized)}`}>{k === 'IV_OUTLIER' ? '—' : inr(p.realized ?? 0)}</td>
-                </tr>
-              );
-            })}</tbody>
-          </table>
-          {!set.boxesEnabled && <div className="text-xs t-muted mt-3">Box spreads are switched off: every one above ₹500 on 3 Dec was a stale quote, and real ones are taken by co-located firms in microseconds.</div>}
-        </Panel>
+      {/* KPIs */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <Kpi icon={Icon.wallet} label="Validated P&L · 7 days" value={validated} format={(v) => inr(v)} tone={validated >= 0 ? 'var(--green)' : 'var(--red)'}
+          caption={capital ? `with ${inr(capital)} capital · after all charges` : 'after all charges'} />
+        <Kpi icon={Icon.gauge} label="Gap now" value={gapNow?.mid == null ? '—' : gapNow.mid} format={(v) => `${v >= 0 ? '+' : ''}${num(v, 1)} pts`}
+          tone={gapNow?.bestExec >= need ? 'var(--green)' : 'var(--accent)'} caption={`a trade needs about ${need} pts`} />
+        <Kpi icon={Icon.layers} label="Open positions" value={openPos.length} tone="var(--accent-2)"
+          caption={openPos.length ? `${inr(lockedOpen)} locked until expiry` : 'nothing held right now'} />
+        <Kpi icon={Icon.radar} label="Signals today" value={Number(today.trades || 0)} tone="var(--amber)"
+          caption={`${l.evaluationsToday ?? 0} checks · ${opps.length} live now`} />
       </div>
 
-      <Positions live={l} />
+      {/* tabs */}
+      <div className="mp-tabs">
+        {TABS.map(([k, label, icon]) => (
+          <button key={k} type="button" className={`mp-tab ${tab === k ? 'on' : ''}`} onClick={() => setTab(k)}>
+            <span className="w-4 h-4">{icon}</span>{label}
+            {k === 'live' && opps.length > 0 && <span className="mp-badge">{opps.length}</span>}
+          </button>
+        ))}
+      </div>
 
-      <ExpiryPanel />
+      <div key={tab} className="space-y-5 mp-up">
+        {tab === 'live' && (
+          <>
+            <div className="grid gap-5 lg:grid-cols-5">
+              <Panel title="Reversal gap" className="lg:col-span-2" right={<span className="text-xs t-muted">{l.gap ? `${l.gap.strikes} strikes · expiry ${String(l.gap.expiry).slice(5)}` : 'last recorded'}</span>}>
+                <GapGauge gap={gapNow} need={need} />
+              </Panel>
+              <Panel title={running ? 'Gap through today' : `Gap on ${gd.data?.day || 'the last session'}`} className="lg:col-span-3"
+                right={<span className="text-xs t-muted"><span className="t-accent">■</span> market level · <span className="t-green">—</span> best tradeable</span>}>
+                <GapDayChart rows={dayRows} need={need} />
+              </Panel>
+            </div>
 
-      <TradeBook costs={set.charges} />
+            <Panel title="Trades ready now" right={opps.length ? <span className="text-xs t-green font-bold">{opps.length} above the bar</span> : null}>
+              {opps.length ? (
+                <div className="grid gap-4 lg:grid-cols-2">{opps.map((d) => <div key={d.key} className="mp-up"><TicketCard d={d} threshold={th[d.detector]} confirmMs={set.confirmMs} lot={l.lot} /></div>)}</div>
+              ) : (
+                <div className="flex flex-col items-center py-8 gap-2">
+                  <span className="w-10 h-10 t-muted">{Icon.radar}</span>
+                  <div className="font-bold t-text">{running ? 'Scanning — nothing clears the bar yet' : 'Market closed'}</div>
+                  <div className="text-sm t-muted">{running ? 'The closest candidates are below.' : 'Trades appear here between 09:15 and 15:30.'}</div>
+                </div>
+              )}
+            </Panel>
 
-      <Panel title="How it decides">
-        <div className="grid gap-4 md:grid-cols-2 text-sm">
-          <div className="space-y-2">
-            {Object.keys(NAMES).map((k) => (
-              <div key={k}><b className="t-text">{NAMES[k]}</b> <span className="t-muted">— bar {inr(th[k])}. {HOW[k]}</span></div>
-            ))}
-          </div>
-          <div className="space-y-1 t-muted">
-            <div>Up to <b className="t-text">{set.maxLots}</b> lots, never more than every leg's best price shows.</div>
-            <div>Money tied up valued at <b className="t-text">{num((set.rate || 0) * 100, 1)}%</b> a year (liquid fund).</div>
-            {set.charges && (
-              <div>Charges: brokerage {inr(set.charges.brokeragePerOrder)}/order · STT sell {num(set.charges.sttOptionSell * 100, 3)}% · exercise {num(set.charges.sttExercise * 100, 3)}% · futures sell {num(set.charges.sttFutureSell * 100, 3)}% · exchange {num(set.charges.exchangeOption * 100, 5)}% · GST {num(set.charges.gst * 100, 0)}%.</div>
+            {running && (
+              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {(set.boxesEnabled ? ['BOX', 'CONVERSION', 'SETTLEMENT', 'IV_OUTLIER'] : ['CONVERSION', 'SETTLEMENT', 'IV_OUTLIER']).map((k) => <NearMiss key={k} name={k} rows={l.nearMisses?.[k]} threshold={th[k]} />)}
+              </div>
             )}
-            <div>Never places orders.</div>
-          </div>
-        </div>
-      </Panel>
+
+            <Panel title="Today's signals" right={<span className="text-xs t-muted">dot size = seconds it lasted</span>}>
+              <Timeline rows={tl.data} thresholds={th} />
+            </Panel>
+          </>
+        )}
+
+        {tab === 'results' && (
+          <>
+            <div className="grid gap-5 lg:grid-cols-5">
+              <Panel title="From signal to trade · 7 days" className="lg:col-span-2">
+                <Funnel counts={book.counts} />
+                <div className="text-xs t-muted mt-3">Only trades that pass every check and fit the capital count in the P&L.</div>
+              </Panel>
+              <div className="lg:col-span-3"><Positions live={l} /></div>
+            </div>
+            <TradeBook costs={set.charges} />
+          </>
+        )}
+
+        {tab === 'gap' && (
+          <Panel title="Is the gap there every day?" right={<span className="text-xs t-muted">needs {need} pts to trade</span>}>
+            {gh.data?.days?.length ? (
+              <>
+                <GapHistoryChart days={gh.data.days} need={need} />
+                <div className="grid grid-cols-3 gap-3 mt-4 text-center">
+                  <div className="rounded-xl p-3" style={{ background: 'var(--panel-2)' }}><div className="label">Days recorded</div><div className="text-2xl font-extrabold num t-text"><AnimatedNumber value={gh.data.days.length} /></div></div>
+                  <div className="rounded-xl p-3" style={{ background: 'var(--panel-2)' }}><div className="label">Days tradeable</div><div className="text-2xl font-extrabold num t-green"><AnimatedNumber value={gh.data.days.filter((d) => Number(d.minutes_tradeable) > 0).length} /></div></div>
+                  <div className="rounded-xl p-3" style={{ background: 'var(--panel-2)' }}><div className="label">Typical gap</div><div className="text-2xl font-extrabold num t-accent">{num(gh.data.days.map((d) => Number(d.median)).sort((a, b) => a - b)[Math.floor(gh.data.days.length / 2)], 1)} pts</div></div>
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-col items-center py-10 gap-2 text-center">
+                <span className="w-12 h-12 t-accent">{Icon.gauge}</span>
+                <div className="font-bold t-text">Recording starts with the next session</div>
+                <div className="text-sm t-muted max-w-md">Every minute the market is open, the gap between the NIFTY future and its options is saved. After a few weeks this shows whether the trade is there every day and every month — the question that decides whether it is worth real capital.</div>
+              </div>
+            )}
+          </Panel>
+        )}
+
+        {tab === 'expiry' && (
+          <>
+            {l.settlement && (
+              <Panel title="Settlement window (live)">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
+                  <Stat label="Live index" value={num(l.settlement.spot)} />
+                  <Stat label="Average since 15:00" value={num(l.settlement.runningAverage)} sub={`${Math.round(l.settlement.fractionDone * 100)}% of the window`} />
+                  <Stat label="Expected settlement" value={num(l.settlement.expected)} sub={`± ${num(l.settlement.sd)}`} />
+                  <Stat label="Live − expected" value={num(l.settlement.spot - l.settlement.expected)} />
+                </div>
+              </Panel>
+            )}
+            <ExpiryPanel />
+          </>
+        )}
+
+        {tab === 'how' && (
+          <>
+            <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {Object.keys(NAMES).map((k, i) => {
+                const enabled = ON[k] ? Boolean(set[ON[k]]) && k !== 'MAKER_BOX' : k !== 'MAKER_BOX';
+                const d = det[k] || {};
+                return (
+                  <div key={k} className="panel panel-pad mp-up" style={{ borderTop: `4px solid ${COLORS[k]}`, animationDelay: `${i * 60}ms`, opacity: enabled ? 1 : 0.6 }}>
+                    <div className="flex justify-between items-center">
+                      <div className="font-bold t-text">{NAMES[k]}</div>
+                      <Pill tone={enabled ? 'green' : 'muted'}>{enabled ? 'on' : 'off'}</Pill>
+                    </div>
+                    <div className="text-sm t-muted mt-2">{HOW[k]}</div>
+                    <div className="flex justify-between text-xs mt-3">
+                      <span className="t-muted">min profit <b className="t-text">{th[k] != null ? inr(th[k]) : '—'}</b></span>
+                      <span className="t-muted">7 days: <b className="t-text">{d.events ?? 0}</b> seen · <b className="t-text">{d.catchable ?? 0}</b> held ≥ 1.5 s</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <Panel title="Rules">
+              <div className="grid gap-3 md:grid-cols-2 text-sm">
+                {[
+                  ['Size', `Up to ${set.maxLots} lots, never more than every leg's best price shows.`],
+                  ['Confirmation', `Must hold ${((set.confirmMs ?? 1500) / 1000).toFixed(1)} s and every leg must refresh — blips from stale quotes are ignored.`],
+                  ['Execution test', `Each trade is re-priced ${set.execDelayMs ?? 700} ms later, like a real order would be.`],
+                  ['Money', `Margin can sit in a liquid ETF earning ~${num((set.rate || 0) * 100, 1)}% a year.`],
+                ].map(([t, x]) => (
+                  <div key={t} className="rounded-xl p-3" style={{ background: 'var(--panel-2)' }}><div className="label">{t}</div><div className="t-2 mt-1">{x}</div></div>
+                ))}
+              </div>
+              {set.charges && (
+                <div className="text-xs t-muted mt-3">Charges counted: brokerage {inr(set.charges.brokeragePerOrder)}/order · STT sell {num(set.charges.sttOptionSell * 100, 3)}% · exercise {num(set.charges.sttExercise * 100, 3)}% · futures sell {num(set.charges.sttFutureSell * 100, 3)}% · exchange {num(set.charges.exchangeOption * 100, 5)}% · GST {num(set.charges.gst * 100, 0)}%.</div>
+              )}
+            </Panel>
+          </>
+        )}
+      </div>
     </div>
   );
 }

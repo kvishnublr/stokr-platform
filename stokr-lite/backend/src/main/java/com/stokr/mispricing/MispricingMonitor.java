@@ -120,6 +120,7 @@ public class MispricingMonitor {
     double sttFutureSell;
 
     private final EventTracker tracker = new EventTracker();
+    private final GapMeter gapMeter = new GapMeter();
     private MakerSimulator maker;
 
     // today's state
@@ -344,6 +345,12 @@ public class MispricingMonitor {
         // a frozen reading must not enter the settlement average either
         if (!frozen && !now.toLocalTime().isBefore(LocalTime.of(14, 55))) spotPath.add(new double[]{now.toInstant(ZoneOffset.UTC).toEpochMilli(), spot});
 
+        GapMeter.Reading gap = GapMeter.read(chain, rate);
+        if (gap != null) {
+            GapMeter.Minute done = gapMeter.add(now, gap, spot);
+            if (done != null) saveGap(done);
+        }
+
         OptionCosts k = costs();
         List<Detection> all = new ArrayList<>();
         Map<String, Object> settlementState = null;
@@ -430,6 +437,9 @@ public class MispricingMonitor {
                     .sorted(Comparator.comparingDouble(Detection::netTotal).reversed()).limit(3).map(d -> view(d, null, now)).toList());
         }
         m.put("nearMisses", near);
+        m.put("gap", gap == null ? null : Map.of("mid", gap.mid(), "bestExec", gap.bestExec(), "strikes", gap.strikes(),
+                "expiry", gap.expiry().toString(), "daysLeft", gap.daysLeft(),
+                "today", gapMeter.today().stream().map(x -> List.of(x.minute().toLocalTime().toString(), x.mid(), x.bestExec())).toList()));
         live = m;
         if (evaluationsToday % 240 == 0) saveDay(today);
     }
@@ -596,6 +606,18 @@ public class MispricingMonitor {
         lastError = null;
         last = null;
         maker = new MakerSimulator(minNetBox, Duration.ofSeconds(60), 60);
+        gapMeter.reset();
+    }
+
+    private void saveGap(GapMeter.Minute g) {
+        try {
+            jdbc.update("INSERT INTO mispricing_gap_minutes (minute, day, expiry, days_left, gap_mid, best_exec, strikes, future, spot) "
+                            + "VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT (minute) DO NOTHING",
+                    Timestamp.valueOf(g.minute()), Date.valueOf(g.minute().toLocalDate()), g.expiry() == null ? null : Date.valueOf(g.expiry()),
+                    (int) g.daysLeft(), g.mid(), g.bestExec(), g.strikes(), g.future(), g.spot());
+        } catch (Exception ex) {
+            log.warn("gap minute not saved: {}", ex.getMessage());
+        }
     }
 
     private void loadUniverse(LocalDate today) throws Exception {
