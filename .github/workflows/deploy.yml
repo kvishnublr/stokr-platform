@@ -9,7 +9,7 @@ on:
         description: "deploy = build and release this branch; diagnose = read-only server health report; research = run the backtest plan on the server; enable = enable listed strategies in PAPER; report = paper trades and risk; study = NIFTY/VIX edge study on stored history"
         type: choice
         default: deploy
-        options: [deploy, diagnose, research, enable, report, study, rotation, zerodha-login, settle, mstudy]
+        options: [deploy, diagnose, research, enable, report, study, rotation, zerodha-login, settle, mstudy, uiaudit]
       strategies:
         description: "enable mode only: comma-separated strategy ids to enable (all others are disabled)"
         type: string
@@ -49,6 +49,14 @@ jobs:
           RESEARCH_MODE: ${{ inputs.mode }}
           ENABLE_STRATEGIES: ${{ inputs.strategies }}
         run: bash scripts/ci_server_research.sh
+
+      - name: UI audit (live site, headless browser)
+        if: inputs.mode == 'uiaudit'
+        timeout-minutes: 40
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: bash scripts/ci_ui_audit.sh
 
       - name: Deploy on Contabo
         if: inputs.mode == 'deploy'
