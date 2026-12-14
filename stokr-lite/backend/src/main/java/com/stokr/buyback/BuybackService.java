@@ -1,0 +1,256 @@
+package com.stokr.buyback;
+
+import com.stokr.core.data.KiteHistoricalClient;
+import com.stokr.core.data.KiteQuoteClient;
+import com.stokr.core.model.Bar;
+import com.stokr.marketdata.MarketCalendar;
+import com.stokr.rotation.RotationService;
+import com.stokr.zerodha.ZerodhaSession;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.sql.Date;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Buyback paper trading without anyone pressing a button. On the last trading day before the record date (15:15-15:25) it
+ * buys just under 2 lakh worth at the ask when the plan still pays at the expected acceptance with the rest sold 10% lower;
+ * otherwise it records why it skipped. Once the acceptance ratio is entered and the shares are back (the sell day), it books
+ * the accepted part at the buyback price and sells the rest at the bid (or, if the app missed that day, at that day's close).
+ * Also replays past offers on Kite's daily prices: what buying the day before the record date really made. Paper only.
+ */
+@Slf4j
+@Service
+public class BuybackService {
+
+    static final LocalTime WINDOW_FROM = LocalTime.of(15, 15), WINDOW_TO = LocalTime.of(15, 25);
+
+    private final JdbcTemplate jdbc;
+    private final KiteQuoteClient quotes;
+    private final KiteHistoricalClient history;
+    private final ZerodhaSession zerodha;
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
+    private final Map<String, String> tokens = new ConcurrentHashMap<>();
+    private final Map<Long, Map<String, Object>> checks = new ConcurrentHashMap<>();
+    private volatile String instrumentsCsv;
+    private volatile LocalDate instrumentsDay;
+    private volatile String lastRun = "not run yet";
+
+    public BuybackService(JdbcTemplate jdbc, KiteQuoteClient quotes, KiteHistoricalClient history, ZerodhaSession zerodha) {
+        this.jdbc = jdbc;
+        this.quotes = quotes;
+        this.history = history;
+        this.zerodha = zerodha;
+    }
+
+    public String lastRun() {
+        return lastRun;
+    }
+
+    @Scheduled(cron = "0 */2 15 * * MON-FRI", zone = "Asia/Kolkata")
+    public void scheduled() {
+        if (!MarketCalendar.isTradingDayToday()) return;
+        try {
+            run(false);
+        } catch (Exception e) {
+            log.warn("buyback paper run: {}", e.getMessage());
+            lastRun = java.time.LocalDateTime.now(MarketCalendar.IST) + " failed: " + e.getMessage();
+        }
+    }
+
+    /** Buys due today (inside the window, or always when {@code force}) and settles positions whose sell day has come. */
+    public synchronized List<String> run(boolean force) {
+        LocalDate today = LocalDate.now(MarketCalendar.IST);
+        LocalTime now = LocalTime.now(MarketCalendar.IST);
+        boolean inWindow = !now.isBefore(WINDOW_FROM) && now.isBefore(WINDOW_TO);
+        List<String> done = new ArrayList<>();
+        for (Map<String, Object> o : jdbc.queryForList("SELECT * FROM buyback_offers ORDER BY id")) {
+            long id = ((Number) o.get("id")).longValue();
+            LocalDate rec = date(o.get("record_date"));
+            List<Map<String, Object>> paper = jdbc.queryForList("SELECT * FROM buyback_paper WHERE offer_id = ? ORDER BY id", id);
+            if (paper.isEmpty() && rec != null && today.equals(BuybackCalculator.buyBy(rec)) && (inWindow || force)) {
+                done.add(buy(o, today, "AUTO"));
+            }
+            for (Map<String, Object> p : paper) {
+                if (!"OPEN".equals(p.get("status"))) continue;
+                String r = trySell(o, p, today, inWindow || force);
+                if (r != null) done.add(r);
+            }
+        }
+        lastRun = java.time.LocalDateTime.now(MarketCalendar.IST).withNano(0) + (done.isEmpty() ? " nothing due" : " " + String.join("; ", done));
+        return done;
+    }
+
+    /** Buys on paper now at the ask if the plan pays; otherwise records the skip. */
+    public String buy(Map<String, Object> o, LocalDate today, String source) {
+        long id = ((Number) o.get("id")).longValue();
+        String key = o.get("exchange") + ":" + o.get("symbol");
+        KiteQuoteClient.Raw q = quotes.quotes(List.of(key)).get(key);
+        if (q == null || q.ltp() <= 0) return o.get("symbol") + ": no live price, not bought";
+        double px = q.ask() > 0 ? q.ask() : q.ltp();
+        double bb = ((Number) o.get("buyback_price")).doubleValue();
+        Map<String, Object> plan = BuybackCalculator.evaluate(px, bb, dbl(o.get("entitlement_small")), dbl(o.get("est_acceptance_small")), today,
+                date(o.get("record_date")), date(o.get("close_date")), date(o.get("payout_date")));
+        BuybackCalculator.Scenario exp = (BuybackCalculator.Scenario) plan.get("expected"), worst = (BuybackCalculator.Scenario) plan.get("worst");
+        int n = (int) plan.get("shares");
+        LocalDate sell = BuybackCalculator.sellDay(date(o.get("close_date")), date(o.get("payout_date")));
+        String why = String.format("ask %.2f, premium %.1f%%, expected %+.0f, worst %+.0f%s", px, (double) plan.get("premiumPct"), exp.net(), worst.net(),
+                Boolean.TRUE.equals(o.get("verified")) ? "" : ", offer not verified");
+        if ("AUTO".equals(source) && exp.net() <= 0) {
+            jdbc.update("INSERT INTO buyback_paper (offer_id, shares, buy_price, buy_date, status, source, notes, sell_date) VALUES (?,?,?,?,?,?,?,?)",
+                    id, 0, px, Date.valueOf(today), "SKIPPED", source, "skipped: does not pay at the expected acceptance; " + why, sell == null ? null : Date.valueOf(sell));
+            return o.get("symbol") + " skipped (" + why + ")";
+        }
+        jdbc.update("INSERT INTO buyback_paper (offer_id, shares, buy_price, buy_date, status, source, notes, sell_date) VALUES (?,?,?,?,?,?,?,?)",
+                id, n, px, Date.valueOf(today), "OPEN", source, why, sell == null ? null : Date.valueOf(sell));
+        return o.get("symbol") + " bought " + n + " @ " + px;
+    }
+
+    /** Settles an open position once the acceptance is known and its shares are back. Null when nothing to do yet. */
+    String trySell(Map<String, Object> o, Map<String, Object> p, LocalDate today, boolean priceNow) {
+        Double acc = dbl(o.get("actual_acceptance"));
+        LocalDate sell = BuybackCalculator.sellDay(date(o.get("close_date")), date(o.get("payout_date")));
+        if (acc == null || sell == null || today.isBefore(sell)) return null;
+        Double exit = null;
+        String how;
+        if (today.equals(sell)) {
+            if (!priceNow) return null;
+            String key = o.get("exchange") + ":" + o.get("symbol");
+            KiteQuoteClient.Raw q = quotes.quotes(List.of(key)).get(key);
+            if (q == null || q.ltp() <= 0) return null;
+            exit = q.bid() > 0 ? q.bid() : q.ltp();
+            how = "rest sold at the bid " + exit;
+        } else {
+            Bar b = dayBar((String) o.get("symbol"), sell);
+            if (b == null) return null;
+            exit = b.close();
+            how = "rest sold at the " + sell + " close " + exit + " (app missed the sell day)";
+        }
+        return settle(o, p, acc, exit, how);
+    }
+
+    /** Books a position: accepted at the buyback price, the rest at {@code exit}, after charges and tax. */
+    public String settle(Map<String, Object> o, Map<String, Object> p, double acceptance, double exit, String how) {
+        int n = ((Number) p.get("shares")).intValue();
+        double buy = ((Number) p.get("buy_price")).doubleValue(), bb = ((Number) o.get("buyback_price")).doubleValue();
+        BuybackCalculator.Scenario s = BuybackCalculator.settle("actual", n, buy, bb, acceptance, exit);
+        jdbc.update("""
+                UPDATE buyback_paper SET accepted_shares = ?, exit_price = ?, gross = ?, charges = ?, tax = ?, net = ?, acceptance = ?,
+                    status = 'SETTLED', settled_at = NOW(), sell_date = COALESCE(sell_date, ?), notes = LEFT(COALESCE(notes, '') || ' | ' || ?, 400)
+                WHERE id = ?""", s.accepted(), exit, s.gross(), s.charges(), s.tax(), s.net(), acceptance,
+                Date.valueOf(LocalDate.now(MarketCalendar.IST)), how, ((Number) p.get("id")).longValue());
+        return o.get("symbol") + " settled " + s.net();
+    }
+
+    /**
+     * What buying just under 2 lakh at the close of the last trading day before the record date really made, on Kite's daily
+     * prices: the accepted part at the buyback price (actual acceptance when entered, else the plan's), the rest sold at the
+     * sell day's close (or the latest close while it has not come yet). Cached for 30 minutes.
+     */
+    public Map<String, Object> check(Map<String, Object> o) {
+        long id = ((Number) o.get("id")).longValue();
+        Map<String, Object> c = checks.get(id);
+        if (c != null && System.currentTimeMillis() - ((Number) c.get("_at")).longValue() < 30 * 60_000) return c;
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("_at", System.currentTimeMillis());
+        LocalDate today = LocalDate.now(MarketCalendar.IST), rec = date(o.get("record_date"));
+        if (rec == null) {
+            m.put("error", "record date missing");
+            return m;
+        }
+        LocalDate buy = BuybackCalculator.buyBy(rec), sell = BuybackCalculator.sellDay(date(o.get("close_date")), date(o.get("payout_date")));
+        if (buy.isAfter(today)) {
+            m.put("error", "the buy day has not come yet");
+            return m;
+        }
+        try {
+            String tok = token((String) o.get("symbol"));
+            LocalDate to = sell != null && sell.plusDays(10).isBefore(today) ? sell.plusDays(10) : today;
+            List<Bar> bars = history.fetchToken(tok, "day", buy.minusDays(30), to);
+            Bar entry = null, exit = null;
+            for (Bar b : bars) {
+                LocalDate d = b.time().toLocalDate();
+                if (!d.isAfter(buy)) entry = b;
+                if (sell != null && !d.isAfter(sell)) exit = b;
+            }
+            if (sell == null || bars.isEmpty() || bars.get(bars.size() - 1).time().toLocalDate().isBefore(sell)) exit = bars.isEmpty() ? null : bars.get(bars.size() - 1);
+            if (entry == null || exit == null) throw new IllegalStateException("no daily prices around the buy day");
+            double bb = ((Number) o.get("buyback_price")).doubleValue();
+            Double actual = dbl(o.get("actual_acceptance"));
+            double acc = actual != null ? actual : BuybackCalculator.baseAcceptance(dbl(o.get("entitlement_small")), dbl(o.get("est_acceptance_small")));
+            int n = BuybackCalculator.shares(entry.close());
+            BuybackCalculator.Scenario s = BuybackCalculator.settle("history", n, entry.close(), bb, acc, exit.close());
+            boolean final_ = actual != null && sell != null && !exit.time().toLocalDate().isBefore(sell);
+            m.put("buyDay", entry.time().toLocalDate().toString());
+            m.put("entry", entry.close());
+            m.put("premiumAtEntryPct", BuybackCalculator.round((bb - entry.close()) / entry.close() * 100));
+            m.put("exitDay", exit.time().toLocalDate().toString());
+            m.put("exit", exit.close());
+            m.put("acceptance", acc);
+            m.put("acceptanceSource", actual != null ? "actual" : "plan (result not entered)");
+            m.put("shares", n);
+            m.put("result", s);
+            m.put("final", final_);
+            m.put("sellDay", sell == null ? null : sell.toString());
+            List<Map<String, Object>> path = new ArrayList<>();
+            for (Bar b : bars) path.add(Map.of("d", b.time().toLocalDate().toString(), "close", b.close()));
+            m.put("path", path);
+        } catch (Exception e) {
+            m.put("error", e.getMessage());
+        }
+        checks.put(id, m);
+        return m;
+    }
+
+    private Bar dayBar(String symbol, LocalDate d) {
+        try {
+            for (Bar b : history.fetchToken(token(symbol), "day", d, d)) if (b.time().toLocalDate().equals(d)) return b;
+        } catch (Exception e) {
+            log.debug("day bar {} {}: {}", symbol, d, e.getMessage());
+        }
+        return null;
+    }
+
+    /** NSE equity instrument token from Kite's instruments list (fetched once a day). */
+    String token(String symbol) throws Exception {
+        String t = tokens.get(symbol);
+        if (t != null) return t;
+        LocalDate today = LocalDate.now(MarketCalendar.IST);
+        if (instrumentsCsv == null || !today.equals(instrumentsDay)) {
+            String at = zerodha.accessToken();
+            if (at == null) throw new IllegalStateException("Zerodha is not connected");
+            HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create("https://api.kite.trade/instruments/NSE"))
+                    .header("X-Kite-Version", "3").header("Authorization", "token " + zerodha.apiKey() + ":" + at)
+                    .timeout(Duration.ofSeconds(60)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            if (r.statusCode() != 200) throw new IllegalStateException("Kite NSE instruments HTTP " + r.statusCode());
+            instrumentsCsv = r.body();
+            instrumentsDay = today;
+        }
+        t = RotationService.equityToken(instrumentsCsv, symbol);
+        if (t == null) throw new IllegalStateException(symbol + " not found among Kite's NSE shares");
+        tokens.put(symbol, t);
+        return t;
+    }
+
+    static LocalDate date(Object o) {
+        return o == null ? null : o instanceof Date d ? d.toLocalDate() : LocalDate.parse(String.valueOf(o).substring(0, 10));
+    }
+
+    static Double dbl(Object v) {
+        if (v == null || String.valueOf(v).isBlank()) return null;
+        return v instanceof Number n ? n.doubleValue() : Double.parseDouble(String.valueOf(v));
+    }
+}

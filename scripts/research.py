@@ -524,7 +524,16 @@ def report(days=60):
             print(f"   BUYBACKS quoteError {bb_.get('quoteError')}")
             for o_ in bb_.get("offers") or []:
                 c_ = o_.get("calc") or {}
-                print(f"     {o_.get('symbol')} bb {o_.get('buyback_price')} rec {o_.get('record_date')} price {c_.get('price')} prem {c_.get('premiumPct')} enterable {c_.get('enterable')} exp {(c_.get('expected') or {}).get('net')} hedge {o_.get('hedge')}"[:400])
+                print(f"     {o_.get('symbol')} bb {o_.get('buyback_price')} rec {o_.get('record_date')} phase {o_.get('phase')} buyBy {o_.get('buyBy')} sell {o_.get('sellDay')} ltp {o_.get('ltp')} exp {(c_.get('expected') or {}).get('net')} worst {(c_.get('worst') or {}).get('net')}"[:400])
+                for p_ in o_.get("paper") or []:
+                    print(f"       paper {p_.get('status')} {p_.get('source')} {p_.get('shares')} @ {p_.get('buy_price')} net {p_.get('net')} mark {p_.get('markNet')} | {p_.get('notes')}"[:300])
+                try:
+                    ck_ = call("GET", f"/api/buybacks/{o_.get('id')}/check", timeout=120)
+                    r_ = ck_.get("result") or {}
+                    print(f"       replay: {ck_.get('error') or ''} buy {ck_.get('buyDay')} @ {ck_.get('entry')} prem {ck_.get('premiumAtEntryPct')}% acc {ck_.get('acceptance')} ({ck_.get('acceptanceSource')}) exit {ck_.get('exitDay')} @ {ck_.get('exit')} net {r_.get('net')} final {ck_.get('final')}"[:400])
+                except Exception as e14:
+                    print("       replay unavailable", e14)
+            print(f"   BUYBACKS summary {bb_.get('summary')} lastRun {bb_.get('lastRun')}")
         except Exception as e13:
             print("   buybacks: unavailable", e13)
         try:

@@ -158,7 +158,7 @@ public class RotationService {
     }
 
     /** instrument_token of an NSE EQ row in Kite's instruments CSV, or null. */
-    static String equityToken(String csv, String symbol) {
+    public static String equityToken(String csv, String symbol) {
         String[] lines = csv.split("\n");
         if (lines.length == 0) return null;
         Map<String, Integer> col = new HashMap<>();

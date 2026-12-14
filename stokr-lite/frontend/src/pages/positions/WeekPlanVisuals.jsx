@@ -69,6 +69,7 @@ const SRC = [
   ['liquidInterest', 'Liquid ETF', 'var(--accent)'],
   ['expiryBooks', 'Expiry books', 'var(--amber)'],
   ['reversalsLocked', 'Reversals', 'var(--green)'],
+  ['buybacks', 'Buybacks', '#0ea5e9'],
 ];
 const WD = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' });
 const wk = (d) => WD.format(new Date(`${String(d).slice(0, 10)}T12:00:00+05:30`));
@@ -94,12 +95,13 @@ export function WeekByWeek({ weeks, totals, capital, notes }) {
   const best = list.reduce((a, w) => (a == null || Number(w.total) > Number(a.total) ? w : a), null);
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         {[
           ['Total so far', t.total, pnlClass(t.total), `${num(t.returnPct, 2)}% of ${inr(capital)}`],
           ['Liquid ETF interest', t.liquidInterest, 't-accent', 'earned every day on all capital'],
           ['Expiry books', t.expiryBooks, pnlClass(t.expiryBooks), 'settlement-window trades'],
           ['Reversals locked', t.reversalsLocked, pnlClass(t.reversalsLocked), 'paid at their expiry'],
+          ['Buybacks', t.buybacks, pnlClass(t.buybacks), 'settled tender offers'],
         ].map(([label, v, cls, sub], i) => (
           <div key={label} className="rounded-2xl p-4 mp-up" style={{ animationDelay: `${i * 70}ms`, background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
             <div className="label">{label}</div>

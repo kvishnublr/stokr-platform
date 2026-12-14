@@ -10,6 +10,7 @@ import { inr, num, pnlClass } from '../../lib/format';
 import ReversalPositions from '../mispricing/Positions';
 import ExpiryBookView from './ExpiryBookView';
 import { ExpiryTimeline, WeekByWeek } from './WeekPlanVisuals';
+import BuybackPositions from './BuybackPositions';
 
 const signed = (v) => (v == null ? '—' : `${Number(v) > 0 ? '+' : ''}${inr(v)}`);
 
@@ -193,11 +194,13 @@ export default function Positions() {
             { v: 'plan', label: 'Weekly plan' },
             { v: 'expiry', label: 'Expiry books' },
             { v: 'reversals', label: 'Reversals' },
+            { v: 'buybacks', label: 'Buybacks' },
             { v: 'core', label: 'Strategy engine' },
           ]} />
           {tab === 'plan' && <WeeklyPlan />}
           {tab === 'expiry' && <ExpiryBookView />}
           {tab === 'reversals' && <ReversalPositions live={live} />}
+          {tab === 'buybacks' && <BuybackPositions />}
           {tab === 'core' && <CoreStrategies />}
         </>
       )}

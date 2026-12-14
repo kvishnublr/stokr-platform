@@ -86,7 +86,7 @@ public class CapitalPlan {
         LocalDate thisMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
         LocalDate from = thisMonday.minusWeeks(Math.max(0, weeks - 1));
         if (from.isBefore(firstMonday)) from = firstMonday;
-        double tLiquid = 0, tExpiry = 0, tRev = 0;
+        double tLiquid = 0, tExpiry = 0, tRev = 0, tBuy = 0;
         for (LocalDate wk = from; !wk.isAfter(thisMonday); wk = wk.plusWeeks(1)) {
             LocalDate end = wk.plusDays(6);
             LocalDate accrueFrom = wk.isBefore(planStart) ? planStart : wk;
@@ -106,6 +106,11 @@ public class CapitalPlan {
             double rev = num(jdbc.queryForObject("""
                     SELECT COALESCE(SUM(hold_cash), 0) FROM mispricing_positions WHERE entry_at >= ? AND entry_at < ?""",
                     Double.class, java.sql.Timestamp.valueOf(wk.atStartOfDay()), java.sql.Timestamp.valueOf(end.plusDays(1).atStartOfDay())));
+            // buybacks: settled paper positions, in the week the unaccepted shares were sold (their own ~2 lakh, outside the slices)
+            double buyb = num(jdbc.queryForObject("""
+                    SELECT COALESCE(SUM(net), 0) FROM buyback_paper
+                    WHERE status = 'SETTLED' AND COALESCE(sell_date, settled_at::date) BETWEEN ? AND ?""",
+                    Double.class, Date.valueOf(wk), Date.valueOf(end)));
             Map<String, Object> v = new LinkedHashMap<>();
             v.put("week", wk.toString());
             v.put("liquidInterest", round(liquid));
@@ -113,24 +118,28 @@ public class CapitalPlan {
             v.put("expiryByIndex", byIndex);
             v.put("expiryOpen", openExpiry);
             v.put("reversalsLocked", round(rev));
-            v.put("total", round(liquid + expiry + rev));
-            v.put("returnPct", round((liquid + expiry + rev) / capital * 100));
+            v.put("buybacks", round(buyb));
+            v.put("total", round(liquid + expiry + rev + buyb));
+            v.put("returnPct", round((liquid + expiry + rev + buyb) / capital * 100));
             v.put("partial", end.isAfter(today));
             rows.add(0, v);
             tLiquid += liquid;
             tExpiry += expiry;
             tRev += rev;
+            tBuy += buyb;
         }
         out.put("weeks", rows);
         Map<String, Object> tot = new LinkedHashMap<>();
         tot.put("liquidInterest", round(tLiquid));
         tot.put("expiryBooks", round(tExpiry));
         tot.put("reversalsLocked", round(tRev));
-        tot.put("total", round(tLiquid + tExpiry + tRev));
-        tot.put("returnPct", round((tLiquid + tExpiry + tRev) / capital * 100));
+        tot.put("buybacks", round(tBuy));
+        tot.put("total", round(tLiquid + tExpiry + tRev + tBuy));
+        tot.put("returnPct", round((tLiquid + tExpiry + tRev + tBuy) / capital * 100));
         out.put("totals", tot);
         out.put("notes", List.of(
                 "Paper accounting. Liquid-fund interest is accrued on the whole capital at the plan rate; on expiry days the expiry slice is briefly in cash.",
+                "Buybacks count in the week the unaccepted shares are sold; each needs its own ~2 lakh for 3-4 weeks, on top of the slices above.",
                 "Reversals count in the week they are entered at the cash they lock (paid at their expiry); early unwinds change it.",
                 "Check with Zerodha: share of margin that must be cash or cash-equivalent (liquid ETFs usually qualify), and when sale proceeds become usable for buying options."));
         return out;
