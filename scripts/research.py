@@ -584,6 +584,17 @@ def report(days=60):
             print("   margin: unavailable", e2)
         lv = call("GET", "/api/mispricing/live").get("live") or {}
         print(f"   live: state {lv.get('state')} source {lv.get('source')} feed {lv.get('feed')} evaluations {lv.get('evaluationsToday')} errors {lv.get('errorsToday')} {lv.get('lastError') or ''}"[:400])
+        try:
+            g_ = lv.get("gap") or {}
+            print(f"   gap now: mid {g_.get('mid')} bestExec {g_.get('bestExec')} strikes {g_.get('strikes')} expiry {g_.get('expiry')} in-memory minutes {len(g_.get('today') or [])}")
+            gd = call("GET", "/api/mispricing/gap")
+            mins = gd.get("minutes") or []
+            print(f"   gap recorded: day {gd.get('day')} minutes {len(mins)} first {mins[:1]} last {mins[-1:]}"[:500])
+            gh = call("GET", "/api/mispricing/gap-history?days=30")
+            for d_ in gh.get("days") or []:
+                print(f"     {d_}"[:300])
+        except Exception as e11:
+            print("   gap: unavailable", e11)
     except Exception as e:
         print("== mispricing: unavailable", e)
     ev = st.get("recentEvents") or []
