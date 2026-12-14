@@ -35,15 +35,23 @@ function tokenPayload() {
 /** Banner while Zerodha (the market data source) is not connected. */
 function ZerodhaAlert() {
   const [connected, setConnected] = useState(true);
+  const [calendar, setCalendar] = useState('');
   const [dismissed, setDismissed] = useState(false);
   const navigate = useNavigate();
   useEffect(() => {
-    const check = () => client.get('/zerodha/status').then((r) => setConnected(!!r.data.connected)).catch(() => {});
+    const check = () => client.get('/zerodha/status').then((r) => { setConnected(!!r.data.connected); setCalendar(r.data.calendarWarning || ''); }).catch(() => {});
     check();
     const t = setInterval(check, 120000);
     return () => clearInterval(t);
   }, []);
-  if (connected || dismissed) return null;
+  if (dismissed) return null;
+  if (connected) return calendar ? (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-sm bg-amber-50 t-amber" style={{ borderBottom: '1px solid var(--panel-border)' }}>
+      <span className="font-bold">Market calendar:</span>
+      <span className="flex-1 min-w-[12rem]">{calendar}.</span>
+      <button onClick={() => setDismissed(true)} aria-label="Dismiss" className="opacity-80">✕</button>
+    </div>
+  ) : null;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-sm text-white bg-rose-600">
       <span className="font-bold">Zerodha not connected:</span>

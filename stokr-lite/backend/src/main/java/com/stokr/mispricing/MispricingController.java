@@ -64,7 +64,14 @@ public class MispricingController {
     /** In-memory live state only (no database), cheap enough to poll every second. */
     @GetMapping("/api/mispricing/live")
     public Map<String, Object> live() {
-        return Map.of("live", monitor.live(), "settings", monitor.settings());
+        java.time.ZonedDateTime now = java.time.ZonedDateTime.now(MarketCalendar.IST);
+        boolean open = MarketCalendar.isMarketOpen(now);
+        Map<String, Object> session = new LinkedHashMap<>();
+        session.put("open", open);
+        session.put("tradingDay", MarketCalendar.isTradingDay(now.toLocalDate()));
+        session.put("secondsLeft", open ? java.time.Duration.between(now, now.toLocalDate().atTime(MarketCalendar.CLOSE).atZone(MarketCalendar.IST)).getSeconds()
+                : java.time.Duration.between(now, MarketCalendar.nextOpen(now)).getSeconds());
+        return Map.of("live", monitor.live(), "settings", monitor.settings(), "session", session);
     }
 
     /** Zerodha's margin for a 1-lot reversal at the money (read-only calculator call). */

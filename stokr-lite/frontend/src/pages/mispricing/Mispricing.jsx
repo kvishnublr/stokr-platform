@@ -250,7 +250,7 @@ export default function Mispricing() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-6">
-            <StatusOrb state={l.state} problem={l.problem} />
+            <StatusOrb state={l.state} problem={l.problem} session={lv.data?.session} receivedAt={lv.dataUpdatedAt} />
             <FeedMeter live={running ? l : null} />
           </div>
         </div>

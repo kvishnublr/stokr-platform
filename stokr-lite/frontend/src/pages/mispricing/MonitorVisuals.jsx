@@ -81,11 +81,18 @@ const STATE = {
 };
 
 /** Big status badge: pulsing ring while live, and a countdown to the close or the next open. */
-export function StatusOrb({ state, problem }) {
+/** Market session from the server's exchange calendar (holidays included), counted down locally between polls. */
+function serverClock(session, receivedAt) {
+  if (!session || session.secondsLeft == null) return null;
+  const left = Math.max(0, session.secondsLeft - (Date.now() - receivedAt) / 1000);
+  return { open: Boolean(session.open), left, holiday: session.tradingDay === false };
+}
+
+export function StatusOrb({ state, problem, session, receivedAt }) {
   useTick(1000);
   const key = problem && /zerodha/i.test(problem) ? 'OFFLINE' : STATE[state] ? state : 'NOT_STARTED';
   const s = STATE[key];
-  const c = sessionClock();
+  const c = serverClock(session, receivedAt) || sessionClock();
   return (
     <div className="flex items-center gap-4">
       <div className="relative w-16 h-16 shrink-0">
@@ -98,7 +105,7 @@ export function StatusOrb({ state, problem }) {
         <div className="text-xl font-extrabold tracking-wide" style={{ color: s.color }}>{s.label}</div>
         <div className="text-sm t-muted flex items-center gap-1">
           <span className="w-4 h-4 inline-block">{Icon.clock}</span>
-          {c.open ? <>closes in <b className="t-text num">{dur(c.left)}</b></> : <>opens in <b className="t-text num">{dur(c.left)}</b></>}
+          {c.open ? <>closes in <b className="t-text num">{dur(c.left)}</b></> : <>{c.holiday ? 'market holiday · ' : ''}opens in <b className="t-text num">{dur(c.left)}</b></>}
         </div>
       </div>
     </div>

@@ -24,10 +24,10 @@ function role() {
 
 function Seg({ value, onChange, items }) {
   return (
-    <div className="inline-flex rounded-xl p-1 gap-1" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+    <div className="inline-flex max-w-full overflow-x-auto rounded-xl p-1 gap-1" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
       {items.map((it) => (
         <button key={it.v} type="button" onClick={() => onChange(it.v)}
-          className="px-3 py-1.5 rounded-lg text-xs font-bold transition"
+          className="px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0"
           style={value === it.v ? { background: 'var(--accent)', color: '#fff' } : { color: 'var(--muted)' }}>
           {it.label}{it.count != null && <span className="ml-1.5 opacity-80">{it.count}</span>}
         </button>

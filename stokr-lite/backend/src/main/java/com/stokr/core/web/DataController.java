@@ -21,9 +21,18 @@ public class DataController {
     private final BhavcopyLoader bhavcopy;
     private final ModelCalibration calibration;
 
+    private volatile List<Map<String, Object>> coverageCache;
+    private volatile long coverageAt;
+
+    /** Per-series data coverage. Whole-table aggregates over growing tables: cached for 5 minutes. */
     @GetMapping("/api/core/data/coverage")
     public List<Map<String, Object>> coverage() {
-        return store.coverage();
+        long now = System.currentTimeMillis();
+        if (coverageCache == null || now - coverageAt > 5 * 60_000) {
+            coverageCache = store.coverage();
+            coverageAt = now;
+        }
+        return coverageCache;
     }
 
     @GetMapping("/api/core/data/status")

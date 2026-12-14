@@ -31,6 +31,12 @@ public class ZerodhaController {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("apiKeyConfigured", session.apiKey() != null && !session.apiKey().isBlank());
         m.put("connected", session.ready());
+        // trading-day logic (buy days, rotation windows, schedules) needs the exchange holidays of this year and, from
+        // December, of the next one
+        java.time.LocalDate today = java.time.LocalDate.now(com.stokr.marketdata.MarketCalendar.IST);
+        int need = today.getMonthValue() == 12 ? today.getYear() + 1 : today.getYear();
+        if (!com.stokr.marketdata.MarketCalendar.holidaysKnownFor(need))
+            m.put("calendarWarning", "NSE holiday list for " + need + " not loaded: trading-day logic will treat those holidays as open days");
         accounts.active().ifPresent(a -> {
             m.put("clientId", a.getClientId());
             m.put("tokenExpiry", a.effectiveExpiry() == null ? null : a.effectiveExpiry().toString());

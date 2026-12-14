@@ -66,19 +66,7 @@ public class CapitalPlan {
         out.put("now", now);
 
         // the coming expiries per index (from the exchanges' option lists) plus NIFTY's weekly Tuesday
-        List<Map<String, Object>> upcoming = new ArrayList<>();
-        LocalDate tue = today.with(TemporalAdjusters.nextOrSame(DayOfWeek.TUESDAY));
-        upcoming.add(Map.of("index", "NIFTY", "next", tue + " " + tue.getDayOfWeek().toString().substring(0, 3) + " (weekly)"));
-        try {
-            Map<String, Object> probe = watchers.probe();
-            for (var e : probe.entrySet()) {
-                if (e.getValue() instanceof Map<?, ?> m && m.get("expiries") instanceof List<?> l && !l.isEmpty())
-                    upcoming.add(Map.of("index", e.getKey(), "next", String.valueOf(l.get(0))));
-            }
-        } catch (Exception ignored) {
-            // the schedule is a convenience; the plan stands without it
-        }
-        out.put("upcoming", upcoming);
+        out.put("upcoming", upcoming(today));
 
         // week by week from the plan start
         List<Map<String, Object>> rows = new ArrayList<>();
@@ -143,6 +131,42 @@ public class CapitalPlan {
                 "Reversals count in the week they are entered at the cash they lock (paid at their expiry); early unwinds change it.",
                 "Check with Zerodha: share of margin that must be cash or cash-equivalent (liquid ETFs usually qualify), and when sale proceeds become usable for buying options."));
         return out;
+    }
+
+    private volatile List<Map<String, Object>> upcomingCache;
+    private volatile long upcomingAt;
+    private volatile LocalDate upcomingDay;
+
+    /**
+     * The next expiry per index. NIFTY's weekly is Tuesday, or the trading day before when Tuesday is a holiday; the others
+     * come from the exchanges' option lists (slow to read, so cached for 30 minutes).
+     */
+    List<Map<String, Object>> upcoming(LocalDate today) {
+        long now = System.currentTimeMillis();
+        if (upcomingCache != null && today.equals(upcomingDay) && now - upcomingAt < 30 * 60_000) return upcomingCache;
+        List<Map<String, Object>> upcoming = new ArrayList<>();
+        LocalDate tue = today.with(TemporalAdjusters.nextOrSame(DayOfWeek.TUESDAY));
+        LocalDate nifty = tue;
+        while (!MarketCalendar.isTradingDay(nifty)) nifty = nifty.minusDays(1);
+        if (nifty.isBefore(today)) {   // this week's moved expiry already passed: next week's
+            tue = tue.plusWeeks(1);
+            nifty = tue;
+            while (!MarketCalendar.isTradingDay(nifty)) nifty = nifty.minusDays(1);
+        }
+        upcoming.add(Map.of("index", "NIFTY", "next", nifty + " " + nifty.getDayOfWeek().toString().substring(0, 3) + (nifty.equals(tue) ? " (weekly)" : " (weekly, moved: holiday)")));
+        try {
+            Map<String, Object> probe = watchers.probe();
+            for (var e : probe.entrySet()) {
+                if (e.getValue() instanceof Map<?, ?> m && m.get("expiries") instanceof List<?> l && !l.isEmpty())
+                    upcoming.add(Map.of("index", e.getKey(), "next", String.valueOf(l.get(0))));
+            }
+        } catch (Exception ignored) {
+            // the schedule is a convenience; the plan stands without it
+        }
+        upcomingCache = upcoming;
+        upcomingAt = now;
+        upcomingDay = today;
+        return upcoming;
     }
 
     private static double num(Object o) {

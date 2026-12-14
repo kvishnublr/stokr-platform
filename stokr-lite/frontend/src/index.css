@@ -223,3 +223,12 @@ html, body {
 .mp-hero { background: radial-gradient(1200px 300px at 0% 0%, var(--accent-soft), transparent 60%), radial-gradient(800px 260px at 100% 100%, var(--green-soft), transparent 60%), var(--panel); }
 .mp-shimmer { background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--green) 25%, transparent), transparent); background-size: 200% 100%; animation: mpShimmer 2.2s linear infinite; }
 @keyframes mpShimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+/* Dark mode remaps Tailwind's white to a dark surface so bg-white panels follow the theme; text set in white sits on
+   coloured or dark backgrounds and must stay white (it was turning near-black: hero banners, buttons, chips). */
+[data-theme="dark"] .text-white, [data-theme="dark"] .hover\:text-white:hover { color: #fff; }
+
+/* Phones: wide tables scroll inside their own box instead of pushing the whole page sideways. */
+@media (max-width: 640px) {
+  .table-crystal { display: block; overflow-x: auto; max-width: 100%; white-space: nowrap; }
+}

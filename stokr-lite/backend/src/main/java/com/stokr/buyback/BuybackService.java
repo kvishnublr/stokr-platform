@@ -79,15 +79,20 @@ public class BuybackService {
         List<String> done = new ArrayList<>();
         for (Map<String, Object> o : jdbc.queryForList("SELECT * FROM buyback_offers ORDER BY id")) {
             long id = ((Number) o.get("id")).longValue();
-            LocalDate rec = date(o.get("record_date"));
-            List<Map<String, Object>> paper = jdbc.queryForList("SELECT * FROM buyback_paper WHERE offer_id = ? ORDER BY id", id);
-            if (paper.isEmpty() && rec != null && today.equals(BuybackCalculator.buyBy(rec)) && (inWindow || force)) {
-                done.add(buy(o, today, "AUTO"));
-            }
-            for (Map<String, Object> p : paper) {
-                if (!"OPEN".equals(p.get("status"))) continue;
-                String r = trySell(o, p, today, inWindow || force);
-                if (r != null) done.add(r);
+            try {   // one offer failing (no quote, Kite error) must not stop the others
+                LocalDate rec = date(o.get("record_date"));
+                List<Map<String, Object>> paper = jdbc.queryForList("SELECT * FROM buyback_paper WHERE offer_id = ? ORDER BY id", id);
+                if (paper.isEmpty() && rec != null && today.equals(BuybackCalculator.buyBy(rec)) && (inWindow || force)) {
+                    done.add(buy(o, today, "AUTO"));
+                }
+                for (Map<String, Object> p : paper) {
+                    if (!"OPEN".equals(p.get("status"))) continue;
+                    String r = trySell(o, p, today, inWindow || force);
+                    if (r != null) done.add(r);
+                }
+            } catch (Exception e) {
+                log.warn("buyback {}: {}", o.get("symbol"), e.getMessage());
+                done.add(o.get("symbol") + " failed: " + e.getMessage());
             }
         }
         lastRun = java.time.LocalDateTime.now(MarketCalendar.IST).withNano(0) + (done.isEmpty() ? " nothing due" : " " + String.join("; ", done));

@@ -52,8 +52,19 @@ public class MarketCalendar {
         LocalDate.parse("2026-10-20"), // Dussehra
         LocalDate.parse("2026-11-10"), // Diwali Balipratipada
         LocalDate.parse("2026-11-24"), // Guru Nanak Jayanti
-        LocalDate.parse("2026-12-25")  // Christmas
+        LocalDate.parse("2026-12-25"), // Christmas
+        // 2027: only the fixed-date holiday that falls on a weekday is certain; the rest follow the lunar calendar and must
+        // be added from NSE's holiday circular (or STOKR_MARKET_HOLIDAYS) - see holidaysKnownFor()
+        LocalDate.parse("2027-01-26")  // Republic Day
     );
+
+    /** Years whose full NSE holiday list is in this calendar. */
+    private static final Set<Integer> FULL_YEARS = Set.of(2026);
+
+    /** Whether the full holiday list for {@code year} is loaded (built in, or at least 5 dates in that year from config). */
+    public static boolean holidaysKnownFor(int year) {
+        return FULL_YEARS.contains(year) || HOLIDAYS.stream().filter(d -> d.getYear() == year).count() >= 5;
+    }
 
     public MarketCalendar(@Value("${stokr.market.holidays:}") String holidays) {
         setHolidays(holidays);
@@ -79,6 +90,15 @@ public class MarketCalendar {
         DayOfWeek d = date.getDayOfWeek();
         return d != DayOfWeek.SATURDAY && d != DayOfWeek.SUNDAY
                 && !NSE_HOLIDAYS.contains(date) && !HOLIDAYS.contains(date);
+    }
+
+    /** The next session open (09:15 IST on a trading day) at or after {@code at}, holidays included. */
+    public static ZonedDateTime nextOpen(ZonedDateTime at) {
+        ZonedDateTime t = at.withZoneSameInstant(IST);
+        LocalDate d = t.toLocalDate();
+        if (isTradingDay(d) && t.toLocalTime().isBefore(OPEN)) return d.atTime(OPEN).atZone(IST);
+        do d = d.plusDays(1); while (!isTradingDay(d));
+        return d.atTime(OPEN).atZone(IST);
     }
 
     public static boolean isTradingDayToday() {
