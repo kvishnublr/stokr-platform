@@ -90,7 +90,11 @@ public class MispricingController {
         return m;
     }
 
-    /** Reversal gap per recorded day: is it there every day, and how big against what a trade needs ({@code needPts}). */
+    /**
+     * Reversal gap per recorded day: is it there every day, and how big against what a trade needs ({@code needPts}).
+     * The opening two minutes are left out of the executable figures: on 14 Dec 2026 the 09:15 minute showed a 27.5 pt
+     * "executable" edge built from quotes still settling after the pre-open auction.
+     */
     @GetMapping("/api/mispricing/gap-history")
     public Map<String, Object> gapHistory(@RequestParam(defaultValue = "120") int days, @RequestParam(defaultValue = "7") double needPts) {
         Date from = Date.valueOf(LocalDate.now(MarketCalendar.IST).minusDays(Math.max(0, days - 1)));
@@ -100,8 +104,8 @@ public class MispricingController {
                 SELECT day, max(expiry) AS expiry, min(days_left) AS days_left, count(*) AS minutes,
                        round((percentile_cont(0.5) WITHIN GROUP (ORDER BY gap_mid))::numeric, 2) AS median,
                        round(min(gap_mid)::numeric, 2) AS low, round(max(gap_mid)::numeric, 2) AS high,
-                       round(max(best_exec)::numeric, 2) AS best_exec,
-                       count(*) FILTER (WHERE best_exec >= ?) AS minutes_tradeable
+                       round((max(best_exec) FILTER (WHERE minute::time >= '09:17'))::numeric, 2) AS best_exec,
+                       count(*) FILTER (WHERE best_exec >= ? AND minute::time >= '09:17') AS minutes_tradeable
                 FROM mispricing_gap_minutes WHERE day >= ? GROUP BY day ORDER BY day""", needPts, from));
         return m;
     }

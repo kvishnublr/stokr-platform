@@ -140,7 +140,7 @@ function NearMiss({ name, rows, threshold }) {
   );
 }
 
-function Timeline({ rows, thresholds }) {
+function Timeline({ rows, thresholds, boxes }) {
   if (!rows?.length) return <Empty>No opportunity above the bar yet today.</Empty>;
   const series = Object.keys(NAMES).map((k) => ({ k, data: rows.filter((r) => r.detector === k).map((r) => ({ ...r, hour: Number(r.hour), net: Number(r.net), seconds: Number(r.seconds) })) })).filter((s) => s.data.length);
   const fmtH = (h) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.round((h % 1) * 60)).padStart(2, '0')}`;
@@ -153,7 +153,7 @@ function Timeline({ rows, thresholds }) {
           <YAxis type="number" dataKey="net" stroke="var(--muted)" fontSize={11} tickFormatter={(v) => `₹${v >= 1000 ? `${(v / 1000).toFixed(1)}k` : v}`} />
           <ZAxis type="number" dataKey="seconds" range={[30, 400]} />
           <ReferenceLine y={thresholds?.CONVERSION} stroke="var(--green)" strokeDasharray="4 4" />
-          <ReferenceLine y={thresholds?.BOX} stroke="var(--accent)" strokeDasharray="4 4" />
+          {boxes && <ReferenceLine y={thresholds?.BOX} stroke="var(--accent)" strokeDasharray="4 4" />}
           <Tooltip
             cursor={{ strokeDasharray: '3 3' }}
             content={({ payload }) => {
@@ -313,7 +313,7 @@ export default function Mispricing() {
             )}
 
             <Panel title="Today's signals" right={<span className="text-xs t-muted">dot size = seconds it lasted</span>}>
-              <Timeline rows={tl.data} thresholds={th} />
+              <Timeline rows={tl.data} thresholds={th} boxes={Boolean(set.boxesEnabled)} />
             </Panel>
           </>
         )}

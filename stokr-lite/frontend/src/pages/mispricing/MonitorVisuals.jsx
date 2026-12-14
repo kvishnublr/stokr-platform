@@ -209,7 +209,7 @@ export function GapDayChart({ rows, need = 7 }) {
   return (
     <div style={{ height: 220 }}>
       <ResponsiveContainer>
-        <ComposedChart data={rows} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
+        <ComposedChart data={rows.map((r) => (String(r.t) < '09:17' ? { ...r, exec: null } : r))} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
           <defs>
             <linearGradient id="gapFill" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="var(--accent)" stopOpacity={0.35} />
