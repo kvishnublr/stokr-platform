@@ -240,6 +240,15 @@ public class PaperPositions {
             // confirmed: better for confirmMs and every leg has a quote newer than when it first looked better
             if (wall - first >= confirmMs && u.oldestQuoteAt() > first) unwindDueMs.put(p.id(), wall + execDelayMs);
         }
+        // margin cap: the book may never hold more margin than its slice (positions carried over from before the cap
+        // can exceed it). Close the position whose early close gives up the least per rupee of margin freed, until it fits.
+        while (marginUsed() > capital() + 1) {
+            PositionBook.Position cut = PositionBook.cheapestToCut(open(), lastUnwind, now.toLocalDate());
+            if (cut == null) break;
+            PositionBook.Unwind u = lastUnwind.get(cut.id());
+            closed.add(close(cut, now, u, "TRIMMED", "closed to bring margin within the " + Math.round(capital()) + " cap: unwind "
+                    + Math.round(u.net()) + " vs " + Math.round(cut.holdCash()) + " if held, margin freed " + Math.round(cut.margin())));
+        }
         return closed;
     }
 

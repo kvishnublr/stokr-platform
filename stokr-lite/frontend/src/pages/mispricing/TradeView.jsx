@@ -120,7 +120,7 @@ export function noteOf(b, which, lot, costs, position) {
     const legCharges = exits.reduce((a, r) => a + r.items.total, 0);
     // early unwind of the position (paper positions panel): real exit prices and time
     let unwind = null;
-    if (position && (position.status === 'UNWOUND' || position.status === 'SWAPPED') && position.exit_legs && which === 'paper') {
+    if (position && ['UNWOUND', 'SWAPPED', 'TRIMMED'].includes(position.status) && position.exit_legs && which === 'paper') {
       try {
         const xl = JSON.parse(position.exit_legs);
         const pu = Number(position.lots) * lot;
@@ -170,13 +170,13 @@ export function Honest({ b, lot, costs }) {
 export function Timeline({ b, position }) {
   const t = b.trade;
   const seen = ms(t.detectedAt), entry = ms(t.executedAt);
-  const unwound = position && (position.status === 'UNWOUND' || position.status === 'SWAPPED');
+  const unwound = position && ['UNWOUND', 'SWAPPED', 'TRIMMED'].includes(position.status);
   const exit = unwound ? ms(position.exit_at) : expiryMs(b.expiry);
   const seqLast = b.seq && Array.isArray(b.seq.legs) && b.seq.legs.length ? seen + Math.max(...b.seq.legs.map((l) => Number(l.afterMs || 0))) : null;
   const nodes = [
     { k: 'Seen', at: seen, c: 'var(--accent)', sub: `gap held ≥ 1.5 s on fresh quotes · ${t.lotsSeen} lots shown` },
     { k: 'Entry', at: entry, c: 'var(--green)', sub: b.seq ? `all at once +${t.delayMs} ms · leg by leg done +${span(seen, seqLast)}` : `all legs +${t.delayMs} ms after seen` },
-    { k: unwound ? (position.status === 'SWAPPED' ? 'Exit · swapped' : 'Exit · unwound') : 'Exit · expiry', at: exit, c: 'var(--amber)', sub: unwound ? 'legs closed at the live bid/ask' : 'cash-settled at NIFTY final settlement; no order', future: !unwound && exit > Date.now() },
+    { k: unwound ? (position.status === 'SWAPPED' ? 'Exit · swapped' : position.status === 'TRIMMED' ? 'Exit · trimmed to margin cap' : 'Exit · unwound') : 'Exit · expiry', at: exit, c: 'var(--amber)', sub: unwound ? 'legs closed at the live bid/ask' : 'cash-settled at NIFTY final settlement; no order', future: !unwound && exit > Date.now() },
   ];
   return (
     <div className="rounded-2xl p-4" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>

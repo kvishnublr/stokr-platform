@@ -135,6 +135,26 @@ public final class PositionBook {
         return best;
     }
 
+    /**
+     * The open position (not expiring today, with a live unwind at size) whose early close gives up the least locked cash
+     * per rupee of margin it frees; null when none can be closed.
+     */
+    public static Position cheapestToCut(List<Position> open, java.util.Map<Long, Unwind> unwinds, LocalDate today) {
+        Position best = null;
+        double bestCost = Double.POSITIVE_INFINITY;
+        for (Position p : open) {
+            if (!today.isBefore(p.expiry()) || !(p.margin() > 0)) continue;
+            Unwind u = unwinds.get(p.id());
+            if (u == null || !u.sizeOk()) continue;
+            double cost = (p.holdCash() - u.net()) / p.margin();
+            if (cost < bestCost) {
+                bestCost = cost;
+                best = p;
+            }
+        }
+        return best;
+    }
+
     /** Days the margin would stay blocked if held (to 15:30 on expiry). */
     public static double daysToExpiry(Position p, LocalDateTime now) {
         return Math.max(0, Duration.between(now, p.expiry().atTime(15, 30)).toMinutes() / 1440.0);

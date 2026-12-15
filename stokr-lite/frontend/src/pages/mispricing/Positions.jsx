@@ -90,7 +90,7 @@ export default function Positions({ live }) {
                 <td className="text-right">{held(p.entry_at, p.exit_at)}</td>
                 <td className="text-right font-mono">{inr(p.hold_cash)}</td>
                 <td className={`text-right font-mono font-bold ${pnlClass(p.exit_net)}`}>{inr(p.exit_net)}</td>
-                <td><Pill tone={p.status === 'UNWOUND' ? 'green' : p.status === 'SWAPPED' ? 'accent' : 'muted'}>{p.status === 'UNWOUND' ? 'Unwound early' : p.status === 'SWAPPED' ? 'Swapped for better' : 'Expired'}</Pill><div className="t-muted mt-0.5">{p.exit_reason}</div></td>
+                <td><Pill tone={p.status === 'UNWOUND' ? 'green' : p.status === 'SWAPPED' ? 'accent' : p.status === 'TRIMMED' ? 'amber' : 'muted'}>{p.status === 'UNWOUND' ? 'Unwound early' : p.status === 'SWAPPED' ? 'Swapped for better' : p.status === 'TRIMMED' ? 'Trimmed to margin cap' : 'Expired'}</Pill><div className="t-muted mt-0.5">{p.exit_reason}</div></td>
               </tr>
             ))}</tbody>
           </table>

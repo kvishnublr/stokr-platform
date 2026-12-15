@@ -94,4 +94,18 @@ class PositionBookTest {
         assertNull(PositionBook.bestSwap(List.of(p), Map.of(), 900, 3, 70_000, 140_000, 1000, 300));
         assertNull(PositionBook.bestSwap(List.of(p), Map.of(1L, new PositionBook.Unwind(hold, List.of(), 0, false)), 900, 3, 70_000, 140_000, 1000, 300));
     }
+
+    @Test
+    void cheapestToCutGivesUpLeastPerRupeeOfMargin() {
+        PositionBook.Position a = rev();
+        PositionBook.Position b = new PositionBook.Position(2, a.detector(), a.kind(), 25800, EXP, 2, 65, a.legs(), a.entryAt(), 900, 900, 140_000);
+        LocalDate today = LocalDate.of(2026, 12, 15);
+        // a gives up 2000 for 140k, b gives up 100 for the same margin: cut b
+        Map<Long, PositionBook.Unwind> u = Map.of(1L, new PositionBook.Unwind(a.holdCash() - 2000, List.of(), 0, true),
+                2L, new PositionBook.Unwind(800, List.of(), 0, true));
+        assertEquals(2L, PositionBook.cheapestToCut(List.of(a, b), u, today).id());
+        // no quote at size, or expiring today: nothing to cut
+        assertNull(PositionBook.cheapestToCut(List.of(a), Map.of(1L, new PositionBook.Unwind(0, List.of(), 0, false)), today));
+        assertNull(PositionBook.cheapestToCut(List.of(a), u, EXP));
+    }
 }

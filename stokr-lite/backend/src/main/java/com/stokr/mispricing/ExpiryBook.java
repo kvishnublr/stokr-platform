@@ -592,6 +592,12 @@ public class ExpiryBook {
 
     /** As above with the edge-to-price filter set to {@code edgePct} (null = the live setting), to compare settings on a past day. */
     public Map<String, Object> rerun(String u, LocalDate d, boolean plausibleRange, Double edgePct) {
+        return rerun(u, d, plausibleRange, edgePct, null);
+    }
+
+    /** As above with the worst-case rupee limit set to {@code limit} (null = the live setting). */
+    public Map<String, Object> rerun(String u, LocalDate d, boolean plausibleRange, Double edgePct, Double limit) {
+        double guardLimit = limit != null ? limit : worstCaseLimit;
         MispricingMonitor m = monitor.getIfAvailable();
         OptionCosts k = m != null ? m.costs() : OptionCosts.defaults();
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM expiry_positions WHERE day = ? AND underlying = ? ORDER BY entered_at, id", Date.valueOf(d), u);
@@ -677,7 +683,7 @@ public class ExpiryBook {
             }
             Candidate use = new Candidate(null, at, c.symbol(), true, strike, type, scr.fill(), Math.min(10, scr.maxLots()), lot, proj);
             double rangeNow = plausibleRange && !Double.isNaN(mk.sd()) ? Math.max(5, 3 * mk.sd()) : worstCaseRange / scale;
-            int fit = guardLots(held, use, proj, k, worstCaseLimit, rangeNow, worstPct, mk.sd());
+            int fit = guardLots(held, use, proj, k, guardLimit, rangeNow, worstPct, mk.sd());
             if (fit < 1) {
                 reasons.merge("worst-case guard", 1, Integer::sum);
                 continue;
@@ -717,6 +723,7 @@ public class ExpiryBook {
         after.put("skipReasons", reasons);
         after.put("spreadAssumed", assumed);
         after.put("minEdgePct", strict.minEdgePct() * 100);
+        after.put("worstCaseLimit", guardLimit);
         after.put("guardRange", plausibleRange ? "±3 sd of the remaining average" : "±" + worstCaseRange + " pts (scaled)");
         after.put("note", "NIFTY from recorded fills and minute quotes; others from stored decisions (quantity shown not stored: up to 10 lots assumed, halved by the depth rule)");
         out.put("after", after);

@@ -304,8 +304,10 @@ public class MispricingController {
     @GetMapping("/api/mispricing/expiry-book/rerun")
     public Map<String, Object> expiryRerun(@RequestParam String day, @RequestParam(defaultValue = "NIFTY") String underlying,
                                            @RequestParam(defaultValue = "false") boolean plausibleRange,
-                                           @RequestParam(required = false) Double minEdgePct) {
-        return expiryBook.rerun(underlying.toUpperCase(), LocalDate.parse(day), plausibleRange, minEdgePct == null ? null : minEdgePct / 100);
+                                           @RequestParam(required = false) Double minEdgePct,
+                                           @RequestParam(required = false) Double worstCaseLimit) {
+        return expiryBook.rerun(underlying.toUpperCase(), LocalDate.parse(day), plausibleRange, minEdgePct == null ? null : minEdgePct / 100,
+                worstCaseLimit);
     }
 
     /** The real Zerodha account's positions, read-only (admin only: it is the owner's account). */
@@ -348,7 +350,7 @@ public class MispricingController {
             }
             realized += ((Number) r.get("exit_net")).doubleValue();
             holdOfClosed += hold;
-            if ("UNWOUND".equals(st) || "SWAPPED".equals(st)) unwound++;
+            if ("UNWOUND".equals(st) || "SWAPPED".equals(st) || "TRIMMED".equals(st)) unwound++;
             else expired++;
             if ("SWAPPED".equals(st)) swapped++;
             Timestamp a = (Timestamp) r.get("entry_at"), b = (Timestamp) r.get("exit_at");
