@@ -55,12 +55,12 @@ function Card({ s, i, etf }) {
           <div className="rounded-xl p-2.5" style={{ background: 'var(--panel-2)' }}>
             <div className="text-[10px] uppercase font-bold t-muted">{s.lockedOpen != null ? 'Locked, open' : s.perExpiry != null ? 'Per expiry' : 'Open'}</div>
             <div className="font-black num t-text">{s.lockedOpen != null ? signed(s.lockedOpen) : s.perExpiry != null ? signed(s.perExpiry) : (s.open ?? 0)}</div>
-            <div className="text-[10px] t-muted">{s.capitalNow ? `on ${inr(s.capitalNow)} margin` : s.expiryDays != null ? `${s.expiryDays} expiry days watched` : s.scanDays != null ? `${s.scanDays} scan days` : s.since ? `since ${s.since}` : '—'}</div>
+            <div className="text-[10px] t-muted">{s.capitalNow ? `on ${inr(s.capitalNow)}${s.extraOverEtf ? ' (margin + MTM cash)' : ' margin'}` : s.expiryDays != null ? `${s.expiryDays} expiry days watched` : s.scanDays != null ? `${s.scanDays} scan days` : s.since ? `since ${s.since}` : '—'}</div>
           </div>
           <div className="rounded-xl p-2.5" style={{ background: 'var(--panel-2)' }}>
             <div className="text-[10px] uppercase font-bold t-muted">Per year</div>
-            <div className="font-black num" style={{ color: ret == null ? 'var(--muted)' : ret >= etf ? 'var(--green)' : 'var(--red)' }}>{ret == null ? '—' : `${num(ret, 1)}%`}</div>
-            <div className="text-[10px] t-muted">{ret == null ? (s.vsLiquid != null ? `vs ETF ${signed(s.vsLiquid)}` : 'n/a') : `ETF ${etf}%${s.annualPct == null ? ' · locked' : ''}`}</div>
+            <div className="font-black num" style={{ color: ret == null ? 'var(--muted)' : ret >= (s.extraOverEtf ? s.extraBar : etf) ? 'var(--green)' : 'var(--red)' }}>{ret == null ? '—' : `${s.extraOverEtf ? '+' : ''}${num(ret, 1)}%`}</div>
+            <div className="text-[10px] t-muted">{ret == null ? (s.vsLiquid != null ? `vs ETF ${signed(s.vsLiquid)}` : 'n/a') : s.extraOverEtf ? `on top of ETF ${etf}% · bar +${s.extraBar}%${s.annualPct == null ? ' · locked' : ''}` : `ETF ${etf}%${s.annualPct == null ? ' · locked' : ''}`}</div>
           </div>
         </div>
 

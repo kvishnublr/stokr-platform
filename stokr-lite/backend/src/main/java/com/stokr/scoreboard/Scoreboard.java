@@ -26,6 +26,15 @@ import java.util.Map;
 public class Scoreboard {
 
     public static final double ETF_PCT = 6.5;
+    /** Haircut on pledged liquid ETF (cash-equivalent collateral at Zerodha). */
+    static final double ETF_HAIRCUT = 0.10;
+    /**
+     * Cash kept aside for the futures leg's daily mark-to-market: losses are settled in cash every day, while the
+     * offsetting option gain only arrives at expiry. 5% of the notional covers a 5% adverse move (kept in unpledged liquid ETF).
+     */
+    static final double MTM_BUFFER = 0.05;
+    /** Reversals must add at least this much a year on top of the ETF, on all the capital they tie up. */
+    static final double REVERSAL_EXTRA_PCT = 3.0;
 
     private final JdbcTemplate jdbc;
     private final RotationService rotation;
@@ -92,11 +101,12 @@ public class Scoreboard {
                        COUNT(*) FILTER (WHERE status <> 'OPEN') AS closed,
                        COUNT(*) FILTER (WHERE status <> 'OPEN' AND exit_net > 0) AS wins,
                        COALESCE(SUM(exit_net) FILTER (WHERE status <> 'OPEN'), 0) AS net,
-                       COALESCE(SUM(margin * GREATEST(1, DATE_PART('day', exit_at - entry_at))) FILTER (WHERE status <> 'OPEN'), 0) AS cap_days,
+                       COALESCE(SUM((margin / :hc + :buf * strike * lots * lot) * GREATEST(1, DATE_PART('day', exit_at - entry_at))) FILTER (WHERE status <> 'OPEN'), 0) AS cap_days,
                        COALESCE(SUM(hold_cash) FILTER (WHERE status = 'OPEN'), 0) AS locked,
                        COALESCE(SUM(margin) FILTER (WHERE status = 'OPEN'), 0) AS margin_now,
-                       COALESCE(SUM(margin * GREATEST(1, expiry - entry_at::date)) FILTER (WHERE status = 'OPEN'), 0) AS open_cap_days
-                FROM mispricing_positions""");
+                       COALESCE(SUM((margin / :hc + :buf * strike * lots * lot) * GREATEST(1, expiry - entry_at::date)) FILTER (WHERE status = 'OPEN'), 0) AS open_cap_days,
+                       COALESCE(SUM(margin / :hc + :buf * strike * lots * lot) FILTER (WHERE status = 'OPEN'), 0) AS capital_now
+                FROM mispricing_positions""".replace(":hc", String.valueOf(1 - ETF_HAIRCUT)).replace(":buf", String.valueOf(MTM_BUFFER)));
         int closed = n(a.get("closed")), wins = n(a.get("wins")), open = n(a.get("open"));
         double net = d(a.get("net")), locked = d(a.get("locked"));
         Double annual = annual(net, d(a.get("cap_days")));
@@ -110,15 +120,20 @@ public class Scoreboard {
         m.put("open", open);
         m.put("net", round(net));
         m.put("lockedOpen", round(locked));
-        m.put("capitalNow", round(d(a.get("margin_now"))));
+        m.put("capitalNow", round(d(a.get("capital_now"))));
+        m.put("marginNow", round(d(a.get("margin_now"))));
+        m.put("extraOverEtf", true);   // the per-year figure is earned on top of the ETF the margin and buffer sit in
+        m.put("extraBar", REVERSAL_EXTRA_PCT);
         m.put("annualPct", annual);
         m.put("lockedAnnualPct", lockedAnnual);
-        Gate g = new Gate("4 closed at expiry and 8 weeks; every one positive and over 9%/yr on margin (≈ ETF + arbitrage when the margin is pledged ETF)",
+        Gate g = new Gate("4 closed at expiry and 8 weeks; every one positive and adding over " + REVERSAL_EXTRA_PCT
+                + "%/yr on top of the ETF, on margin (pledged ETF after its 10% haircut) plus a 5% cash buffer for the futures' daily MTM",
                 Math.min(closed, weeks >= 8 ? closed : Math.min(closed, 3)), 4, "closed");
-        boolean pass = closed > 0 && wins == closed && annual != null && annual >= 9;
+        boolean pass = closed > 0 && wins == closed && annual != null && annual >= REVERSAL_EXTRA_PCT;
         boolean stuck = first != null && weeks >= 4 && open == 0 && closed == 0;
         judge(m, first != null, stuck, g, pass, lockedAnnual == null ? null
-                : "Open book locks " + round(locked) + " ≈ " + lockedAnnual + "%/yr on its margin if held to expiry.");
+                : "Open book locks " + round(locked) + " ≈ +" + lockedAnnual + "%/yr on top of the ETF's " + ETF_PCT
+                + "% (capital counted: margin after the ETF haircut plus a 5% MTM cash buffer), if held to expiry.");
         return m;
     }
 
