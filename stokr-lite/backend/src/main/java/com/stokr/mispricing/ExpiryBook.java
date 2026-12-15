@@ -125,6 +125,9 @@ public class ExpiryBook {
     double worstCaseLimit = 2000;
     @Value("${stokr.mispricing.expiry-book.worst-case-range:200}")
     double worstCaseRange = 200;
+    /** When true the rupee cap applies over ±3 sd of the remaining settlement average (the realistic range) instead of the fixed ±worstCaseRange. */
+    @Value("${stokr.mispricing.expiry-book.plausible-range:true}")
+    boolean plausibleRange = true;
     /** Options must be in the money at the projected settlement by at least this share of the index (0.1% ~ 26 NIFTY points). */
     @Value("${stokr.mispricing.expiry-book.min-itm-pct:0.001}")
     double minItmPct = 0.001;
@@ -226,9 +229,10 @@ public class ExpiryBook {
                 use = new Candidate(c.tradeId(), c.at(), c.symbol(), true, c.strike(), c.type(), scr.fill(),
                         Math.min(c.lotsAvailable(), scr.maxLots()), c.lot(), c.projected());
                 // worst case: the whole book with this buy must not lose more than worstCaseLimit at any settlement within ±worstCaseRange
-                int fit = guardLots(heldOf(u, d), use, proj, k, worstCaseLimit, worstCaseRange / scale, worstPct, market.sd());
+                double range = guardRange(market.sd(), scale);
+                int fit = guardLots(heldOf(u, d), use, proj, k, worstCaseLimit, range, worstPct, market.sd());
                 if (fit < 1) why = String.format("would let the book lose more than %s within ±%.0f pts, or %.0f%% of its capital within ±3 sd",
-                        Math.round(worstCaseLimit), worstCaseRange / scale, worstPct * 100);
+                        Math.round(worstCaseLimit), range, worstPct * 100);
                 else if (fit < use.lotsAvailable()) use = new Candidate(use.tradeId(), use.at(), use.symbol(), true, use.strike(), use.type(), use.price(),
                         fit, use.lot(), use.projected());
             }
@@ -265,6 +269,11 @@ public class ExpiryBook {
     }
 
     /** Most lots of {@code c} (up to what it offers) that keep the book's worst settlement result within the limit; 0 if none. */
+    /** Range the rupee cap is checked over: ±3 sd of the remaining average when enabled and known, else the fixed range. */
+    double guardRange(double sd, double scale) {
+        return plausibleRange && !Double.isNaN(sd) ? Math.max(5, 3 * sd) : worstCaseRange / scale;
+    }
+
     static int guardLots(List<double[]> held, Candidate c, double centre, OptionCosts k, double limit, double range) {
         return guardLots(held, c, centre, k, limit, range, 0, Double.NaN);
     }
@@ -742,6 +751,7 @@ public class ExpiryBook {
         rules.put("maxPerPosition", maxPerPosition);
         rules.put("worstCaseLimit", worstCaseLimit);
         rules.put("worstCaseRange", worstCaseRange);
+        rules.put("guardRange", plausibleRange ? "±3 sd of the remaining settlement average" : "±" + worstCaseRange + " pts (scaled)");
         rules.put("minItmPct", minItmPct * 100);
         rules.put("minEdgePct", minEdgePct * 100);
         rules.put("worstPct", worstPct * 100);
