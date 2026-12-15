@@ -570,6 +570,28 @@ def report(days=60):
             for k_, v_ in ws_.items():
                 print(f"   WATCHER {k_}: {v_}"[:1200])
             ebs_ = call("GET", "/api/mispricing/expiry-book?underlying=SENSEX", timeout=60)
+            import re as _re
+            for u_, d_ in (("NIFTY", "2026-12-08"), ("NIFTY", "2026-12-15"), ("SENSEX", "2026-12-10")):
+                try:
+                    fb_ = call("GET", f"/api/mispricing/expiry-book?underlying={u_}&day={d_}", timeout=120)
+                    g_ = {}
+                    for x_ in fb_.get("decisions") or []:
+                        if x_.get("held"):
+                            continue
+                        k_ = _re.sub(r"[0-9.,]+", "#", str(x_.get("note")))[:40]
+                        a_ = g_.setdefault(k_, [0, 0, 0.0, 0])
+                        a_[0] += 1
+                        h_ = x_.get("hindsightPerLot")
+                        if h_ is not None:
+                            a_[3] += 1
+                            a_[2] += h_
+                            if h_ > 0:
+                                a_[1] += 1
+                    print(f"   FILTER AUDIT {u_} {d_} settlement {fb_.get('judgeSettlement')} taken {(fb_.get('summary') or {}).get('taken')} net {(fb_.get('summary') or {}).get('net')}")
+                    for k_, a_ in sorted(g_.items(), key=lambda kv: -kv[1][0]):
+                        print(f"     {k_:40} n {a_[0]:3} judged {a_[3]:3} winners {a_[1]:3} sum/lot {a_[2]:9.0f}")
+                except Exception as e16:
+                    print("   filter audit unavailable", u_, d_, e16)
             print(f"   SENSEX BOOK day {ebs_.get('day')} underlying {ebs_.get('underlying')} rules {ebs_.get('rules', {}).get('capital')} summary {ebs_.get('summary')} live {ebs_.get('liveSettlement')}"[:900])
             print(f"     stress {ebs_.get('stress')} range {ebs_.get('payoffRange')}")
             for p_ in ebs_.get("positions") or []:

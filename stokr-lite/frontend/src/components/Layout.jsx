@@ -14,6 +14,7 @@ const main = [
   { to: '/strategies', label: 'Settings & Risk', icon: '⚙' },
 ];
 const swing = [
+  { to: '/scoreboard', label: 'Scoreboard', icon: '★' },
   { to: '/rotation', label: 'Month-end rotation', icon: '↻' },
   { to: '/mispricing', label: 'Mispricing Monitor', icon: '⚖' },
   { to: '/buybacks', label: 'Buybacks', icon: '↺' },

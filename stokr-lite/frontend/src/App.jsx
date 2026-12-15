@@ -14,6 +14,7 @@ const Rotation = lazy(() => import('./pages/rotation/Rotation'));
 const Mispricing = lazy(() => import('./pages/mispricing/Mispricing'));
 const Positions = lazy(() => import('./pages/positions/Positions'));
 const Buybacks = lazy(() => import('./pages/buybacks/Buybacks'));
+const Scoreboard = lazy(() => import('./pages/scoreboard/Scoreboard'));
 const Backtest = lazy(() => import('./pages/core/Backtest'));
 const StrategySettings = lazy(() => import('./pages/core/StrategySettings'));
 const DataPage = lazy(() => import('./pages/core/Data'));
@@ -46,6 +47,7 @@ export default function App() {
             <Route path="/mispricing" element={<Mispricing />} />
             <Route path="/positions" element={<Positions />} />
             <Route path="/buybacks" element={<Buybacks />} />
+            <Route path="/scoreboard" element={<Scoreboard />} />
             <Route path="/swing" element={<Navigate to="/rotation" replace />} />
             <Route path="/history" element={<Navigate to="/paper" replace />} />
             <Route path="/strategies" element={<StrategySettings />} />

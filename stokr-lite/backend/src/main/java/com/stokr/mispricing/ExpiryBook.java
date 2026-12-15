@@ -751,6 +751,16 @@ public class ExpiryBook {
         if (m != null && "NIFTY".equals(u)) m.watchSymbols(rows.stream().filter(x -> "OPEN".equals(x.get("status"))).map(x -> (String) x.get("symbol")).toList());
         Double settled = rows.stream().map(x -> (Number) x.get("settlement")).filter(java.util.Objects::nonNull).map(Number::doubleValue).findFirst().orElse(null);
         Double centre = settled != null ? settled : projected != null ? projected : spot;
+        // the day's settlement for judging skipped decisions, even when nothing was taken (no position carries it then)
+        Double judge = settled;
+        if (judge == null && (day.isBefore(today) || LocalTime.now(MarketCalendar.IST).isAfter(LocalTime.of(15, 31)))) {
+            try {
+                judge = "NIFTY".equals(u) ? SettlementPrice.proxy(bars, day) : SettlementPrice.proxy(bars, u, day);
+            } catch (Exception e) {
+                log.debug("expiry book judge settlement: {}", e.getMessage());
+            }
+        }
+        out.put("judgeSettlement", judge);
         List<Map<String, Object>> positions = new ArrayList<>(), decisions = new ArrayList<>();
         double used = 0, expo = 0, mtm = 0, net = 0, atCentre = 0;
         int taken = 0, lotsTot = 0, wins = 0, marked = 0;
@@ -774,6 +784,12 @@ public class ExpiryBook {
             v.put("capital", x.get("capital"));
             v.put("entryCharges", x.get("entry_charges"));
             if ("SKIPPED".equals(status)) {
+                // hindsight, once settled: what one lot bought at the recorded price would have made (judges the filters)
+                if (judge != null && x.get("entry_price") instanceof Number ep && ep.doubleValue() > 0 && x.get("lot") instanceof Number lt) {
+                    ExpiryStudy.Scored hs = ExpiryStudy.score((("BUY".equals(x.get("side"))) ? "Buy " : "Sell ") + x.get("strike") + " " + x.get("option_type"),
+                            ep.doubleValue(), 1, lt.intValue(), judge, k);
+                    if (hs != null) v.put("hindsightPerLot", PaperBook.round(hs.net()));
+                }
                 decisions.add(v);
                 continue;
             }
