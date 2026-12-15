@@ -61,12 +61,12 @@ class BuybackCalculatorTest {
     void entitlementIsTheFloorOfTheAcceptance() {
         assertEquals(0.4, BuybackCalculator.baseAcceptance(0.4, 0.2), 1e-9);
         assertEquals(0.6, BuybackCalculator.baseAcceptance(0.4, 0.6), 1e-9);
-        assertEquals(0.30, BuybackCalculator.baseAcceptance(null, null), 1e-9);
-        assertEquals(0.15, BuybackCalculator.floorAcceptance(null), 1e-9);
+        assertEquals(0.20, BuybackCalculator.baseAcceptance(null, null), 1e-9);
+        assertEquals(0.07, BuybackCalculator.floorAcceptance(null), 1e-9);
         var m = BuybackCalculator.evaluate(200, 250, null, null, LocalDate.of(2026, 12, 10), LocalDate.of(2026, 12, 15), null, null);
         assertEquals(true, m.get("acceptanceAssumed"));
         var w = (BuybackCalculator.Scenario) m.get("worst");
-        assertEquals(0.15, w.acceptance(), 1e-9);
+        assertEquals(0.07, w.acceptance(), 1e-9);
         assertEquals(0.20, w.dropPct(), 1e-9);
     }
 

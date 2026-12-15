@@ -534,6 +534,11 @@ def report(days=60):
                 except Exception as e14:
                     print("       replay unavailable", e14)
             print(f"   BUYBACKS summary {bb_.get('summary')} lastRun {bb_.get('lastRun')}")
+            hi_ = call("GET", "/api/buybacks/history", timeout=300)
+            for o_ in hi_.get("offers") or []:
+                c_ = o_.get("check") or {}
+                sc_ = c_.get("scenarios") or {}
+                print(f"     HIST {o_.get('symbol')} rec {o_.get('record_date')} {c_.get('error') or ''} buy {c_.get('buyDay')} @ {c_.get('entry')} exit {c_.get('exitDay')} @ {c_.get('exit')} days {c_.get('daysHeld')} be {c_.get('breakEvenAcceptance')} floor {(sc_.get('floor') or {}).get('net')} plan {(sc_.get('plan') or {}).get('net')} actual {(sc_.get('actual') or {}).get('net')} final {c_.get('final')}"[:400])
         except Exception as e13:
             print("   buybacks: unavailable", e13)
         try:

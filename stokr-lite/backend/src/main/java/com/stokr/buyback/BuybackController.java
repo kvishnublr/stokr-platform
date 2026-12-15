@@ -92,7 +92,7 @@ public class BuybackController {
                 "smallHolderLimit", BuybackCalculator.SMALL_HOLDER_LIMIT,
                 "tax", "Buybacks announced from 1 Apr 2026: capital gains on the gain only (short-term 20% if held under a year). Earlier offers: the whole payout was taxed as dividend. Confirm with a tax adviser before real money.",
                 "charges", "STT 0.1% on the buy and on each sale (tender included), stamp 0.015% on the buy, exchange fees, DP charge per sale",
-                "acceptance", "Expected: our estimate, never below the entitlement ratio (30% assumed when neither is entered), rest sold 10% lower. Worst: only the entitlement accepted (15% assumed), rest sold 20% lower.",
+                "acceptance", "Expected: our estimate, never below the entitlement ratio (20% assumed when neither is entered), rest sold 10% lower. Worst: only the entitlement accepted (7% assumed when not entered), rest sold 20% lower. Recent offers: small-holder entitlement 5-18%, final acceptance 17-25%.",
                 "auto", "Paper: bought automatically 15:15-15:25 on the last trading day before the record date when the expected case pays; the rest sold on the payout day (or 4 trading days after the tender closes) once the acceptance ratio is entered.",
                 "how", "Buy just under 2 lakh worth on the last trading day before the record date, tender all shares, sell the unaccepted ones when they come back."));
         return out;
@@ -131,6 +131,43 @@ public class BuybackController {
         Map<String, Object> m = new LinkedHashMap<>(service.check(jdbc.queryForMap("SELECT * FROM buyback_offers WHERE id = ?", id)));
         m.remove("_at");
         return m;
+    }
+
+    /**
+     * Every offer whose last buy day has passed, replayed on real daily prices (path thinned for a sparkline), with its paper
+     * positions: the History tab and its performance numbers.
+     */
+    @GetMapping("/api/buybacks/history")
+    public Map<String, Object> history() {
+        LocalDate today = LocalDate.now(MarketCalendar.IST);
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Map<String, Object> o : jdbc.queryForList("SELECT * FROM buyback_offers WHERE record_date IS NOT NULL ORDER BY record_date DESC, id DESC")) {
+            LocalDate rec = BuybackService.date(o.get("record_date"));
+            if (!BuybackCalculator.buyBy(rec).isBefore(today)) continue;
+            Map<String, Object> v = new LinkedHashMap<>(o);
+            LocalDate sell = BuybackCalculator.sellDay(BuybackService.date(o.get("close_date")), BuybackService.date(o.get("payout_date")));
+            List<Map<String, Object>> paper = jdbc.queryForList("SELECT * FROM buyback_paper WHERE offer_id = ? ORDER BY id", o.get("id"));
+            v.put("phase", BuybackCalculator.phase(today, rec, sell, paper.isEmpty() ? null : (String) paper.get(paper.size() - 1).get("status")));
+            v.put("buyBy", BuybackCalculator.buyBy(rec).toString());
+            v.put("sellDay", sell == null ? null : sell.toString());
+            v.put("paper", paper);
+            Map<String, Object> c = new LinkedHashMap<>(service.check(o));
+            c.remove("_at");
+            Object path = c.remove("path");
+            if (path instanceof List<?> l && !l.isEmpty()) {
+                int step = Math.max(1, l.size() / 40);
+                List<Object> thin = new ArrayList<>();
+                for (int i = 0; i < l.size(); i += step) thin.add(l.get(i));
+                if (thin.get(thin.size() - 1) != l.get(l.size() - 1)) thin.add(l.get(l.size() - 1));
+                c.put("spark", thin);
+            }
+            v.put("check", c);
+            rows.add(v);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("offers", rows);
+        out.put("paper", summary());
+        return out;
     }
 
     /** Add or update an offer (admin). */

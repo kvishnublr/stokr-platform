@@ -18,7 +18,7 @@ import java.util.Map;
  * only, short-term at 20% when held under a year (earlier buybacks were taxed as dividend on the whole payout, not modelled).
  *
  * <p>Acceptance: the entitlement ratio from the letter of offer is the floor (what is accepted even if every small holder
- * tenders); our estimate is never below it. With neither known the base is a cautious 30% and marked as assumed. After the
+ * tenders); our estimate is never below it. With neither known the base is 20% (recent final small-holder acceptance ran 17-25%) and the floor 7% (recent entitlements 5-18%), both marked as assumed. After the
  * buyback the share usually falls back toward its old price, so the unaccepted shares are assumed sold 10% lower (expected)
  * and 20% lower (worst, with only the entitlement accepted).
  */
@@ -26,7 +26,7 @@ public final class BuybackCalculator {
 
     public static final double SMALL_HOLDER_LIMIT = 200_000;
     static final double STT = 0.001, STAMP = 0.00015, EXCHANGE = 0.0000297, DP = 15.93, STCG = 0.20;
-    static final double ASSUMED_ACCEPTANCE = 0.30, ASSUMED_FLOOR = 0.15, EXPECTED_DROP = 0.10, WORST_DROP = 0.20;
+    static final double ASSUMED_ACCEPTANCE = 0.20, ASSUMED_FLOOR = 0.07, EXPECTED_DROP = 0.10, WORST_DROP = 0.20;
     /** Trading days after the tender closes until the unaccepted shares are back and can be sold, when no payout date is given. */
     static final int RETURN_DAYS = 4;
 

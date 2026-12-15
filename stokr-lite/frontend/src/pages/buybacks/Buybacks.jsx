@@ -9,6 +9,7 @@ import client from '../../api/client';
 import { Empty, Panel, Pill } from '../../components/ui';
 import { inr, num } from '../../lib/format';
 import { PHASE, PositionCard, Timeline, daysTo, pctOf, short, signed, tone } from './shared';
+import History from './History';
 
 const isAdmin = () => {
   try {
@@ -229,14 +230,31 @@ export default function Buybacks() {
   const admin = isAdmin();
   const qc = useQueryClient();
   const [form, setForm] = useState(null);
+  const [tab, setTabState] = useState(() => {
+    try {
+      return localStorage.getItem('stokr-buyback-tab') || 'live';
+    } catch {
+      return 'live';
+    }
+  });
+  const setTab = (t) => {
+    setTabState(t);
+    try {
+      localStorage.setItem('stokr-buyback-tab', t);
+    } catch {
+      /* ignore */
+    }
+  };
   const q = useQuery({ queryKey: ['buybacks'], queryFn: () => client.get('/buybacks').then((r) => r.data), refetchInterval: 30000 });
   const run = useMutation({ mutationFn: () => client.post('/admin/buybacks/run').then((r) => r.data), onSuccess: () => { qc.invalidateQueries({ queryKey: ['buybacks'] }); qc.invalidateQueries({ queryKey: ['buyback-paper'] }); } });
   const d = q.data || {};
   const offers = d.offers || [];
   const s = d.summary || {};
   const count = (ps) => offers.filter((o) => ps.includes(o.phase)).length;
-  const order = ['BUY_DAY', 'BEFORE', 'SELL_DUE', 'HOLDING', 'DATES_MISSING', 'SKIPPED', 'SETTLED', 'MISSED'];
-  const sorted = [...offers].sort((a, b) => order.indexOf(a.phase) - order.indexOf(b.phase));
+  // Live: offers that can still be entered, and positions still held. Everything else is history.
+  const LIVE = ['BUY_DAY', 'BEFORE', 'DATES_MISSING', 'SELL_DUE', 'HOLDING'];
+  const live = offers.filter((o) => LIVE.includes(o.phase)).sort((a, b) => LIVE.indexOf(a.phase) - LIVE.indexOf(b.phase));
+  const pastCount = offers.length - live.length;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -252,7 +270,7 @@ export default function Buybacks() {
         )}
       </div>
 
-      <section className="rounded-3xl p-5 md:p-6 relative overflow-hidden" style={{ color: "#fff", background: 'radial-gradient(700px 240px at 0% 0%, #0ea5e955, transparent 60%), radial-gradient(600px 220px at 100% 100%, #10b98140, transparent 60%), linear-gradient(135deg, #0b1020, #12203a)' }}>
+      {tab === 'live' && <section className="rounded-3xl p-5 md:p-6 relative overflow-hidden" style={{ color: "#fff", background: 'radial-gradient(700px 240px at 0% 0%, #0ea5e955, transparent 60%), radial-gradient(600px 220px at 100% 100%, #10b98140, transparent 60%), linear-gradient(135deg, #0b1020, #12203a)' }}>
         <div className="grid md:grid-cols-4 gap-4">
           {[['1 · Buy', 'Just under ₹2 lakh, on the last trading day before the record date (T+1 settlement). Paper: automatic, 15:15–15:25, only if it pays.'],
             ['2 · Tender', 'Tender all shares in the window. Small shareholders share a reserved 15% of the buyback.'],
@@ -262,23 +280,51 @@ export default function Buybacks() {
           ))}
         </div>
         <div className="text-[11px] mt-4" style={{ color: 'rgba(255,255,255,0.6)' }}>{d.rules?.acceptance} {d.rules?.tax} Charges: {d.rules?.charges}.</div>
-      </section>
+      </section>}
 
       {form && <OfferForm key={form.id || 'new'} initial={form} onDone={() => setForm(null)} />}
 
-      <div className="flex flex-wrap gap-2 text-xs items-center">
-        <Pill tone={count(['BEFORE', 'BUY_DAY']) ? 'green' : 'muted'}>{count(['BEFORE', 'BUY_DAY'])} open to enter</Pill>
-        <Pill tone={count(['HOLDING', 'SELL_DUE']) ? 'accent' : 'muted'}>{count(['HOLDING', 'SELL_DUE'])} held on paper</Pill>
-        <Pill tone="muted">{s.settled ?? 0} settled · {signed(s.net)}</Pill>
-        <Pill tone="muted">{offers.length} tracked</Pill>
-        {d.quoteError && <Pill tone="amber">live prices unavailable: {String(d.quoteError).slice(0, 60)}</Pill>}
-        {d.lastRun && <span className="t-muted ml-auto">auto check: {d.lastRun}</span>}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="mp-tabs">
+          <button type="button" className={`mp-tab ${tab === 'live' ? 'on' : ''}`} onClick={() => setTab('live')}>
+            <span className="relative flex w-2 h-2">{live.length > 0 && <span className="absolute inline-flex h-full w-full rounded-full opacity-75 animate-ping" style={{ background: 'var(--green)' }} />}<span className="relative inline-flex rounded-full w-2 h-2" style={{ background: live.length ? 'var(--green)' : 'var(--muted)' }} /></span>
+            Live <span className="mp-badge" style={{ background: live.length ? 'var(--green)' : 'var(--muted)' }}>{live.length}</span>
+          </button>
+          <button type="button" className={`mp-tab ${tab === 'history' ? 'on' : ''}`} onClick={() => setTab('history')}>
+            History & performance <span className="mp-badge" style={{ background: 'var(--accent)' }}>{pastCount}</span>
+          </button>
+        </div>
+        {tab === 'live' && (
+          <div className="flex flex-wrap gap-2 text-xs items-center">
+            <Pill tone={count(['BEFORE', 'BUY_DAY']) ? 'green' : 'muted'}>{count(['BEFORE', 'BUY_DAY'])} open to enter</Pill>
+            <Pill tone={count(['HOLDING', 'SELL_DUE']) ? 'accent' : 'muted'}>{count(['HOLDING', 'SELL_DUE'])} held on paper</Pill>
+            <Pill tone="muted">{s.settled ?? 0} settled · {signed(s.net)}</Pill>
+            {d.quoteError && <Pill tone="amber">live prices unavailable: {String(d.quoteError).slice(0, 60)}</Pill>}
+          </div>
+        )}
+        {d.lastRun && <span className="text-xs t-muted ml-auto">auto check: {d.lastRun}</span>}
       </div>
       {run.data && <div className="text-xs t-muted">Check: {(run.data.done || []).join('; ') || 'nothing due'}</div>}
 
-      {q.isLoading ? <Panel><Empty>Loading…</Empty></Panel> : !offers.length ? <Panel><Empty>No buybacks tracked yet.{admin ? ' Add one from its letter of offer.' : ''}</Empty></Panel> : (
+      {tab === 'history' ? <History /> : q.isLoading ? <Panel><Empty>Loading…</Empty></Panel> : !live.length ? (
+        <section className="rounded-3xl p-8 md:p-10 text-center relative overflow-hidden mp-up" style={{ background: 'var(--panel)', border: '1px dashed var(--panel-border)' }}>
+          <div className="absolute inset-0 opacity-60" style={{ background: 'radial-gradient(500px 200px at 50% 0%, var(--accent-soft), transparent 70%)' }} />
+          <div className="relative">
+            <div className="mx-auto w-14 h-14 rounded-2xl flex items-center justify-center text-2xl" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>⏳</div>
+            <div className="text-xl font-black t-text mt-3">No buyback open to enter right now</div>
+            <div className="text-sm t-muted mt-1 max-w-xl mx-auto">
+              An offer shows up here from the day it is added until its last buy day (the trading day before the record date), and stays while a paper position is held.
+              {admin ? ' Add new ones from the letter of offer as they are announced.' : ''}
+            </div>
+            <div className="flex flex-wrap justify-center gap-2 mt-4">
+              <button type="button" className="btn btn-primary text-xs" onClick={() => setTab('history')}>See how the last {pastCount} offers did →</button>
+              {admin && <button type="button" className="btn text-xs" onClick={() => setForm(EMPTY)}>+ Add buyback</button>}
+            </div>
+          </div>
+        </section>
+      ) : (
         <div className="grid xl:grid-cols-2 gap-4 items-start">
-          {sorted.map((o) => <Offer key={o.id} o={o} admin={admin} onEdit={(x) => { setForm(fromOffer(x)); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />)}
+          {live.map((o) => <Offer key={o.id} o={o} admin={admin} onEdit={(x) => { setForm(fromOffer(x)); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />)}
         </div>
       )}
     </div>

@@ -213,6 +213,28 @@ public class BuybackService {
             List<Map<String, Object>> path = new ArrayList<>();
             for (Bar b : bars) path.add(Map.of("d", b.time().toLocalDate().toString(), "close", b.close()));
             m.put("path", path);
+            // the same trade under each acceptance we can name: the entitlement floor (everyone tendered), the plan, the result
+            Double ent = dbl(o.get("entitlement_small"));
+            Map<String, Object> sc = new LinkedHashMap<>();
+            sc.put("floor", BuybackCalculator.settle("floor", n, entry.close(), bb, BuybackCalculator.floorAcceptance(ent), exit.close()));
+            sc.put("plan", BuybackCalculator.settle("plan", n, entry.close(), bb, BuybackCalculator.baseAcceptance(ent, dbl(o.get("est_acceptance_small"))), exit.close()));
+            if (actual != null) sc.put("actual", s);
+            m.put("scenarios", sc);
+            m.put("floorAssumed", ent == null);
+            // acceptance at which the trade breaks even, given the real exit price
+            double breakEven = Double.NaN;
+            for (int i = 0; i <= 100; i++) {
+                if (BuybackCalculator.settle("be", n, entry.close(), bb, i / 100.0, exit.close()).net() >= 0) {
+                    breakEven = i / 100.0;
+                    break;
+                }
+            }
+            m.put("breakEvenAcceptance", Double.isNaN(breakEven) ? null : breakEven);
+            double low = entry.close();
+            for (Bar b : bars) if (b.time().toLocalDate().isAfter(entry.time().toLocalDate()) && !b.time().toLocalDate().isAfter(exit.time().toLocalDate())) low = Math.min(low, b.close());
+            m.put("worstDipPct", BuybackCalculator.round((low - entry.close()) / entry.close() * 100));
+            m.put("capital", BuybackCalculator.round(n * entry.close()));
+            m.put("daysHeld", java.time.temporal.ChronoUnit.DAYS.between(entry.time().toLocalDate(), exit.time().toLocalDate()));
         } catch (Exception e) {
             m.put("error", e.getMessage());
         }
