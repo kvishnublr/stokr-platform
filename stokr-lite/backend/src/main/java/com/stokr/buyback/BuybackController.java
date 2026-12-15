@@ -178,22 +178,24 @@ public class BuybackController {
         Object[] vals = {str(b, "symbol").toUpperCase(), str(b, "company"), b.getOrDefault("exchange", "NSE"), num(b.get("buybackPrice")),
                 lng(b.get("offerShares")), num(b.get("offerSizeCr")), date(b.get("recordDate")), date(b.get("openDate")), date(b.get("closeDate")),
                 date(b.get("payoutDate")), b.get("reservedPct") == null || String.valueOf(b.get("reservedPct")).isBlank() ? 15.0 : num(b.get("reservedPct")), ent,
-                est, act, b.getOrDefault("status", "ANNOUNCED"), Boolean.TRUE.equals(b.get("verified")), blank(b.get("sourceUrl")), blank(b.get("notes"))};
+                est, act, b.getOrDefault("status", "ANNOUNCED"), Boolean.TRUE.equals(b.get("verified")), blank(b.get("sourceUrl")), blank(b.get("notes")), date(b.get("announceDate"))};
         if (num(b.get("buybackPrice")) == null || num(b.get("buybackPrice")) <= 0) throw new IllegalArgumentException("buybackPrice is required");
         if (id == null || String.valueOf(id).isBlank()) {
             jdbc.update("""
                     INSERT INTO buyback_offers (symbol, company, exchange, buyback_price, offer_shares, offer_size_cr, record_date, open_date,
-                        close_date, payout_date, reserved_pct, entitlement_small, est_acceptance_small, actual_acceptance, status, verified, source_url, notes)
-                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", vals);
+                        close_date, payout_date, reserved_pct, entitlement_small, est_acceptance_small, actual_acceptance, status, verified, source_url, notes,
+                        announce_date)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", vals);
         } else {
             Object[] withId = java.util.Arrays.copyOf(vals, vals.length + 1);
             withId[vals.length] = Long.parseLong(String.valueOf(id));
             jdbc.update("""
                     UPDATE buyback_offers SET symbol=?, company=?, exchange=?, buyback_price=?, offer_shares=?, offer_size_cr=?, record_date=?, open_date=?,
                         close_date=?, payout_date=?, reserved_pct=?, entitlement_small=?, est_acceptance_small=?, actual_acceptance=?, status=?, verified=?,
-                        source_url=?, notes=? WHERE id=?""", withId);
+                        source_url=?, notes=?, announce_date=? WHERE id=?""", withId);
             service.run(false);   // a newly entered acceptance may settle a position whose sell day has passed
         }
+        service.clearChecks();
         return Map.of("ok", true);
     }
 
@@ -203,6 +205,7 @@ public class BuybackController {
         Double acc = fraction(b.get("acceptance"));
         if (acc == null || acc <= 0 || acc > 1) throw new IllegalArgumentException("acceptance must be between 0 and 1 (or 0-100%)");
         jdbc.update("UPDATE buyback_offers SET actual_acceptance = ? WHERE id = ?", acc, id);
+        service.clearChecks();
         return Map.of("ok", true, "run", service.run(false));
     }
 

@@ -56,6 +56,11 @@ public class BuybackService {
         this.zerodha = zerodha;
     }
 
+    /** Forget cached replays (an offer was edited). */
+    public void clearChecks() {
+        checks.clear();
+    }
+
     public String lastRun() {
         return lastRun;
     }
@@ -184,7 +189,9 @@ public class BuybackService {
         try {
             String tok = token((String) o.get("symbol"));
             LocalDate to = sell != null && sell.plusDays(10).isBefore(today) ? sell.plusDays(10) : today;
-            List<Bar> bars = history.fetchToken(tok, "day", buy.minusDays(30), to);
+            LocalDate ann = date(o.get("announce_date"));
+            LocalDate from = ann != null && ann.minusDays(5).isBefore(buy.minusDays(30)) ? ann.minusDays(5) : buy.minusDays(30);
+            List<Bar> bars = history.fetchToken(tok, "day", from, to);
             Bar entry = null, exit = null;
             for (Bar b : bars) {
                 LocalDate d = b.time().toLocalDate();
@@ -235,10 +242,68 @@ public class BuybackService {
             m.put("worstDipPct", BuybackCalculator.round((low - entry.close()) / entry.close() * 100));
             m.put("capital", BuybackCalculator.round(n * entry.close()));
             m.put("daysHeld", java.time.temporal.ChronoUnit.DAYS.between(entry.time().toLocalDate(), exit.time().toLocalDate()));
+            m.put("strategies", strategies(bars, ann, entry, exit, bb, acc));
         } catch (Exception e) {
             m.put("error", e.getMessage());
         }
         checks.put(id, m);
+        return m;
+    }
+
+    /** Spend no more than this at the announcement, so the run-up into the record date rarely pushes the holding past 2 lakh. */
+    static final double EARLY_BUDGET = 170_000;
+
+    /**
+     * The same offer traded three ways on real daily closes: LAST_DAY buys the day before the record date and tenders (the
+     * classic); EARLY buys at the close of the first trading day after the announcement and tenders (trimming on the last day
+     * whatever would take the holding past 2 lakh); RUNUP buys at the same announcement close and sells everything on the last
+     * day before the record date, never tendering (it keeps the run-up and avoids the fall after the record date).
+     */
+    static Map<String, Object> strategies(List<Bar> bars, LocalDate ann, Bar last, Bar exit, double bb, double acc) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        LocalDate lastDay = last.time().toLocalDate(), exitDay = exit.time().toLocalDate();
+        int n = BuybackCalculator.shares(last.close());
+        BuybackCalculator.Scenario a = BuybackCalculator.settle("LAST_DAY", n, last.close(), bb, acc, exit.close());
+        out.put("LAST_DAY", leg(a, lastDay, last.close(), exitDay, exit.close(), n, n * last.close()));
+        Bar early = null;
+        if (ann != null) for (Bar b : bars) if (b.time().toLocalDate().isAfter(ann)) {
+            early = b;
+            break;
+        }
+        if (early == null || !early.time().toLocalDate().isBefore(lastDay)) {
+            out.put("note", ann == null ? "announcement date not entered" : "announced too close to the record date for an early entry");
+            return out;
+        }
+        double e = early.close();
+        int n0 = (int) Math.floor(EARLY_BUDGET / e);
+        int keep = Math.min(n0, BuybackCalculator.shares(last.close()));
+        BuybackCalculator.Scenario tender = BuybackCalculator.settle("EARLY", keep, e, bb, acc, exit.close());
+        double net = tender.net(), gross = tender.gross(), charges = tender.charges(), tax = tender.tax();
+        if (n0 > keep) {   // trim to stay a small shareholder on the record date
+            BuybackCalculator.Scenario trim = BuybackCalculator.settle("trim", n0 - keep, e, bb, 0, last.close());
+            net += trim.net(); gross += trim.gross(); charges += trim.charges(); tax += trim.tax();
+        }
+        double cost = n0 * e;
+        out.put("EARLY", leg(new BuybackCalculator.Scenario("EARLY", acc, tender.dropPct(), tender.accepted(), BuybackCalculator.round(gross),
+                BuybackCalculator.round(charges), BuybackCalculator.round(tax), BuybackCalculator.round(net), BuybackCalculator.round(net / cost * 100)),
+                early.time().toLocalDate(), e, exitDay, exit.close(), n0, cost));
+        BuybackCalculator.Scenario r = BuybackCalculator.settle("RUNUP", n0, e, bb, 0, last.close());
+        out.put("RUNUP", leg(r, early.time().toLocalDate(), e, lastDay, last.close(), n0, cost));
+        return out;
+    }
+
+    private static Map<String, Object> leg(BuybackCalculator.Scenario s, LocalDate in, double inPx, LocalDate outDay, double outPx, int n, double cost) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("in", in.toString());
+        m.put("entry", inPx);
+        m.put("out", outDay.toString());
+        m.put("exit", outPx);
+        m.put("shares", n);
+        m.put("capital", BuybackCalculator.round(cost));
+        m.put("days", java.time.temporal.ChronoUnit.DAYS.between(in, outDay));
+        m.put("net", s.net());
+        m.put("returnPct", s.returnPct());
+        m.put("accepted", s.accepted());
         return m;
     }
 
