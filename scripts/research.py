@@ -603,7 +603,7 @@ def report(days=60):
                     rs_[k_] = rs_.get(k_, 0) + 1
             print(f"     skipped {sum(rs_.values())}: {sorted(rs_.items(), key=lambda kv: -kv[1])[:12]}")
             print(f"     history {ebs_.get('history')}")
-            for u_, d_, pr_ in (("SENSEX", "2026-12-10", "false"), ("NIFTY", "2026-12-08", "false"), ("SENSEX", "2026-12-10", "true"), ("NIFTY", "2026-12-08", "true")):
+            for u_, d_, pr_ in (("SENSEX", "2026-12-10", "false"), ("NIFTY", "2026-12-08", "false"), ("SENSEX", "2026-12-10", "true"), ("NIFTY", "2026-12-08", "true"), ("NIFTY", "2026-12-15", "false"), ("NIFTY", "2026-12-15", "true")):
                 rr_ = call("GET", f"/api/mispricing/expiry-book/rerun?underlying={u_}&day={d_}&plausibleRange={pr_}", timeout=180)
                 print(f"   RERUN-MODE {u_} plausibleRange={pr_} guard {(rr_.get('after') or {}).get('guardRange')}")
                 a_ = rr_.get("after") or {}
@@ -619,6 +619,13 @@ def report(days=60):
                         print(f"   EDGE-PCT {ep_}% {u_} {d_} settle {rr_.get('settlement')} positions {a_.get('positions')} capital {a_.get('capital')} net {a_.get('net')} worst {a_.get('worstWithinRange')}")
                     except Exception as e17:
                         print("   EDGE-PCT unavailable", u_, d_, ep_, e17)
+            try:
+                sb_ = call("GET", "/api/scoreboard", timeout=60)
+                rows_ = sb_.get("strategies") or []
+                for r_ in rows_ or []:
+                    print(f"   SCOREBOARD {r_.get('key')} verdict {r_.get('verdict')} net {r_.get('net')} annual {r_.get('annualPct')} gate {(r_.get('gate') or {}).get('have')}/{(r_.get('gate') or {}).get('need')} {(r_.get('gate') or {}).get('unit')} | {r_.get('why')}"[:400])
+            except Exception as e18:
+                print("   SCOREBOARD unavailable", e18)
             enb_ = call("GET", "/api/mispricing/expiry-book?underlying=NIFTY&day=2026-12-08", timeout=60)
             print(f"   NIFTY 8 DEC REPLAY summary {enb_.get('summary')} stress {enb_.get('stress')} range {enb_.get('payoffRange')}"[:900])
             for p_ in enb_.get("positions") or []:
