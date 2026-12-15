@@ -161,11 +161,23 @@ public class ExpiryBook {
         });
     }
 
-    /** The realistic screen (version F): spread and quote-age filters, edge 3x the spread and 2% of the price, half the depth. */
+    /**
+     * Edge needed as a share of the option's price. Was 2%: the filter audit (8 Dec NIFTY, 10 Dec SENSEX) found it blocked
+     * 18 options of which 12 won (+2.5k per lot in total), mostly expensive deep in-the-money ones where 2% of the price is
+     * several points; the 3x-spread rule, which did block losers, stays.
+     */
+    @Value("${stokr.mispricing.expiry-book.min-edge-pct:0.01}")
+    double minEdgePct = 0.01;
+
+    /** The realistic screen (version F): spread and quote-age filters, edge 3x the spread and {@code minEdgePct} of the price, half the depth. */
     ExpiryRealism.Strict strict() {
+        return strict(null);
+    }
+
+    ExpiryRealism.Strict strict(Double edgePct) {
         ExpiryRealism.Strict d = ExpiryRealism.Strict.defaults();
         return new ExpiryRealism.Strict(capital, maxPerPosition, 100_000, d.maxSpreadPct(), d.minSpreadAbs(), d.maxQuoteAgeMs(),
-                d.minEdgeToSpread(), d.minEdgePct(), d.depthShare(), d.tick(), minItmPct, true, worstPct);
+                d.minEdgeToSpread(), edgePct != null ? edgePct : minEdgePct, d.depthShare(), d.tick(), minItmPct, true, worstPct);
     }
 
     /** Called by the monitor for every filled settlement-window paper trade, with the book it was bought from. */
@@ -566,6 +578,11 @@ public class ExpiryBook {
 
     /** As above; {@code plausibleRange} applies the rupee cap over ±3 sd of the remaining average instead of the fixed range. */
     public Map<String, Object> rerun(String u, LocalDate d, boolean plausibleRange) {
+        return rerun(u, d, plausibleRange, null);
+    }
+
+    /** As above with the edge-to-price filter set to {@code edgePct} (null = the live setting), to compare settings on a past day. */
+    public Map<String, Object> rerun(String u, LocalDate d, boolean plausibleRange, Double edgePct) {
         MispricingMonitor m = monitor.getIfAvailable();
         OptionCosts k = m != null ? m.costs() : OptionCosts.defaults();
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM expiry_positions WHERE day = ? AND underlying = ? ORDER BY entered_at, id", Date.valueOf(d), u);
@@ -598,7 +615,7 @@ public class ExpiryBook {
         }
         DayState st = new DayState();
         Rules r = rules();
-        ExpiryRealism.Strict strict = strict();
+        ExpiryRealism.Strict strict = strict(edgePct);
         List<double[]> held = new ArrayList<>();
         List<Map<String, Object>> taken = new ArrayList<>();
         Map<String, Integer> reasons = new LinkedHashMap<>();
@@ -690,6 +707,7 @@ public class ExpiryBook {
         after.put("trades", taken);
         after.put("skipReasons", reasons);
         after.put("spreadAssumed", assumed);
+        after.put("minEdgePct", strict.minEdgePct() * 100);
         after.put("guardRange", plausibleRange ? "±3 sd of the remaining average" : "±" + worstCaseRange + " pts (scaled)");
         after.put("note", "NIFTY from recorded fills and minute quotes; others from stored decisions (quantity shown not stored: up to 10 lots assumed, halved by the depth rule)");
         out.put("after", after);
@@ -725,9 +743,10 @@ public class ExpiryBook {
         rules.put("worstCaseLimit", worstCaseLimit);
         rules.put("worstCaseRange", worstCaseRange);
         rules.put("minItmPct", minItmPct * 100);
+        rules.put("minEdgePct", minEdgePct * 100);
         rules.put("worstPct", worstPct * 100);
         rules.put("fills", "ask + 1 tick + 25% of the spread (50% over 150 pts in the money)");
-        rules.put("filters", "spread <= 1% of price, quote <= 3 s old, edge >= 3x spread and >= 2% of price after charges, at most half the quantity shown");
+        rules.put("filters", "spread <= 1% of price, quote <= 3 s old, edge >= 3x spread and >= " + (minEdgePct * 100) + "% of price after charges, at most half the quantity shown");
         out.put("rules", rules);
         out.put("day", day.toString());
         out.put("underlying", u);

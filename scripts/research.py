@@ -611,6 +611,14 @@ def report(days=60):
                 for t_ in a_.get("trades") or []:
                     print(f"       {t_}")
                 print(f"       reasons {a_.get('skipReasons')}"[:900])
+            for u_, d_ in (("NIFTY", "2026-12-08"), ("SENSEX", "2026-12-10"), ("NIFTY", "2026-12-15")):
+                for ep_ in (2, 1, 0.5):
+                    try:
+                        rr_ = call("GET", f"/api/mispricing/expiry-book/rerun?underlying={u_}&day={d_}&minEdgePct={ep_}", timeout=180)
+                        a_ = rr_.get("after") or {}
+                        print(f"   EDGE-PCT {ep_}% {u_} {d_} settle {rr_.get('settlement')} positions {a_.get('positions')} capital {a_.get('capital')} net {a_.get('net')} worst {a_.get('worstWithinRange')}")
+                    except Exception as e17:
+                        print("   EDGE-PCT unavailable", u_, d_, ep_, e17)
             enb_ = call("GET", "/api/mispricing/expiry-book?underlying=NIFTY&day=2026-12-08", timeout=60)
             print(f"   NIFTY 8 DEC REPLAY summary {enb_.get('summary')} stress {enb_.get('stress')} range {enb_.get('payoffRange')}"[:900])
             for p_ in enb_.get("positions") or []:
