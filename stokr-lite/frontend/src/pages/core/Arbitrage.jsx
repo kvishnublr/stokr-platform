@@ -51,6 +51,8 @@ export default function Arbitrage() {
         )}
       </div>
 
+      <YieldHistory />
+
       <Positions title="Open positions" rows={data.open || []} open />
       <Positions title="Closed positions" rows={data.closed || []} />
     </div>
@@ -76,6 +78,48 @@ function Positions({ title, rows, open }) {
               </tr>
             ))}</tbody>
           </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Day by day: the best yield the scanner saw, the best that fitted the capital, and what capital the threshold needed. */
+function YieldHistory() {
+  const { data } = useQuery({ queryKey: ['arbitrage-history'], queryFn: () => client.get('/arbitrage/history?days=30').then((r) => r.data), refetchInterval: 300000 });
+  if (!data) return null;
+  const days = data.days || [];
+  return (
+    <div className="card-crystal p-5 mb-5 min-w-0">
+      <h3 className="font-bold text-slate-800">Yield history</h3>
+      <p className="text-sm text-slate-500 mt-1">
+        Every scan is recorded. "Fits" means one lot fits the per-position cap of {inr(data.maxPositionCapital)} (capital {inr(data.capital)}).
+        The liquid ETF earns about 6.5%/yr; the entry threshold is {data.threshold}%/yr.
+      </p>
+      {!days.length ? <p className="text-sm text-slate-500 mt-3">No scans recorded yet: the first appear within 5 minutes in market hours.</p> : (
+        <div className="overflow-x-auto mt-3">
+          <table className="table-crystal w-full text-xs">
+            <thead><tr><th>Day</th><th className="text-right">Scans</th><th className="text-right">Best %/yr</th><th className="text-right">Median best</th><th className="text-right">Best that fits</th><th className="text-right">Median fits</th><th className="text-right">Scans fit &gt; ETF</th><th className="text-right">Scans fit &gt; threshold</th><th className="text-right">Smallest lot at threshold</th></tr></thead>
+            <tbody>{days.map((d) => (
+              <tr key={d.day}>
+                <td>{String(d.day).slice(0, 10)}</td><td className="text-right">{d.scans}</td>
+                <td className="text-right font-semibold">{num(d.best)}</td><td className="text-right">{num(d.median_best)}</td>
+                <td className={`text-right font-semibold ${pnlClass((d.best_fit ?? 0) - 6.5)}`}>{d.best_fit == null ? '—' : num(d.best_fit)}</td>
+                <td className="text-right">{d.median_best_fit == null ? '—' : num(d.median_best_fit)}</td>
+                <td className="text-right">{d.scans_fit_above_etf}/{d.scans}</td><td className="text-right">{d.scans_fit_above_threshold}/{d.scans}</td>
+                <td className="text-right">{d.min_capital_at_threshold == null ? '—' : inr(d.min_capital_at_threshold)}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>
+      )}
+      {(data.leaders || []).length > 0 && (
+        <div className="flex flex-wrap gap-2 mt-3 text-xs">
+          {data.leaders.map((l) => (
+            <span key={l.symbol} className="px-2 py-1 rounded-lg" style={{ background: 'var(--panel-2)' }}>
+              <b>{l.symbol}</b> {num(l.avg)}%/yr avg · seen {l.seen}× · lot {inr(l.lot_capital)}{l.ever_fit ? '' : ' (too big)'}
+            </span>
+          ))}
         </div>
       )}
     </div>

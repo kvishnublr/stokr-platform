@@ -17,4 +17,9 @@ public class ArbitrageController {
     public Map<String, Object> status() {
         return arbitrage.status();
     }
+
+    @GetMapping("/api/arbitrage/history")
+    public Map<String, Object> history(@org.springframework.web.bind.annotation.RequestParam(defaultValue = "30") int days) {
+        return arbitrage.history(days);
+    }
 }

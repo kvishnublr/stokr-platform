@@ -124,6 +124,7 @@ public class ArbitrageService {
                     ChronoUnit.DAYS.between(today, f.expiry()), lots >= 1));
         }
         ops.sort(Comparator.comparingDouble(ArbMath.Opportunity::annualPct).reversed());
+        record(ops, now);
 
         String block = killSwitch.isActive() ? "Kill switch is active" : now.toLocalTime().isAfter(LAST_ENTRY) ? "After 15:00" : null;
         int opened = 0;
@@ -153,7 +154,63 @@ public class ArbitrageService {
         s.put("affordableAboveThreshold", ops.stream().filter(o -> o.affordable() && o.annualPct() >= minNetAnnualPct).count());
         s.put("openedThisScan", opened);
         s.put("top", ops.subList(0, Math.min(25, ops.size())));
+        s.put("bestFit", ops.stream().filter(ArbMath.Opportunity::affordable).findFirst().orElse(null));
+        s.put("cheapestAboveThreshold", ops.stream().filter(o -> o.annualPct() >= minNetAnnualPct)
+                .min(Comparator.comparingDouble(o -> o.capital() / Math.max(1, o.lots()))).orElse(null));
+        s.put("capitalPerPosition", capital * maxPositionPct / 100);
         lastScan = s;
+    }
+
+    /** Keeps the best 15 by yield and the best one that fits the capital; trims rows older than 180 days once a day. */
+    private void record(List<ArbMath.Opportunity> ops, LocalDateTime now) {
+        try {
+            List<ArbMath.Opportunity> keep = new ArrayList<>(ops.subList(0, Math.min(15, ops.size())));
+            ops.stream().filter(ArbMath.Opportunity::affordable).findFirst().filter(o -> !keep.contains(o)).ifPresent(keep::add);
+            List<Object[]> rows = new ArrayList<>();
+            for (ArbMath.Opportunity o : keep) {
+                rows.add(new Object[]{Timestamp.valueOf(now), o.symbol(), o.futSymbol(), java.sql.Date.valueOf(o.expiry()), (int) o.daysToExpiry(), o.lotSize(),
+                        round(o.capital() / Math.max(1, o.lots())), o.basisPct(), o.netPct(), o.annualPct(), o.affordable()});
+            }
+            jdbc.batchUpdate("INSERT INTO arb_scan_log (at, symbol, fut_symbol, expiry, days, lot_size, lot_capital, basis_pct, net_pct, annual_pct, affordable) "
+                    + "VALUES (?,?,?,?,?,?,?,?,?,?,?)", rows);
+            if (now.toLocalTime().isBefore(LocalTime.of(9, 26))) jdbc.update("DELETE FROM arb_scan_log WHERE at < ?", Timestamp.valueOf(now.minusDays(180)));
+        } catch (Exception e) {
+            log.debug("arb scan log: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Day by day: how many scans ran, the best yield seen, the best that fit the capital, how often the best affordable one
+     * beat the liquid ETF (6.5%) and the entry threshold, and the smallest capital that would have reached the threshold.
+     */
+    public Map<String, Object> history(int days) {
+        LocalDate from = LocalDate.now(MarketCalendar.IST).minusDays(Math.max(1, days));
+        List<Map<String, Object>> byDay = jdbc.queryForList("""
+                WITH per_scan AS (
+                  SELECT at, max(annual_pct) AS best, max(annual_pct) FILTER (WHERE affordable) AS best_fit,
+                         min(lot_capital) FILTER (WHERE annual_pct >= ?) AS min_capital_at_threshold
+                  FROM arb_scan_log WHERE at >= ? GROUP BY at)
+                SELECT at::date AS day, count(*) AS scans, round(max(best)::numeric, 2) AS best,
+                       round(max(best_fit)::numeric, 2) AS best_fit,
+                       round((percentile_cont(0.5) WITHIN GROUP (ORDER BY best))::numeric, 2) AS median_best,
+                       round((percentile_cont(0.5) WITHIN GROUP (ORDER BY best_fit))::numeric, 2) AS median_best_fit,
+                       count(*) FILTER (WHERE best_fit >= 6.5) AS scans_fit_above_etf,
+                       count(*) FILTER (WHERE best_fit >= ?) AS scans_fit_above_threshold,
+                       count(*) FILTER (WHERE best >= ?) AS scans_any_above_threshold,
+                       round(min(min_capital_at_threshold)::numeric, 0) AS min_capital_at_threshold
+                FROM per_scan GROUP BY 1 ORDER BY 1 DESC""", minNetAnnualPct, Timestamp.valueOf(from.atStartOfDay()), minNetAnnualPct, minNetAnnualPct);
+        List<Map<String, Object>> leaders = jdbc.queryForList("""
+                SELECT symbol, count(*) AS seen, round(max(annual_pct)::numeric, 2) AS best, round(avg(annual_pct)::numeric, 2) AS avg,
+                       round(min(lot_capital)::numeric, 0) AS lot_capital, bool_or(affordable) AS ever_fit
+                FROM arb_scan_log WHERE at >= ? AND annual_pct >= ? GROUP BY symbol ORDER BY count(*) DESC, max(annual_pct) DESC LIMIT 15""",
+                Timestamp.valueOf(from.atStartOfDay()), minNetAnnualPct);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("threshold", minNetAnnualPct);
+        m.put("capital", settings.risk().capital());
+        m.put("maxPositionCapital", settings.risk().capital() * maxPositionPct / 100);
+        m.put("days", byDay);
+        m.put("leaders", leaders);
+        return m;
     }
 
     private boolean tight(KiteQuoteClient.Raw r) {

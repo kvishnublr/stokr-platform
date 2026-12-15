@@ -338,6 +338,20 @@ def report(days=60):
         for o in (sc.get("top") or [])[:10]:
             print(f"   {o['symbol']:12} {o['futSymbol']:22} {o['daysToExpiry']:>3}d basis {o['basisPct']:>5}% net {o['netPct']:>5}% "
                   f"= {o['annualPct']:>6}%/yr lots {o['lots']} capital {o['capital']:,.0f}{'' if o['affordable'] else ' (over capital)'}")
+        bf_, ch_ = sc.get("bestFit") or {}, sc.get("cheapestAboveThreshold") or {}
+        print(f"   per-position cap {sc.get('capitalPerPosition')} | best that fits: {bf_.get('symbol')} {bf_.get('annualPct')}%/yr capital {bf_.get('capital')} "
+              f"| cheapest above threshold: {ch_.get('symbol')} {ch_.get('annualPct')}%/yr one lot ~{(ch_.get('capital') or 0) / max(1, ch_.get('lots') or 1):,.0f}")
+        try:
+            ah_ = call("GET", "/api/arbitrage/history?days=30")
+            print(f"   ARB HISTORY threshold {ah_.get('threshold')} capital {ah_.get('capital')} per position {ah_.get('maxPositionCapital')}")
+            for d_ in ah_.get("days") or []:
+                print(f"     {d_.get('day')} scans {d_.get('scans')} best {d_.get('best')} bestFit {d_.get('best_fit')} median best {d_.get('median_best')} "
+                      f"median fit {d_.get('median_best_fit')} fit>ETF {d_.get('scans_fit_above_etf')} fit>thr {d_.get('scans_fit_above_threshold')} "
+                      f"any>thr {d_.get('scans_any_above_threshold')} min capital@thr {d_.get('min_capital_at_threshold')}")
+            for l_ in ah_.get("leaders") or []:
+                print(f"     leader {l_.get('symbol')} seen {l_.get('seen')} best {l_.get('best')} avg {l_.get('avg')} lot capital {l_.get('lot_capital')} fit {l_.get('ever_fit')}")
+        except Exception as e15:
+            print("   arb history unavailable", e15)
         for p in arb.get("closed") or []:
             print(f"   closed {p['symbol']} {p['entered_at']} -> {p['exited_at']} net {p['net_pnl']} {p['exit_reason']}")
     except Exception as e:
