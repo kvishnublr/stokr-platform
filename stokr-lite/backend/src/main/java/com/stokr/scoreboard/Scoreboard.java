@@ -30,6 +30,9 @@ public class Scoreboard {
     private final JdbcTemplate jdbc;
     private final RotationService rotation;
 
+    @org.springframework.beans.factory.annotation.Value("${stokr.mispricing.expiry-book.enabled:false}")
+    boolean expiryBookEnabled = false;
+
     /** The evidence and the verdict for one strategy. */
     public record Gate(String rule, int have, int need, String unit) {
     }
@@ -150,6 +153,11 @@ public class Scoreboard {
         boolean pass = net > 0 && winDays * 3 >= traded * 2;
         boolean stuck = observed >= 2 && traded == 0;
         judge(m, observed > 0, stuck, g, pass, stuck ? observed + " expiry days watched, nothing passed the live filters (the replay did trade): see the filter audit." : null);
+        if (!expiryBookEnabled) {
+            m.put("verdict", "RETIRED");
+            m.put("why", "Switched off 15 Dec 2026: replays of 8, 10 and 15 Dec made +1,229 in total while risking about 9,000 per trade. "
+                    + "Not worth the risk. The settlement monitor still records the window, so it can be re-checked later.");
+        }
         return m;
     }
 

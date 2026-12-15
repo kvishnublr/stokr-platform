@@ -13,9 +13,10 @@ const V = {
   COLLECTING: { label: 'Collecting', color: '#0ea5e9', icon: '◔', hint: 'Not enough evidence yet to judge.' },
   STUCK: { label: 'Stuck', color: '#f59e0b', icon: '!', hint: 'Should be trading by now and is not.' },
   NOT_STARTED: { label: 'Not started', color: '#64748b', icon: '○', hint: 'Nothing recorded yet.' },
+  RETIRED: { label: 'Switched off', color: '#94a3b8', icon: '⊘', hint: 'Tested and not worth the risk; kept for the record.' },
   DORMANT: { label: 'Dormant', color: '#64748b', icon: '◌', hint: 'Waits for a rare opportunity; skipping is the right call.' },
 };
-const ORDER = ['STUCK', 'FAILING', 'PASSING', 'COLLECTING', 'NOT_STARTED', 'DORMANT'];
+const ORDER = ['STUCK', 'FAILING', 'PASSING', 'COLLECTING', 'NOT_STARTED', 'DORMANT', 'RETIRED'];
 const signed = (v) => (v == null ? '—' : `${Number(v) > 0 ? '+' : ''}${inr(v)}`);
 const tone = (v) => (v == null || Number(v) === 0 ? 'var(--muted)' : Number(v) > 0 ? 'var(--green)' : 'var(--red)');
 

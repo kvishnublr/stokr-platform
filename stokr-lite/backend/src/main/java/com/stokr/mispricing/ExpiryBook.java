@@ -107,8 +107,9 @@ public class ExpiryBook {
     }
     private LocalDateTime lastBhavRequest;
 
-    @Value("${stokr.mispricing.expiry-book.enabled:true}")
-    boolean enabled = true;
+    /** Off since 15 Dec 2026: the edge after the realism filters was a few hundred rupees a day against ~9k at risk per trade. */
+    @Value("${stokr.mispricing.expiry-book.enabled:false}")
+    boolean enabled = false;
     @Value("${stokr.mispricing.expiry-book.capital:200000}")
     double capital = 200000;
     @Value("${stokr.mispricing.expiry-book.from:15:10}")
