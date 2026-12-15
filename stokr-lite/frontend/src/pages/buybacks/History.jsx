@@ -26,6 +26,7 @@ function pick(c, view) {
 
 // How the offer is traded. Acceptance views only change the two strategies that tender.
 export const STRATS = [
+  ['AUTO', 'Our automatic rule', 'Live rule: buy on the last day only when it pays at 20% accepted with the rest 10% lower (about a 40% gap). Otherwise skip.'],
   ['RUNUP', 'Ride the run-up', 'Buy the day after the announcement, sell everything the day before the record date. Never tender.'],
   ['EARLY', 'Buy early + tender', 'Buy the day after the announcement (₹1.7L, trimmed to stay under ₹2L), tender, sell the rest when it comes back.'],
   ['LAST_DAY', 'Buy last day + tender', 'Classic: buy ₹2L the day before the record date, tender, sell the rest when it comes back.'],
@@ -38,6 +39,7 @@ function legOf(c, view, strat) {
   if (strat === 'LAST_DAY') return { ...s, in: c.buyDay, entry: c.entry, out: c.exitDay, exit: c.exit, days: c.daysHeld, shares: c.shares, capital: c.capital, tender: true };
   const l = c.strategies?.[strat];
   if (!l) return null;
+  if (strat === 'AUTO') return { ...l, acceptance: c.acceptance, tender: l.taken !== false, skipped: l.taken === false };
   if (strat === 'RUNUP') return { ...l, acceptance: 0, tender: false };
   // early + tender: rescale by the acceptance view relative to the one the server used
   return { ...l, acceptance: c.acceptance, tender: true };
@@ -120,7 +122,7 @@ function Spark({ c, o, color, leg }) {
 
 /** The same offer, three ways: a mini bar per strategy. */
 function StratCompare({ c }) {
-  const legs = STRATS.map(([k, label]) => [k, label, k === 'LAST_DAY' ? c.scenarios?.actual?.net ?? c.scenarios?.plan?.net : c.strategies?.[k]?.net]);
+  const legs = STRATS.filter(([k]) => k !== 'AUTO').map(([k, label]) => [k, label, k === 'LAST_DAY' ? c.scenarios?.actual?.net ?? c.scenarios?.plan?.net : c.strategies?.[k]?.net]);
   const max = Math.max(1, ...legs.map((l) => Math.abs(l[2] || 0)));
   return (
     <div className="mt-3 space-y-1.5">
@@ -154,7 +156,7 @@ function HistoryCard({ o, view, strat, i }) {
     );
   }
   const win = s.net > 0;
-  const color = win ? GREEN : RED;
+  const color = s.skipped ? '#64748b' : win ? GREEN : RED;
   const final = c.final;
   return (
     <div className="rounded-3xl overflow-hidden mp-up flex flex-col" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', boxShadow: '0 12px 30px -20px rgba(15,23,42,0.45)', animationDelay: `${i * 60}ms` }}>
@@ -169,8 +171,10 @@ function HistoryCard({ o, view, strat, i }) {
             <div className="text-[11px] t-muted">{o.symbol} · buyback ₹{num(o.buyback_price, 0)} · record {short(o.record_date)}</div>
           </div>
           <div className="text-right">
-            <div className="text-2xl font-black num leading-none" style={{ color }}>{signed(s.net)}</div>
-            <div className="text-[11px] font-bold num mt-1" style={{ color }}>{num(s.returnPct, 2)}% in {s.days}d</div>
+            <div className="text-2xl font-black num leading-none" style={{ color }}>{s.skipped ? 'Skipped' : signed(s.net)}</div>
+            <div className="text-[11px] font-bold num mt-1" style={{ color: s.skipped ? tone(-s.skippedLoss) : color }}>
+              {s.skipped ? (s.skippedLoss < 0 ? `avoided ${inr(-s.skippedLoss)} loss` : `passed up ${signed(s.skippedLoss)}`) : `${num(s.returnPct, 2)}% in ${s.days}d`}
+            </div>
           </div>
         </div>
         <div className="flex flex-wrap gap-1.5 mt-3">
@@ -182,22 +186,22 @@ function HistoryCard({ o, view, strat, i }) {
         <Spark c={c} o={o} color={color} leg={s} />
         <div className="grid grid-cols-3 gap-2 mt-2 text-xs">
           <div className="rounded-xl p-2.5" style={{ background: 'var(--panel-2)' }}>
-            <div className="text-[10px] uppercase font-bold t-muted">Bought {short(s.in)}</div>
+            <div className="text-[10px] uppercase font-bold t-muted">{s.skipped ? 'Would buy' : 'Bought'} {short(s.in)}</div>
             <div className="font-black t-text num">₹{num(s.entry, 2)}</div>
             <div className="text-[10px] t-muted">gap {num(((o.buyback_price - s.entry) / s.entry) * 100, 1)}% · {s.shares} sh</div>
           </div>
           <div className="rounded-xl p-2.5" style={{ background: 'var(--panel-2)' }}>
-            <div className="text-[10px] uppercase font-bold t-muted">{s.tender ? 'Rest sold' : 'Sold all'} {short(s.out)}</div>
+            <div className="text-[10px] uppercase font-bold t-muted">{s.skipped ? 'Would sell' : s.tender ? 'Rest sold' : 'Sold all'} {short(s.out)}</div>
             <div className="font-black t-text num">₹{num(s.exit, 2)}</div>
             <div className="text-[10px] num" style={{ color: tone(s.exit - s.entry) }}>{num(((s.exit - s.entry) / s.entry) * 100, 1)}% vs entry</div>
           </div>
           <div className="rounded-xl p-2.5" style={{ background: 'var(--panel-2)' }}>
             <div className="text-[10px] uppercase font-bold t-muted">Accepted</div>
-            <div className="font-black t-text num">{s.tender ? <>{s.accepted} <span className="text-[10px] t-muted">({num(s.acceptance * 100, 1)}%)</span></> : 'no tender'}</div>
+            <div className="font-black t-text num">{s.skipped ? <span className="text-[11px]">plan {signed(s.planNet)}</span> : s.tender ? <>{s.accepted} <span className="text-[10px] t-muted">({num(s.acceptance * 100, 1)}%)</span></> : 'no tender'}</div>
             <div className="text-[10px] t-muted">worst dip {num(c.worstDipPct, 1)}%</div>
           </div>
         </div>
-        {strat === 'LAST_DAY' ? <AcceptanceGauge c={c} o={o} /> : <StratCompare c={c} />}
+        {strat === 'LAST_DAY' || strat === 'AUTO' ? <AcceptanceGauge c={c} o={o} /> : <StratCompare c={c} />}
         <button type="button" className="text-[11px] font-bold mt-3 self-start" style={{ color: 'var(--accent)' }} onClick={() => setOpen((v) => !v)}>{open ? 'Hide details' : 'All three views & notes'}</button>
         {open && (
           <div className="mt-2 space-y-2">
@@ -225,7 +229,7 @@ function HistoryCard({ o, view, strat, i }) {
 
 export default function History() {
   const [view, setView] = useState('known');
-  const [strat, setStrat] = useState('RUNUP');
+  const [strat, setStrat] = useState('AUTO');
   const q = useQuery({ queryKey: ['buyback-history'], queryFn: () => client.get('/buybacks/history').then((r) => r.data), staleTime: 300000 });
   const offers = q.data?.offers || [];
   const paper = (offers || []).flatMap((o) => (o.paper || []).filter((p) => p.status === 'SETTLED').map((p) => ({ ...p, company: o.company, symbol: o.symbol, exchange: o.exchange, buyback_price: o.buyback_price })));
@@ -235,14 +239,17 @@ export default function History() {
     const n = rows.length;
     const total = rows.reduce((a, r) => a + r.s.net, 0);
     const wins = rows.filter((r) => r.s.net > 0).length;
-    const avgRet = n ? rows.reduce((a, r) => a + r.s.returnPct, 0) / n : 0;
-    const avgDays = n ? rows.reduce((a, r) => a + (r.s.days || 0), 0) / n : 0;
+    const act = rows.filter((r) => !r.s.skipped), m = act.length;
+    const avgRet = m ? act.reduce((a, r) => a + r.s.returnPct, 0) / m : 0;
+    const avgDays = m ? act.reduce((a, r) => a + (r.s.days || 0), 0) / m : 0;
     const best = rows.reduce((b, r) => (!b || r.s.net > b.s.net ? r : b), null);
     const worst = rows.reduce((b, r) => (!b || r.s.net < b.s.net ? r : b), null);
     const known = rows.filter((r) => r.o.actual_acceptance != null).length;
+    const taken = rows.filter((r) => !r.s.skipped).length;
+    const avoided = rows.reduce((a, r) => a + (r.s.skipped && r.s.skippedLoss < 0 ? -r.s.skippedLoss : 0), 0);
     const chart = [...rows].sort((a, b) => String(a.o.record_date).localeCompare(String(b.o.record_date)))
       .map((r) => ({ name: r.o.symbol, net: r.s.net, floor: strat === 'LAST_DAY' ? r.c.scenarios?.floor?.net : r.c.scenarios?.actual?.net ?? r.c.scenarios?.plan?.net, company: r.o.company }));
-    return { rows, n, total, wins, avgRet, avgDays, best, worst, known, chart, annual: avgDays > 0 ? (avgRet / avgDays) * 365 : 0 };
+    return { rows, n, taken, avoided, total, wins, avgRet, avgDays, best, worst, known, chart, annual: avgDays > 0 ? (avgRet / avgDays) * 365 : 0 };
   }, [offers, view, strat]);
   // every strategy's totals, to compare them side by side
   const board = useMemo(() => STRATS.map(([k, label, how]) => {
@@ -251,7 +258,9 @@ export default function History() {
     return { k, label, how, n: rows.length, total, wins: rows.filter((r) => r.net > 0).length,
       avgRet: rows.length ? rows.reduce((a, r) => a + r.returnPct, 0) / rows.length : 0,
       days: rows.length ? rows.reduce((a, r) => a + (r.days || 0), 0) / rows.length : 0,
-      worst: rows.reduce((m, r) => Math.min(m, r.net), Infinity) };
+      worst: rows.reduce((m, r) => Math.min(m, r.net), Infinity),
+      taken: rows.filter((r) => !r.skipped).length, avoided: rows.reduce((a, r) => a + (r.skipped && r.skippedLoss < 0 ? -r.skippedLoss : 0), 0),
+      missed: rows.reduce((a, r) => a + (r.skipped && r.skippedLoss > 0 ? r.skippedLoss : 0), 0) };
   }), [offers]);
   const bestK = board.reduce((b, x) => (x.n && (!b || x.total > b.total) ? x : b), null)?.k;
 
@@ -260,11 +269,12 @@ export default function History() {
   if (!offers.length) return <Empty>No past offers yet.</Empty>;
 
   const narrow = typeof window !== 'undefined' && window.innerWidth < 640;
-  const winRate = stats.n ? (stats.wins / stats.n) * 100 : 0;
+  const base = strat === 'AUTO' ? stats.taken : stats.n;
+  const winRate = base ? (stats.wins / base) * 100 : 0;
   const pos = stats.total >= 0;
   return (
     <div className="space-y-4">
-      <div className="grid md:grid-cols-3 gap-3">
+      <div className="grid md:grid-cols-2 xl:grid-cols-4 gap-3">
         {board.map((b, i) => {
           const on = b.k === strat, good = b.total >= 0;
           return (
@@ -278,8 +288,9 @@ export default function History() {
               </div>
               <div className="text-3xl font-black num mt-1" style={{ color: good ? 'var(--green)' : 'var(--red)' }}>{b.n ? signed(b.total) : '—'}</div>
               <div className="flex flex-wrap gap-x-3 text-[11px] t-muted font-bold mt-0.5">
-                <span>{b.wins}/{b.n} won</span><span>{num(b.avgRet, 2)}% avg</span><span>{num(b.days, 0)} days</span>{b.n > 0 && <span>worst {signed(b.worst)}</span>}
+                {b.k === 'AUTO' ? <span>{b.taken}/{b.n} taken</span> : <span>{b.wins}/{b.n} won</span>}<span>{num(b.avgRet, 2)}% avg</span><span>{num(b.days, 0)} days</span>{b.n > 0 && <span>worst {signed(b.worst)}</span>}
               </div>
+              {b.k === 'AUTO' && b.n > 0 && <div className="text-[11px] font-extrabold mt-1"><span style={{ color: 'var(--green)' }}>losses avoided {inr(b.avoided)}</span>{b.missed > 0 && <span className="t-muted"> · gains passed up {inr(b.missed)}</span>}</div>}
               <div className="text-[11px] t-muted mt-2 leading-snug">{b.how}</div>
             </button>
           );
@@ -298,9 +309,9 @@ export default function History() {
         </div>
         <div className="grid xl:grid-cols-[auto_1fr] gap-6 items-center mt-5 relative">
           <div className="flex items-center gap-5">
-            <Ring value={winRate} color={winRate >= 50 ? GREEN : RED} size={112}>
-              <div className="text-2xl font-black num">{stats.wins}/{stats.n}</div>
-              <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'rgba(255,255,255,0.6)' }}>won</div>
+            <Ring value={strat === 'AUTO' && !stats.taken ? 100 : winRate} color={strat === 'AUTO' && !stats.taken ? '#64748b' : winRate >= 50 ? GREEN : RED} size={112}>
+              <div className="text-2xl font-black num">{strat === 'AUTO' ? `${stats.wins}/${stats.taken}` : `${stats.wins}/${stats.n}`}</div>
+              <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'rgba(255,255,255,0.6)' }}>{strat === 'AUTO' ? `won of ${stats.taken} taken` : 'won'}</div>
             </Ring>
             <div>
               <div className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'rgba(255,255,255,0.6)' }}>Total, one ₹2L slot each</div>
@@ -313,8 +324,17 @@ export default function History() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <Stat label="Avg per offer" sub={`≈ ${num(stats.annual, 0)}% a year while invested`}><span style={{ color: stats.avgRet >= 0 ? '#34d399' : '#fb7185' }}>{num(stats.avgRet, 2)}%</span></Stat>
             <Stat label="Money tied up" sub="buy day → rest sold">{num(stats.avgDays, 0)} days</Stat>
-            <Stat label="Best" sub={stats.best?.o.company}><span style={{ color: '#34d399' }}>{signed(stats.best?.s.net)}</span></Stat>
+            {strat === 'AUTO' ? (
+              <>
+                <Stat label="Taken" sub={`of ${stats.n} offers`}>{stats.taken}</Stat>
+                <Stat label="Losses avoided" sub="offers the rule skipped"><span style={{ color: '#34d399' }}>{inr(stats.avoided)}</span></Stat>
+              </>
+            ) : (
+              <>
+                <Stat label="Best" sub={stats.best?.o.company}><span style={{ color: '#34d399' }}>{signed(stats.best?.s.net)}</span></Stat>
             <Stat label="Worst" sub={stats.worst?.o.company}><span style={{ color: stats.worst?.s.net < 0 ? '#fb7185' : '#34d399' }}>{signed(stats.worst?.s.net)}</span></Stat>
+              </>
+            )}
           </div>
         </div>
         {stats.chart.length > 1 && (
@@ -335,7 +355,8 @@ export default function History() {
           </div>
         )}
         <div className="text-[11px] mt-3 relative" style={{ color: 'rgba(255,255,255,0.55)' }}>
-          {strat === 'RUNUP' ? 'Each offer: ₹1.7 lakh bought at the close of the first trading day after the announcement, all sold at the close on the last day before the record date.'
+          {strat === 'AUTO' ? 'Each offer: the rule checked at the close on the last day before the record date; skipped offers count as ₹0, taken ones as the classic trade.'
+            : strat === 'RUNUP' ? 'Each offer: ₹1.7 lakh bought at the close of the first trading day after the announcement, all sold at the close on the last day before the record date.'
             : strat === 'EARLY' ? 'Each offer: ₹1.7 lakh bought at the close of the first trading day after the announcement (trimmed on the last day if it would pass ₹2 lakh), tendered, rest sold at the close the day shares came back.'
             : 'Each offer: just under ₹2 lakh bought at the close on the last day before the record date, accepted part paid at the buyback price, rest sold at the close the day shares came back.'}{' '}
           After charges and 20% short-term tax. Published acceptance known for {stats.known} of {stats.n}; the faint bars are {strat === 'LAST_DAY' ? 'the worst case' : 'the classic last-day trade'}.

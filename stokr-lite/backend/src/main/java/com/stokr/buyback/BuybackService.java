@@ -242,7 +242,8 @@ public class BuybackService {
             m.put("worstDipPct", BuybackCalculator.round((low - entry.close()) / entry.close() * 100));
             m.put("capital", BuybackCalculator.round(n * entry.close()));
             m.put("daysHeld", java.time.temporal.ChronoUnit.DAYS.between(entry.time().toLocalDate(), exit.time().toLocalDate()));
-            m.put("strategies", strategies(bars, ann, entry, exit, bb, acc));
+            m.put("strategies", strategies(bars, ann, entry, exit, bb, acc,
+                    BuybackCalculator.baseAcceptance(dbl(o.get("entitlement_small")), dbl(o.get("est_acceptance_small")))));
         } catch (Exception e) {
             m.put("error", e.getMessage());
         }
@@ -259,12 +260,25 @@ public class BuybackService {
      * whatever would take the holding past 2 lakh); RUNUP buys at the same announcement close and sells everything on the last
      * day before the record date, never tendering (it keeps the run-up and avoids the fall after the record date).
      */
-    static Map<String, Object> strategies(List<Bar> bars, LocalDate ann, Bar last, Bar exit, double bb, double acc) {
+    static Map<String, Object> strategies(List<Bar> bars, LocalDate ann, Bar last, Bar exit, double bb, double acc, double planAcc) {
         Map<String, Object> out = new LinkedHashMap<>();
         LocalDate lastDay = last.time().toLocalDate(), exitDay = exit.time().toLocalDate();
         int n = BuybackCalculator.shares(last.close());
         BuybackCalculator.Scenario a = BuybackCalculator.settle("LAST_DAY", n, last.close(), bb, acc, exit.close());
-        out.put("LAST_DAY", leg(a, lastDay, last.close(), exitDay, exit.close(), n, n * last.close()));
+        Map<String, Object> lastLeg = leg(a, lastDay, last.close(), exitDay, exit.close(), n, n * last.close());
+        out.put("LAST_DAY", lastLeg);
+        // what the automatic buyer would have done: the last-day trade only when the plan pays at that day's close
+        BuybackCalculator.Scenario plan = BuybackCalculator.scenario("plan", n, last.close(), bb, planAcc, BuybackCalculator.EXPECTED_DROP);
+        Map<String, Object> auto = new LinkedHashMap<>(lastLeg);
+        auto.put("taken", plan.net() > 0);
+        auto.put("planNet", plan.net());
+        if (plan.net() <= 0) {
+            auto.put("net", 0.0);
+            auto.put("returnPct", 0.0);
+            auto.put("days", 0L);
+            auto.put("skippedLoss", a.net());
+        }
+        out.put("AUTO", auto);
         Bar early = null;
         if (ann != null) for (Bar b : bars) if (b.time().toLocalDate().isAfter(ann)) {
             early = b;
