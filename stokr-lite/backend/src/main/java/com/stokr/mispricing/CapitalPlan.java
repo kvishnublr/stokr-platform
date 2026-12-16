@@ -28,10 +28,11 @@ public class CapitalPlan {
 
     @Value("${stokr.plan.capital:500000}")
     double capital = 500000;
-    @Value("${stokr.plan.reversal-slice:300000}")
-    double reversalSlice = 300000;
-    @Value("${stokr.plan.expiry-slice:200000}")
-    double expirySlice = 200000;
+    @Value("${stokr.plan.reversal-slice:500000}")
+    double reversalSlice = 500000;
+    /** 0 since the expiry book was switched off (15 Dec 2026). */
+    @Value("${stokr.plan.expiry-slice:0}")
+    double expirySlice = 0;
     @Value("${stokr.plan.liquid-rate-pct:6.5}")
     double liquidRatePct = 6.5;
     @Value("${stokr.plan.start:2026-12-07}")
@@ -50,18 +51,24 @@ public class CapitalPlan {
         plan.put("capital", capital);
         plan.put("liquidRatePct", liquidRatePct);
         plan.put("start", planStart.toString());
-        plan.put("slices", List.of(
-                Map.of("name", "Reversals", "amount", reversalSlice, "how", "Liquid ETF pledged as margin; reversals locked to monthly expiry"),
-                Map.of("name", "Expiry books", "amount", expirySlice, "how", "Liquid ETF turned into cash the day before each expiry; options bought 15:10-15:20, settled 15:30")));
+        List<Map<String, Object>> slices = new ArrayList<>();
+        slices.add(Map.of("name", "Reversals", "amount", reversalSlice, "how",
+                "Liquid ETF pledged as margin (10% haircut) plus 5% of notional kept as cash for the futures' daily MTM; locked to monthly expiry"));
+        if (expirySlice > 0) slices.add(Map.of("name", "Expiry books", "amount", expirySlice, "how",
+                "Liquid ETF turned into cash the day before each expiry; options bought 15:10-15:20, settled 15:30"));
+        plan.put("slices", slices);
         out.put("plan", plan);
 
         // reversal margin in use now against its slice
         double marginUsed = num(jdbc.queryForObject("SELECT COALESCE(SUM(margin), 0) FROM mispricing_positions WHERE status = 'OPEN'", Double.class));
         double lockedOpen = num(jdbc.queryForObject("SELECT COALESCE(SUM(hold_cash), 0) FROM mispricing_positions WHERE status = 'OPEN'", Double.class));
+        double tiedUsed = num(jdbc.queryForObject("SELECT COALESCE(SUM(margin / " + (1 - PositionBook.ETF_HAIRCUT) + " + "
+                + PositionBook.MTM_BUFFER + " * strike * lots * lot), 0) FROM mispricing_positions WHERE status = 'OPEN'", Double.class));
         Map<String, Object> now = new LinkedHashMap<>();
         now.put("reversalMarginUsed", round(marginUsed));
+        now.put("reversalCapitalUsed", round(tiedUsed));
         now.put("reversalSlice", reversalSlice);
-        now.put("reversalOverBy", round(Math.max(0, marginUsed - reversalSlice)));
+        now.put("reversalOverBy", round(Math.max(0, tiedUsed - reversalSlice)));
         now.put("reversalLockedOpen", round(lockedOpen));
         out.put("now", now);
 

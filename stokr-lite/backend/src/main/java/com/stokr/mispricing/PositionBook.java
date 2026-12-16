@@ -119,12 +119,19 @@ public final class PositionBook {
      */
     public static Swap bestSwap(List<Position> open, java.util.Map<Long, Unwind> unwinds, double newNetPerLot, int newLotsWanted,
                                 double newMarginPerLot, double capital, double minNet, double minGain) {
-        double used = open.stream().mapToDouble(Position::margin).sum();
+        return bestSwap(open, unwinds, newNetPerLot, newLotsWanted, newMarginPerLot, capital, minNet, minGain, Position::margin);
+    }
+
+    /** As above, with {@code capitalOf} giving the capital each open position ties up (margin plus any cash buffer). */
+    public static Swap bestSwap(List<Position> open, java.util.Map<Long, Unwind> unwinds, double newNetPerLot, int newLotsWanted,
+                                double newMarginPerLot, double capital, double minNet, double minGain,
+                                java.util.function.ToDoubleFunction<Position> capitalOf) {
+        double used = open.stream().mapToDouble(capitalOf).sum();
         Swap best = null;
         for (Position p : open) {
             Unwind u = unwinds.get(p.id());
             if (u == null || !u.sizeOk()) continue;
-            int fit = (int) Math.floor((capital - (used - p.margin())) / newMarginPerLot);
+            int fit = (int) Math.floor((capital - (used - capitalOf.applyAsDouble(p))) / newMarginPerLot);
             int lots = Math.min(newLotsWanted, Math.max(0, fit));
             if (lots < 1) continue;
             double newNet = newNetPerLot * lots;
@@ -139,6 +146,16 @@ public final class PositionBook {
      * The open position (not expiring today, with a live unwind at size) whose early close gives up the least locked cash
      * per rupee of margin it frees; null when none can be closed.
      */
+    /** Capital a reversal ties up: margin met by pledged liquid ETF (after its haircut) plus cash kept for the futures' daily MTM. */
+    public static double capitalTied(double margin, int strike, int lots, int lot) {
+        return margin / (1 - ETF_HAIRCUT) + MTM_BUFFER * strike * lots * lot;
+    }
+
+    /** Haircut on pledged liquid ETF at Zerodha (cash-equivalent collateral). */
+    public static final double ETF_HAIRCUT = 0.10;
+    /** Futures MTM is settled in cash daily, the option gain only at expiry: 5% of notional covers a 5% adverse move. */
+    public static final double MTM_BUFFER = 0.05;
+
     public static Position cheapestToCut(List<Position> open, java.util.Map<Long, Unwind> unwinds, LocalDate today) {
         Position best = null;
         double bestCost = Double.POSITIVE_INFINITY;

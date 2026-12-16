@@ -69,8 +69,8 @@ function WeeklyPlan() {
           ))}
         </div>
         <div className="grid sm:grid-cols-3 gap-3 mt-3">
-          <Kpi label="Reversal margin in use" value={inr(n.reversalMarginUsed)} tone={n.reversalOverBy > 0 ? 'amber' : undefined}
-            sub={n.reversalOverBy > 0 ? `${inr(n.reversalOverBy)} over its ${inr(n.reversalSlice)} slice` : `within its ${inr(n.reversalSlice)} slice`} />
+          <Kpi label="Reversal capital in use" value={inr(n.reversalCapitalUsed ?? n.reversalMarginUsed)} tone={n.reversalOverBy > 0 ? 'amber' : undefined}
+            sub={`margin ${inr(n.reversalMarginUsed)} + MTM cash · ${n.reversalOverBy > 0 ? `${inr(n.reversalOverBy)} over its ${inr(n.reversalSlice)} slice` : `within its ${inr(n.reversalSlice)} slice`}`} />
           <Kpi label="Reversals locked, paid at expiry" value={signed(n.reversalLockedOpen)} tone="green" sub="open positions" />
           <Kpi label="Since the plan started" value={signed(t.total)} tone={t.total >= 0 ? 'green' : 'red'} sub={`${num(t.returnPct, 2)}% of capital · from ${p.start}`} />
         </div>

@@ -51,9 +51,12 @@ public class PaperPositions {
     @Value("${stokr.mispricing.swap-min-gain:300}")
     double swapMinGain;
 
-    /** Capital the reversal book may tie up (its slice of the plan), never more than the risk capital. */
-    @Value("${stokr.mispricing.reversal-capital:300000}")
-    double reversalCapital = 300000;
+    /**
+     * Capital the reversal book may tie up (its slice of the plan), never more than the risk capital. Counted per position as
+     * margin after the liquid-ETF haircut plus a 5% cash buffer for the futures' daily MTM ({@link PositionBook#capitalTied}).
+     */
+    @Value("${stokr.mispricing.reversal-capital:500000}")
+    double reversalCapital = 500000;
     /** A new reversal must lock at least this return a year on the margin it blocks (liquid funds pay about 6.5%). */
     @Value("${stokr.mispricing.min-annual-return:0.10}")
     double minAnnualReturn = 0.10;
@@ -95,6 +98,20 @@ public class PaperPositions {
 
     synchronized double marginUsed() {
         return open().stream().mapToDouble(PositionBook.Position::margin).sum();
+    }
+
+    static double tied(PositionBook.Position p) {
+        return PositionBook.capitalTied(p.margin(), p.strike(), p.lots(), p.lot());
+    }
+
+    /** Capital the open book ties up: margin after the ETF haircut plus the MTM cash buffer. */
+    synchronized double capitalUsed() {
+        return open().stream().mapToDouble(PaperPositions::tied).sum();
+    }
+
+    /** Capital one more lot at {@code strike} would tie up. */
+    synchronized double capitalPerLot(int strike, int lot) {
+        return PositionBook.capitalTied(marginPerLot(), strike, 1, lot);
     }
 
     /** Zerodha's final margin for a 1-lot reversal, refreshed at most every 30 minutes. */
@@ -143,13 +160,14 @@ public class PaperPositions {
                 && annualReturn(cash / lotsFilled, marginPerLot(), at, b.expiry()) < minAnnualReturn) return null;
         String key = b.kind() + " " + b.strike() + " " + b.expiry();
         if (open().stream().anyMatch(p -> p.key().equals(key))) return null;
-        int fit = (int) Math.floor((capital() - marginUsed()) / marginPerLot());
+        double perLot = capitalPerLot(b.strike(), lot);
+        int fit = (int) Math.floor((capital() - capitalUsed()) / perLot);
         int lots = Math.min(lotsFilled, Math.max(0, fit));
         List<PositionBook.Leg> pl = legs.stream().map(l -> new PositionBook.Leg(l.symbol(), l.buy(), l.future(), l.filled())).toList();
         if (lots < 1 || cash * lots / lotsFilled < minNet) {
             // margin full: rotate out of the open position whose early close costs least, if the new trade is worth more
-            PositionBook.Swap sw = rotation ? PositionBook.bestSwap(open(), lastUnwind, cash / lotsFilled, lotsFilled, marginPerLot(), capital(),
-                    minNet, swapMinGain) : null;
+            PositionBook.Swap sw = rotation ? PositionBook.bestSwap(open(), lastUnwind, cash / lotsFilled, lotsFilled, perLot, capital(),
+                    minNet, swapMinGain, PaperPositions::tied) : null;
             if (sw == null || !(PositionBook.holdCash(b.kind(), b.strike(), pl, sw.lots(), lot, k) > 0)) return null;
             close(sw.close(), at, sw.unwind(), "SWAPPED", "closed early for a better trade (" + key + " x" + sw.lots() + "): unwind "
                     + Math.round(sw.unwind().net()) + " + new " + Math.round(sw.newNet()) + " vs " + Math.round(sw.close().holdCash()) + " if held, gain "
@@ -242,12 +260,17 @@ public class PaperPositions {
         }
         // margin cap: the book may never hold more margin than its slice (positions carried over from before the cap
         // can exceed it). Close the position whose early close gives up the least per rupee of margin freed, until it fits.
-        while (marginUsed() > capital() + 1) {
+        resizeSeed();
+        while (capitalUsed() > capital() + 1) {
             PositionBook.Position cut = PositionBook.cheapestToCut(open(), lastUnwind, now.toLocalDate());
             if (cut == null) break;
             PositionBook.Unwind u = lastUnwind.get(cut.id());
-            closed.add(close(cut, now, u, "TRIMMED", "closed to bring margin within the " + Math.round(capital()) + " cap: unwind "
-                    + Math.round(u.net()) + " vs " + Math.round(cut.holdCash()) + " if held, margin freed " + Math.round(cut.margin())));
+            double perLot = tied(cut) / cut.lots();
+            int lots = Math.min(cut.lots(), (int) Math.ceil((capitalUsed() - capital()) / perLot));
+            String why = "closed to bring the book within its " + Math.round(capital()) + " cap (margin + MTM cash)";
+            if (lots >= cut.lots()) closed.add(close(cut, now, u, "TRIMMED", why + ": unwind " + Math.round(u.net()) + " vs "
+                    + Math.round(cut.holdCash()) + " if held, capital freed " + Math.round(tied(cut))));
+            else closed.add(trimLots(cut, lots, now, u, why));
         }
         return closed;
     }
@@ -259,6 +282,67 @@ public class PaperPositions {
             boolean due = now.toLocalDate().isAfter(p.expiry()) || (now.toLocalDate().equals(p.expiry()) && !now.toLocalTime().isBefore(java.time.LocalTime.of(15, 30)));
             if (due) close(p, p.expiry().atTime(15, 30), null, "EXPIRED", "held to expiry, settled at the close");
         }
+    }
+
+    /**
+     * Positions carried over from the start-up replay (source 'replay') were sized before the cap counted the MTM cash, so
+     * they can exceed it. They were never traded, so they are resized rather than unwound: lots are removed from the
+     * lowest-yielding seeded position first (locked cash per rupee of capital) until the book fits. No exit is booked.
+     */
+    synchronized void resizeSeed() {
+        if (capitalUsed() <= capital() + 1) return;
+        java.util.Set<Long> seeded = new java.util.HashSet<>(jdbc.queryForList(
+                "SELECT id FROM mispricing_positions WHERE status = 'OPEN' AND source = 'replay'", Long.class));
+        while (capitalUsed() > capital() + 1) {
+            PositionBook.Position w = open().stream().filter(p -> seeded.contains(p.id()))
+                    .min(java.util.Comparator.comparingDouble(p -> p.holdCash() / tied(p))).orElse(null);
+            if (w == null) return;
+            int keep = w.lots() - 1;
+            double f = (double) keep / w.lots();
+            if (keep == 0) {
+                jdbc.update("DELETE FROM mispricing_positions WHERE id = ?", w.id());
+                open.remove(w);
+            } else {
+                jdbc.update("UPDATE mispricing_positions SET lots = ?, entry_net = entry_net * ?, hold_cash = hold_cash * ?, margin = margin * ? WHERE id = ?",
+                        keep, f, f, f, w.id());
+                open.set(open.indexOf(w), new PositionBook.Position(w.id(), w.detector(), w.kind(), w.strike(), w.expiry(), keep, w.lot(), w.legs(),
+                        w.entryAt(), w.entryNet() * f, w.holdCash() * f, w.margin() * f));
+            }
+            lastUnwind.remove(w.id());
+            log.info("start-up replay position {} resized to {} lots to fit the {} cap (margin + MTM cash)", w.key(), keep, Math.round(capital()));
+        }
+    }
+
+    /**
+     * Closes {@code cut} of {@code p}'s lots at the unwind (pro rata) and keeps the rest open: the open row shrinks and a
+     * TRIMMED row records the part closed.
+     */
+    private Map<String, Object> trimLots(PositionBook.Position p, int cut, LocalDateTime at, PositionBook.Unwind u, String why) {
+        int keep = p.lots() - cut;
+        double f = (double) keep / p.lots(), g = (double) cut / p.lots();
+        double net = u.net() * g;
+        try {
+            List<Map<String, Object>> l = new ArrayList<>();
+            for (int i = 0; i < p.legs().size(); i++)
+                l.add(Map.of("symbol", p.legs().get(i).symbol(), "exit", u.exitPrices().get(i), "buy", !p.legs().get(i).buy()));
+            jdbc.update("""
+                    INSERT INTO mispricing_positions (trade_id, detector, kind, strike, expiry, lots, lot, legs, entry_at, entry_net, hold_cash,
+                           margin, status, exit_at, exit_legs, exit_net, exit_reason, source)
+                    SELECT trade_id, detector, kind, strike, expiry, ?, lot, legs, entry_at, entry_net * ?, hold_cash * ?, margin * ?,
+                           'TRIMMED', ?, ?, ?, ?, source FROM mispricing_positions WHERE id = ?""",
+                    cut, g, g, g, Timestamp.valueOf(at), json.writeValueAsString(l), Detectors.round(net),
+                    (why + ": " + cut + " of " + p.lots() + " lots, unwind " + Math.round(net) + " vs " + Math.round(p.holdCash() * g) + " if held"), p.id());
+            jdbc.update("UPDATE mispricing_positions SET lots = ?, entry_net = entry_net * ?, hold_cash = hold_cash * ?, margin = margin * ? WHERE id = ?",
+                    keep, f, f, f, p.id());
+        } catch (Exception e) {
+            log.warn("paper position trim not saved: {}", e.getMessage());
+        }
+        PositionBook.Position rest = new PositionBook.Position(p.id(), p.detector(), p.kind(), p.strike(), p.expiry(), keep, p.lot(), p.legs(),
+                p.entryAt(), p.entryNet() * f, p.holdCash() * f, p.margin() * f);
+        open.set(open.indexOf(p), rest);
+        lastUnwind.remove(p.id());   // valued for the old size: the next check values the rest
+        log.info("paper position trimmed: {} {} of {} lots, net {}", p.key(), cut, p.lots(), Math.round(net));
+        return Map.of("id", p.id(), "key", p.key(), "status", "TRIMMED", "lots", cut, "net", Detectors.round(net));
     }
 
     private Map<String, Object> close(PositionBook.Position p, LocalDateTime at, PositionBook.Unwind u, String status, String reason) {
@@ -291,6 +375,8 @@ public class PaperPositions {
         m.put("marginPerLot", Detectors.round(marginPerLot()));
         m.put("marginSource", marginSource);
         m.put("marginUsed", Detectors.round(marginUsed()));
+        m.put("capitalUsed", Detectors.round(capitalUsed()));
+        m.put("capitalCounts", "margin / (1 - 10% ETF haircut) + 5% of notional as MTM cash");
         m.put("unwindMinGain", unwindMinGain);
         List<Map<String, Object>> ps = new ArrayList<>();
         for (PositionBook.Position p : open()) {
