@@ -51,4 +51,13 @@ class DeltaStrangleTest {
                 + r.trades().stream().map(ClosedTrade::exitReason).distinct().toList());
         assertTrue(r.trades().stream().allMatch(t -> ((Number) t.meta().get("roll")).intValue() <= 2));
     }
+
+    @Test
+    void protectiveWingsDefineRiskWithFourLegs() {
+        BacktestResult r = run(FakeMarket.Shape.RANGE, Map.of("wingSteps", 8));
+        assertTrue(r.trades().size() > 15, "winged trades " + r.trades().size() + " notes " + r.notes());
+        for (ClosedTrade t : r.trades()) {
+            assertEquals(4, t.legs().size());
+        }
+    }
 }

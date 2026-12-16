@@ -42,6 +42,7 @@ public final class DeltaStrangleStrategy implements Strategy {
     private final double stopCreditMultiple;
     private final double targetCreditFraction;
     private final double minCreditPoints;
+    private final int wingSteps;
     private final int maxLots;
     private final Map<String, Object> params;
 
@@ -63,6 +64,7 @@ public final class DeltaStrangleStrategy implements Strategy {
         stopCreditMultiple = r.num("stopCreditMultiple", 1.5);
         targetCreditFraction = r.num("targetCreditFraction", 0);
         minCreditPoints = r.num("minCreditPoints", 5);
+        wingSteps = Math.max(0, r.integer("wingSteps", 0));
         maxLots = r.integer("maxLots", 1);
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("underlyings", underlyings);
@@ -77,6 +79,7 @@ public final class DeltaStrangleStrategy implements Strategy {
         p.put("stopCreditMultiple", stopCreditMultiple);
         p.put("targetCreditFraction", targetCreditFraction);
         p.put("minCreditPoints", minCreditPoints);
+        p.put("wingSteps", wingSteps);
         p.put("maxLots", maxLots);
         params = p;
     }
@@ -136,6 +139,18 @@ public final class DeltaStrangleStrategy implements Strategy {
             return;
         }
         double credit = ce.quote.sellPrice() + pe.quote.sellPrice();
+        int step = Instruments.strikeStep(u);
+        Contract lc = null, lp = null;
+        if (wingSteps > 0) {
+            lc = new Contract(u, expiry, ce.strike + wingSteps * step, OptionType.CE);
+            lp = new Contract(u, expiry, pe.strike - wingSteps * step, OptionType.PE);
+            Quote qlc = m.quote(lc), qlp = m.quote(lp);
+            if (qlc == null || qlp == null) {
+                ctx.note(ID, u + ": wing quote missing for +" + wingSteps + " steps");
+                return;
+            }
+            credit -= (qlc.buyPrice() + qlp.buyPrice());
+        }
         if (credit < minCreditPoints) {
             ctx.note(ID, u + ": credit " + round(credit) + " below " + minCreditPoints);
             doneToday = true;
@@ -143,6 +158,9 @@ public final class DeltaStrangleStrategy implements Strategy {
         }
         int lot = m.lotSize(u);
         double stopPerLot = credit * stopCreditMultiple * lot;
+        if (wingSteps > 0) {
+            stopPerLot = Math.min(stopPerLot, Math.max(1, wingSteps * step - credit) * lot);
+        }
         int lots = ctx.risk().sizeFor(stopPerLot, maxLots);
         if (lots < 1) {
             ctx.note(ID, u + ": one lot risks " + Math.round(stopPerLot) + ", above the trade budget");
@@ -151,7 +169,7 @@ public final class DeltaStrangleStrategy implements Strategy {
         }
         int qty = lots * lot;
         ExitRules rules = new ExitRules();
-        rules.maxLoss = credit * stopCreditMultiple * qty;
+        rules.maxLoss = stopPerLot * lots;
         if (targetCreditFraction > 0) rules.target = credit * targetCreditFraction * qty;
         rules.timeExit = exitTime;
         Map<String, Object> meta = new LinkedHashMap<>();
@@ -164,11 +182,17 @@ public final class DeltaStrangleStrategy implements Strategy {
         meta.put("callDelta", round(ce.delta));
         meta.put("putDelta", round(pe.delta));
         meta.put("credit", round(credit));
+        meta.put("wingSteps", wingSteps);
         meta.put("roll", rollsToday);
-        TradePlan plan = new TradePlan(ID, u, List.of(
-                Leg.option(new Contract(u, expiry, ce.strike, OptionType.CE), Side.SELL, qty),
-                Leg.option(new Contract(u, expiry, pe.strike, OptionType.PE), Side.SELL, qty)),
-                rules, rules.maxLoss, "Strangle " + pe.strike + "PE/" + ce.strike + "CE at ~" + targetDelta + " delta, " + dte + " DTE: " + why, meta);
+        List<Leg> legs = wingSteps > 0
+                ? List.of(Leg.option(new Contract(u, expiry, ce.strike, OptionType.CE), Side.SELL, qty),
+                Leg.option(lc, Side.BUY, qty),
+                Leg.option(new Contract(u, expiry, pe.strike, OptionType.PE), Side.SELL, qty),
+                Leg.option(lp, Side.BUY, qty))
+                : List.of(Leg.option(new Contract(u, expiry, ce.strike, OptionType.CE), Side.SELL, qty),
+                Leg.option(new Contract(u, expiry, pe.strike, OptionType.PE), Side.SELL, qty));
+        TradePlan plan = new TradePlan(ID, u, legs,
+                rules, rules.maxLoss, (wingSteps > 0 ? "Winged strangle " : "Strangle ") + pe.strike + "PE/" + ce.strike + "CE at ~" + targetDelta + " delta, " + dte + " DTE: " + why, meta);
         if (ctx.open(plan).isEmpty()) doneToday = true;
     }
 
@@ -197,6 +221,7 @@ public final class DeltaStrangleStrategy implements Strategy {
         if (Double.isNaN(spot)) return null;
         double dc = Double.NaN, dp = Double.NaN;
         for (Leg l : t.legs) {
+            if (l.side() != Side.SELL) continue;
             Quote q = m.quote(l.contract());
             if (q == null) return null;
             double d = delta(m, l.contract(), q, spot);

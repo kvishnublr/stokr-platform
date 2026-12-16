@@ -6,6 +6,7 @@ import com.stokr.core.engine.TradePlan;
 import com.stokr.core.market.BlackScholes;
 import com.stokr.core.market.Instruments;
 import com.stokr.core.market.MarketView;
+import com.stokr.core.model.Bar;
 import com.stokr.core.model.Contract;
 import com.stokr.core.model.Leg;
 import com.stokr.core.model.OptionType;
@@ -14,22 +15,25 @@ import com.stokr.core.model.Side;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 25-45 calendar-day defined-risk monthly option income strategy (wide Iron Condor or Bull Put spread).
- * Sells ~12-delta strikes with protective wings only when India VIX is above {@code minVix}, takes profit at
- * {@code targetCreditFraction} (50% default), and exits cleanly {@code exitDte} trading days before expiry to
- * avoid final-week gamma spikes.
+ * 10-30 trading-day defined-risk monthly option credit spread.
+ * In default {@code TREND} mode, uses the {@code smaPeriod}-DMA to sell a ~16-delta bull put spread in uptrends
+ * or bear call spread in downtrends when India VIX >= {@code minVix}, targets 65% of credit, caps losses at
+ * {@code stopCreditMultiple} (1.0x credit) or a short-strike breach, avoids same-day re-entry after an exit,
+ * and exits cleanly {@code exitDte} trading days before expiry.
  */
 public final class MonthlyCreditSpreadStrategy implements Strategy {
 
     public static final String ID = "MONTHLY_CREDIT_SPREAD";
 
     private final List<String> underlyings;
-    private final String mode; // CONDOR or BULL_PUT
+    private final String mode; // TREND, BULL_PUT, BEAR_CALL, or CONDOR
+    private final int smaPeriod;
     private final LocalTime entryStart;
     private final LocalTime entryEnd;
     private final int minDte;
@@ -44,28 +48,31 @@ public final class MonthlyCreditSpreadStrategy implements Strategy {
     private final double stopCreditMultiple;
     private final int maxLots;
     private final Map<String, Object> params;
+    private final Map<String, LocalDate> lastActiveDay = new HashMap<>();
 
     public MonthlyCreditSpreadStrategy(Map<String, Object> overrides) {
         ParamReader r = new ParamReader(overrides);
         this.underlyings = r.list("underlyings", List.of("NIFTY"));
-        this.mode = r.str("mode", "CONDOR").toUpperCase();
+        this.mode = r.str("mode", "TREND").toUpperCase();
+        this.smaPeriod = r.integer("smaPeriod", 20);
         this.entryStart = r.time("entryStart", LocalTime.of(9, 45));
         this.entryEnd = r.time("entryEnd", LocalTime.of(15, 0));
-        this.minDte = r.integer("minDte", 14);
-        this.maxDte = r.integer("maxDte", 35);
-        this.exitDte = r.integer("exitDte", 5);
-        this.minVix = r.num("minVix", 12.5);
+        this.minDte = r.integer("minDte", 10);
+        this.maxDte = r.integer("maxDte", 30);
+        this.exitDte = r.integer("exitDte", 4);
+        this.minVix = r.num("minVix", 12.0);
         this.maxVix = r.num("maxVix", 26.0);
-        this.targetDelta = r.num("targetDelta", 0.12);
-        this.wingSteps = r.integer("wingSteps", 6);
-        this.minCreditToWidth = r.num("minCreditToWidth", 0.10);
-        this.targetCreditFraction = r.num("targetCreditFraction", 0.50);
-        this.stopCreditMultiple = r.num("stopCreditMultiple", 1.5);
+        this.targetDelta = r.num("targetDelta", 0.16);
+        this.wingSteps = r.integer("wingSteps", 5);
+        this.minCreditToWidth = r.num("minCreditToWidth", 0.12);
+        this.targetCreditFraction = r.num("targetCreditFraction", 0.65);
+        this.stopCreditMultiple = r.num("stopCreditMultiple", 1.0);
         this.maxLots = r.integer("maxLots", 2);
 
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("underlyings", underlyings);
         p.put("mode", mode);
+        p.put("smaPeriod", smaPeriod);
         p.put("entryStart", entryStart.toString());
         p.put("entryEnd", entryEnd.toString());
         p.put("minDte", minDte);
@@ -95,14 +102,23 @@ public final class MonthlyCreditSpreadStrategy implements Strategy {
         for (String u : underlyings) {
             OpenTrade open = ctx.openTrades(ID).stream().filter(t -> t.reference.equals(u)).findFirst().orElse(null);
             if (open != null) {
+                lastActiveDay.put(u, today);
                 LocalDate exp = open.legs.get(0).contract().expiry();
                 int dteLeft = m.expiries().tradingDaysTo(today, exp);
                 if (dteLeft <= exitDte && !now.isBefore(LocalTime.of(15, 0))) {
                     ctx.close(open, "DTE_EXIT");
+                    continue;
+                }
+                double spotNow = m.price(u);
+                if (!Double.isNaN(spotNow) && shortBreached(open, spotNow)) {
+                    ctx.close(open, "SHORT_STRIKE_BREACH");
                 }
                 continue;
             }
-            if (now.isBefore(entryStart) || now.isAfter(entryEnd) || ctx.entriesToday(ID, u) > 0) continue;
+            if (now.isBefore(entryStart) || now.isAfter(entryEnd)
+                    || ctx.entriesToday(ID, u) > 0 || today.equals(lastActiveDay.get(u))) {
+                continue;
+            }
             double vix = m.vix();
             if (Double.isNaN(vix) || vix < minVix || vix > maxVix) continue;
 
@@ -112,34 +128,51 @@ public final class MonthlyCreditSpreadStrategy implements Strategy {
             double spot = m.price(u);
             if (Double.isNaN(spot) || spot <= 0) continue;
 
+            String legMode = resolveMode(m, u, spot);
+            if (legMode == null) continue;
+
             int step = Instruments.strikeStep(u);
             double years = Math.max(1, dte) / 252.0;
             double vol = Math.max(0.08, vix / 100.0);
             int width = wingSteps * step;
 
-            int shortPut = strikeForDelta(spot, years, vol, OptionType.PE, -targetDelta, step);
-            int longPut = shortPut - width;
-            Contract sp = new Contract(u, expiry, shortPut, OptionType.PE);
-            Contract lp = new Contract(u, expiry, longPut, OptionType.PE);
-            Quote qsp = m.quote(sp), qlp = m.quote(lp);
-            if (qsp == null || qlp == null) continue;
-
             List<Leg> legs;
             double credit;
             String desc;
-            if ("BULL_PUT".equals(mode)) {
+            if ("BULL_PUT".equals(legMode)) {
+                int shortPut = strikeForDelta(spot, years, vol, OptionType.PE, -targetDelta, step);
+                int longPut = shortPut - width;
+                Contract sp = new Contract(u, expiry, shortPut, OptionType.PE);
+                Contract lp = new Contract(u, expiry, longPut, OptionType.PE);
+                Quote qsp = m.quote(sp), qlp = m.quote(lp);
+                if (qsp == null || qlp == null) continue;
                 credit = qsp.sellPrice() - qlp.buyPrice();
                 if (credit < minCreditToWidth * width) continue;
                 legs = List.of(Leg.option(sp, Side.SELL, 1), Leg.option(lp, Side.BUY, 1));
                 desc = "Monthly Bull Put " + longPut + "/" + shortPut + " " + expiry + " (" + dte + " DTE)";
-            } else {
+            } else if ("BEAR_CALL".equals(legMode)) {
                 int shortCall = strikeForDelta(spot, years, vol, OptionType.CE, targetDelta, step);
                 int longCall = shortCall + width;
-                if (shortCall <= shortPut + 2 * step) continue;
                 Contract sc = new Contract(u, expiry, shortCall, OptionType.CE);
                 Contract lc = new Contract(u, expiry, longCall, OptionType.CE);
                 Quote qsc = m.quote(sc), qlc = m.quote(lc);
                 if (qsc == null || qlc == null) continue;
+                credit = qsc.sellPrice() - qlc.buyPrice();
+                if (credit < minCreditToWidth * width) continue;
+                legs = List.of(Leg.option(sc, Side.SELL, 1), Leg.option(lc, Side.BUY, 1));
+                desc = "Monthly Bear Call " + shortCall + "/" + longCall + " " + expiry + " (" + dte + " DTE)";
+            } else {
+                int shortPut = strikeForDelta(spot, years, vol, OptionType.PE, -targetDelta, step);
+                int longPut = shortPut - width;
+                int shortCall = strikeForDelta(spot, years, vol, OptionType.CE, targetDelta, step);
+                int longCall = shortCall + width;
+                if (shortCall <= shortPut + 2 * step) continue;
+                Contract sp = new Contract(u, expiry, shortPut, OptionType.PE);
+                Contract lp = new Contract(u, expiry, longPut, OptionType.PE);
+                Contract sc = new Contract(u, expiry, shortCall, OptionType.CE);
+                Contract lc = new Contract(u, expiry, longCall, OptionType.CE);
+                Quote qsp = m.quote(sp), qlp = m.quote(lp), qsc = m.quote(sc), qlc = m.quote(lc);
+                if (qsp == null || qlp == null || qsc == null || qlc == null) continue;
                 credit = qsp.sellPrice() + qsc.sellPrice() - qlp.buyPrice() - qlc.buyPrice();
                 if (credit < minCreditToWidth * width) continue;
                 legs = List.of(Leg.option(sc, Side.SELL, 1), Leg.option(lc, Side.BUY, 1),
@@ -158,7 +191,7 @@ public final class MonthlyCreditSpreadStrategy implements Strategy {
             rules.maxLoss = maxLossPerLot * lots;
             rules.target = credit * targetCreditFraction * qty;
             Map<String, Object> meta = new LinkedHashMap<>();
-            meta.put("mode", mode);
+            meta.put("mode", legMode);
             meta.put("expiry", expiry.toString());
             meta.put("dte", dte);
             meta.put("credit", round(credit));
@@ -166,6 +199,28 @@ public final class MonthlyCreditSpreadStrategy implements Strategy {
             meta.put("vix", round(vix));
             ctx.open(new TradePlan(ID, u, sized, rules, rules.maxLoss, desc, meta));
         }
+    }
+
+    private String resolveMode(MarketView m, String u, double spot) {
+        if (!"TREND".equals(mode)) return mode;
+        if (smaPeriod <= 0) return "CONDOR";
+        List<Bar> daily = m.dailyBars(u, smaPeriod + 15);
+        if (daily.size() < smaPeriod) return null;
+        double sum = 0;
+        for (int i = daily.size() - smaPeriod; i < daily.size(); i++) {
+            sum += daily.get(i).close();
+        }
+        double sma = sum / smaPeriod;
+        return spot >= sma ? "BULL_PUT" : "BEAR_CALL";
+    }
+
+    private static boolean shortBreached(OpenTrade open, double spot) {
+        for (Leg l : open.legs) {
+            if (l.side() != Side.SELL) continue;
+            if (l.contract().type() == OptionType.PE && spot <= l.contract().strike()) return true;
+            if (l.contract().type() == OptionType.CE && spot >= l.contract().strike()) return true;
+        }
+        return false;
     }
 
     private LocalDate pickMonthlyExpiry(MarketView m, String u, LocalDate today) {

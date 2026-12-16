@@ -203,7 +203,7 @@ public class LiveTradingService {
             LocalDate e0 = calendar.nearest(UNDERLYING, today);
             LinkedHashSet<LocalDate> expiries = new LinkedHashSet<>(List.of(e0, calendar.nearest(UNDERLYING, e0.plusDays(1))));
             boolean needsMonthly = engine.strategies().stream().anyMatch(s ->
-                    "MONTHLY_CREDIT_SPREAD".equals(s.id()) || "CALENDAR_SPREAD".equals(s.id()));
+                    "MONTHLY_CREDIT_SPREAD".equals(s.id()));
             if (needsMonthly) {
                 LocalDate m0 = calendar.monthly(UNDERLYING, today);
                 expiries.add(m0);

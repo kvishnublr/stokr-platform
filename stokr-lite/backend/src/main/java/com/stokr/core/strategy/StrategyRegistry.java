@@ -20,18 +20,15 @@ public final class StrategyRegistry {
                         + "stops when the credit is lost or the index reaches a short strike; out the same day."),
                 RangeExpiryCondorStrategy::new);
         register(new Info(DeltaStrangleStrategy.ID, "Intraday delta-neutral strangle",
-                "NIFTY, intraday: sells the ~15-delta call and put on the nearest weekly expiry; when either side reaches "
-                        + "30 delta the strangle is closed and re-sold around the new price (up to 2 times a day). Stop at "
-                        + "1.5x the credit; flat by 15:10. Research only."),
+                "NIFTY, intraday: sells the ~15-delta call and put on the nearest weekly expiry (with optional protective wings via wingSteps); "
+                        + "when either side reaches 30 delta the strangle is closed and re-sold around the new price (up to 2 times a day). "
+                        + "Stop at 1.5x the credit; flat by 15:10."),
                 DeltaStrangleStrategy::new);
-        register(new Info(MonthlyCreditSpreadStrategy.ID, "Monthly defined-risk credit spread",
-                "NIFTY, 14-35 trading days to expiry: sells ~12-delta wide iron condor or bull put spread with protective "
-                        + "wings when India VIX >= 12.5; takes profit at 50% of credit and exits 5 trading days before expiry."),
+        register(new Info(MonthlyCreditSpreadStrategy.ID, "Monthly trend-following credit spread",
+                "NIFTY, 10-30 trading days to expiry: uses 20-DMA trend to sell a ~16-delta defined-risk bull put (uptrend) "
+                        + "or bear call (downtrend) spread when VIX >= 12; takes profit at 65% of credit, stops at 1.0x credit or short breach, "
+                        + "and exits 4 trading days before expiry."),
                 MonthlyCreditSpreadStrategy::new);
-        register(new Info(CalendarSpreadStrategy.ID, "Low-VIX ATM calendar spread",
-                "NIFTY, when India VIX <= 14: buys next-month ATM option and sells front-week ATM option at the same strike. "
-                        + "Max loss is capped at the net debit; exits at +25% target, -35% stop, or 1 DTE before front expiry."),
-                CalendarSpreadStrategy::new);
     }
 
     private StrategyRegistry() {}
