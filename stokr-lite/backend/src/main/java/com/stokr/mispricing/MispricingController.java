@@ -216,7 +216,8 @@ public class MispricingController {
         String marginSource = refreshMargin();
         double capital = positions.capital();   // the reversal slice, same as the live paper book
         Map<String, Object> s = monitor.settings();
-        PaperBook.Settings ps = new PaperBook.Settings(capital, marginPerLot > 0 ? marginPerLot : FALLBACK_MARGIN_PER_LOT, 65,
+        double perLot = positions.capitalPerLot(26000, 65);
+        PaperBook.Settings ps = new PaperBook.Settings(capital, perLot, 65,
                 ((Number) s.getOrDefault("rate", 0.065)).doubleValue(), 1500, 15, monitor.thresholds());
         PaperBook.Result res = PaperBook.run(trades, ps, monitor.costs());
         Map<String, Object> m = new LinkedHashMap<>();

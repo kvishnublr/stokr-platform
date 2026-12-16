@@ -229,7 +229,11 @@ export default function Mispricing() {
   const lockedOpen = openPos.reduce((a, p) => a + Number(p.hold_cash || 0), 0);
   // live minutes while running; the last recorded day otherwise
   const liveRows = (l.gap?.today || []).map(([t, mid, exec]) => ({ t: String(t).slice(0, 5), mid, exec }));
-  const dayRows = running && liveRows.length ? liveRows : (gd.data?.minutes || []).map((r) => ({ t: r.t, mid: Number(r.mid), exec: Number(r.exec) }));
+  const dayRows = running && liveRows.length ? liveRows : (gd.data?.minutes || []).map((r) => ({
+    t: r.t,
+    mid: r.mid == null ? null : Number(r.mid),
+    exec: r.exec == null ? null : Number(r.exec),
+  }));
   const gapNow = l.gap || (dayRows.length ? { mid: dayRows[dayRows.length - 1].mid, bestExec: dayRows[dayRows.length - 1].exec } : null);
 
   return (

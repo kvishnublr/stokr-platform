@@ -9,6 +9,7 @@ export const STATUS = {
   SKIPPED: { label: 'Skipped', tone: 'amber', icon: '⏭️' },
   REFUSED: { label: 'Refused by risk rules', tone: 'red', icon: '⛔' },
   WINDOW_CLOSED: { label: 'Entry window closed', tone: 'muted', icon: '🔒' },
+  PAUSED: { label: 'Paused', tone: 'amber', icon: '⏸️' },
 };
 
 export function statusOf(s) {

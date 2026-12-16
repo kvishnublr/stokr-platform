@@ -64,6 +64,14 @@ public class ArbitrageService {
     int maxPositions;
     @Value("${stokr.arb.max-spread-pct:0.05}")
     double maxSpreadPct;
+    @Value("${stokr.arb.capital-per-notional:1.20}")
+    double capitalPerNotional = ArbMath.CAPITAL_PER_NOTIONAL_T1;
+    @Value("${stokr.arb.require-depth:true}")
+    boolean requireDepth = true;
+    @Value("${stokr.arb.rollover-enabled:true}")
+    boolean rolloverEnabled = true;
+    @Value("${stokr.arb.blocked-symbols:}")
+    String blockedSymbols = "";
 
     private volatile Map<String, Object> lastScan = Map.of("state", "NOT_STARTED");
 
@@ -111,17 +119,27 @@ public class ArbitrageService {
             return;
         }
 
-        manage(open, q, now);
+        Set<String> blocked = blockedSet();
+        manage(open, q, now, chosen, blocked);
 
         double capital = settings.risk().capital();
         List<ArbMath.Opportunity> ops = new ArrayList<>();
         for (FuturesInstrument f : chosen.values()) {
+            if (blocked.contains(f.name().toUpperCase())) continue;
             KiteQuoteClient.Raw s = q.get("NSE:" + f.name()), fu = q.get("NFO:" + f.tradingSymbol());
             if (!tight(s) || !tight(fu)) continue;
-            // Lots that fit the per-position cap; a one-lot quote is still listed (flagged) when none fit.
-            int lots = (int) Math.floor(capital * maxPositionPct / 100 / (s.ask() * f.lotSize() * ArbMath.CAPITAL_PER_NOTIONAL));
+            // Lots that fit the per-position cap and top-of-book depth; a one-lot quote is still listed when none fit.
+            int capLots = (int) Math.floor(capital * maxPositionPct / 100 / (s.ask() * f.lotSize() * capitalPerNotional));
+            int lots = capLots;
+            boolean affordable = capLots >= 1;
+            if (requireDepth) {
+                int depthLots = (int) Math.min(s.askQty() / f.lotSize(), fu.bidQty() / f.lotSize());
+                if (capLots >= 1 && depthLots < 1) continue;
+                lots = capLots >= 1 ? Math.min(capLots, depthLots) : 1;
+                affordable = capLots >= 1 && depthLots >= 1;
+            }
             ops.add(ArbMath.evaluate(f.name(), f.tradingSymbol(), f.expiry(), f.lotSize(), Math.max(1, lots), s.ask(), fu.bid(),
-                    ChronoUnit.DAYS.between(today, f.expiry()), lots >= 1));
+                    ChronoUnit.DAYS.between(today, f.expiry()), affordable, capitalPerNotional));
         }
         ops.sort(Comparator.comparingDouble(ArbMath.Opportunity::annualPct).reversed());
         record(ops, now);
@@ -218,28 +236,72 @@ public class ArbitrageService {
         return (r.ask() - r.bid()) / r.bid() * 100 <= maxSpreadPct;
     }
 
-    private void manage(List<Map<String, Object>> open, Map<String, KiteQuoteClient.Raw> q, LocalDateTime now) {
+    private Set<String> blockedSet() {
+        Set<String> out = new HashSet<>();
+        if (blockedSymbols != null && !blockedSymbols.isBlank()) {
+            for (String s : blockedSymbols.split(",")) {
+                String trimmed = s.trim().toUpperCase();
+                if (!trimmed.isEmpty()) out.add(trimmed);
+            }
+        }
+        return out;
+    }
+
+    private void manage(List<Map<String, Object>> open, Map<String, KiteQuoteClient.Raw> q, LocalDateTime now,
+                        Map<String, FuturesInstrument> nextCandidates, Set<String> blocked) {
+        LocalDate today = now.toLocalDate();
         for (Map<String, Object> p : open) {
-            KiteQuoteClient.Raw s = q.get("NSE:" + p.get("symbol")), fu = q.get("NFO:" + p.get("fut_symbol"));
+            String symbol = String.valueOf(p.get("symbol"));
+            KiteQuoteClient.Raw s = q.get("NSE:" + symbol), fu = q.get("NFO:" + p.get("fut_symbol"));
             LocalDate expiry = ((java.sql.Date) p.get("expiry")).toLocalDate();
-            boolean pastExpiry = now.toLocalDate().isAfter(expiry);
+            boolean pastExpiry = today.isAfter(expiry);
             if (s == null || s.bid() <= 0 || (!pastExpiry && (fu == null || fu.ask() <= 0))) continue;
-            double spotOut = s.bid();
-            double futOut = pastExpiry ? spotOut : fu.ask(); // after expiry the future has settled at spot
             int qty = ((Number) p.get("qty")).intValue();
             double spotIn = ((Number) p.get("spot_entry")).doubleValue(), futIn = ((Number) p.get("fut_entry")).doubleValue();
+            double expected = ((Number) p.get("expected_net")).doubleValue();
+
+            // On expiry day at unwind time, roll the short future forward instead of selling & rebuying delivery stock when spread pays.
+            if (rolloverEnabled && today.equals(expiry) && !now.toLocalTime().isBefore(EXPIRY_UNWIND)
+                    && !blocked.contains(symbol.toUpperCase())) {
+                FuturesInstrument next = nextCandidates.get(symbol);
+                if (next != null && next.expiry().isAfter(expiry)) {
+                    KiteQuoteClient.Raw fuNext = q.get("NFO:" + next.tradingSymbol());
+                    if (tight(fu) && tight(fuNext)
+                            && (!requireDepth || (fu.askQty() >= qty && fuNext.bidQty() >= qty))) {
+                        double rollGross = (fuNext.bid() - fu.ask()) * qty;
+                        double rollCharges = ArbMath.rolloverCharges(fu.ask(), fuNext.bid(), qty);
+                        double rollNet = rollGross - rollCharges;
+                        long rollDays = Math.max(1, ChronoUnit.DAYS.between(today, next.expiry()));
+                        double cap = ((Number) p.get("capital")).doubleValue();
+                        double rollAnnualPct = cap > 0 ? (rollNet / cap) * 100.0 * 365.0 / rollDays : 0;
+                        if (rollNet > 0 && rollAnnualPct >= minNetAnnualPct) {
+                            double adjFutEntry = futIn - fu.ask() + fuNext.bid() - rollCharges / qty;
+                            jdbc.update("UPDATE arb_positions SET fut_symbol = ?, expiry = ?, fut_entry = ?, expected_net = ?, "
+                                            + "annual_pct = ?, roll_count = roll_count + 1 WHERE id = ?",
+                                    next.tradingSymbol(), java.sql.Date.valueOf(next.expiry()), round(adjFutEntry),
+                                    round(expected + rollNet), round(rollAnnualPct), p.get("id"));
+                            log.info("arbitrage roll {} {} -> {} net +{} ({}%/yr)",
+                                    symbol, p.get("fut_symbol"), next.tradingSymbol(), Math.round(rollNet), round(rollAnnualPct));
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            double spotOut = s.bid();
+            double futOut = pastExpiry ? spotOut : fu.ask(); // after expiry the future has settled at spot
             double gross = (spotOut - spotIn) * qty + (futIn - futOut) * qty;
             double charges = ArbMath.roundTripCharges(spotIn, futIn, spotOut, futOut, qty);
             double net = gross - charges;
-            double expected = ((Number) p.get("expected_net")).doubleValue();
             String reason = null;
-            if (pastExpiry || (now.toLocalDate().equals(expiry) && !now.toLocalTime().isBefore(EXPIRY_UNWIND))) reason = "EXPIRY_UNWIND";
-            else if (expected > 0 && net >= EARLY_EXIT_SHARE * expected) reason = "CONVERGED_EARLY";
+            if (pastExpiry || (today.equals(expiry) && !now.toLocalTime().isBefore(EXPIRY_UNWIND))) reason = "EXPIRY_UNWIND";
+            else if (expected > 0 && net >= EARLY_EXIT_SHARE * expected
+                    && (!requireDepth || (s.bidQty() >= qty && fu.askQty() >= qty))) reason = "CONVERGED_EARLY";
             if (reason == null) continue;
             jdbc.update("UPDATE arb_positions SET status = 'CLOSED', exited_at = ?, spot_exit = ?, fut_exit = ?, gross_pnl = ?, "
                             + "charges = ?, net_pnl = ?, exit_reason = ? WHERE id = ?",
                     Timestamp.valueOf(now), spotOut, futOut, round(gross), round(charges), round(net), reason, p.get("id"));
-            log.info("arbitrage close {} {} net {}", p.get("symbol"), reason, Math.round(net));
+            log.info("arbitrage close {} {} net {}", symbol, reason, Math.round(net));
         }
     }
 
@@ -266,6 +328,9 @@ public class ArbitrageService {
         cfg.put("maxPositionPct", maxPositionPct);
         cfg.put("maxPositions", maxPositions);
         cfg.put("maxSpreadPct", maxSpreadPct);
+        cfg.put("capitalPerNotional", capitalPerNotional);
+        cfg.put("requireDepth", requireDepth);
+        cfg.put("rolloverEnabled", rolloverEnabled);
         m.put("config", cfg);
         m.put("scan", lastScan);
         m.put("open", openPositions());

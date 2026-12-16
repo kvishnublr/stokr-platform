@@ -21,8 +21,21 @@ public final class ArbMath {
     static final double GST = 0.18;
     /** Capital tied up per rupee of stock bought: the stock itself plus a cushion for futures margin. */
     public static final double CAPITAL_PER_NOTIONAL = 1.15;
+    /** T+1 realistic capital multiplier accounting for next-day T+1 equity vs futures MTM settlement float. */
+    public static final double CAPITAL_PER_NOTIONAL_T1 = 1.20;
 
     private ArbMath() {}
+
+    /** Charges for rolling a short future from near-month (buy) to next-month (sell) without touching equity delivery. */
+    public static double rolloverCharges(double nearFutBuy, double nextFutSell, int qty) {
+        double buyFut = nearFutBuy * qty, sellFut = nextFutSell * qty;
+        double stt = STT_FUTURES_SELL * sellFut;
+        double stamp = STAMP_FUTURES_BUY * buyFut;
+        double exchange = EXCHANGE_FUTURES * (buyFut + sellFut);
+        double brokerage = Math.min(BROKERAGE_CAP, BROKERAGE_PCT * buyFut) + Math.min(BROKERAGE_CAP, BROKERAGE_PCT * sellFut);
+        double sebi = SEBI * (buyFut + sellFut);
+        return stt + stamp + exchange + brokerage + sebi + GST * (brokerage + exchange + sebi);
+    }
 
     /** Charges for opening (buy stock, sell future) and closing (sell stock, buy future), in rupees. */
     public static double roundTripCharges(double spotIn, double futIn, double spotOut, double futOut, int qty) {
@@ -46,10 +59,16 @@ public final class ArbMath {
      */
     public static Opportunity evaluate(String symbol, String futSymbol, java.time.LocalDate expiry, int lotSize, int lots,
                                        double spotAsk, double futBid, long daysToExpiry, boolean affordable) {
+        return evaluate(symbol, futSymbol, expiry, lotSize, lots, spotAsk, futBid, daysToExpiry, affordable, CAPITAL_PER_NOTIONAL);
+    }
+
+    public static Opportunity evaluate(String symbol, String futSymbol, java.time.LocalDate expiry, int lotSize, int lots,
+                                       double spotAsk, double futBid, long daysToExpiry, boolean affordable,
+                                       double capitalPerNotional) {
         int qty = lotSize * lots;
         double gross = (futBid - spotAsk) * qty;
         double charges = roundTripCharges(spotAsk, futBid, spotAsk, spotAsk, qty);
-        double capital = spotAsk * qty * CAPITAL_PER_NOTIONAL;
+        double capital = spotAsk * qty * capitalPerNotional;
         double net = gross - charges;
         double notional = spotAsk * qty;
         long days = Math.max(1, daysToExpiry);

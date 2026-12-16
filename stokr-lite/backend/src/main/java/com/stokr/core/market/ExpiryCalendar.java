@@ -27,6 +27,16 @@ public final class ExpiryCalendar {
         return weekly.isBefore(monthly) ? weekly : monthly;
     }
 
+    /** Nearest monthly expiry on or after {@code day}. */
+    public LocalDate monthly(String underlying, LocalDate day) {
+        return monthlyOnOrAfter(day);
+    }
+
+    /** First weekly or monthly expiry strictly after {@code after}. */
+    public LocalDate nextExpiry(String underlying, LocalDate after) {
+        return nearest(underlying, after.plusDays(1));
+    }
+
     /** True when {@code expiry} is the monthly contract (it decides the NSE symbol format). */
     public boolean isMonthly(String underlying, LocalDate expiry) {
         return monthlyOnOrAfter(expiry).equals(expiry);

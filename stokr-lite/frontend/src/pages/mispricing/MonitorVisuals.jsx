@@ -240,7 +240,13 @@ export function GapDayChart({ rows, need = 7 }) {
 /** One bar per recorded day: median gap, coloured by how many minutes were tradeable. */
 export function GapHistoryChart({ days, need = 7 }) {
   if (!days?.length) return null;
-  const rows = days.map((d) => ({ ...d, day: String(d.day).slice(5), median: Number(d.median), best: Number(d.best_exec), tradeable: Number(d.minutes_tradeable) }));
+  const rows = days.map((d) => ({
+    ...d,
+    day: String(d.day).slice(5),
+    median: d.median == null ? null : Number(d.median),
+    best: d.best_exec == null ? null : Number(d.best_exec),
+    tradeable: Number(d.minutes_tradeable || 0),
+  }));
   return (
     <>
     <div className="flex flex-wrap gap-4 text-xs t-muted mb-2">

@@ -24,6 +24,14 @@ public final class StrategyRegistry {
                         + "30 delta the strangle is closed and re-sold around the new price (up to 2 times a day). Stop at "
                         + "1.5x the credit; flat by 15:10. Research only."),
                 DeltaStrangleStrategy::new);
+        register(new Info(MonthlyCreditSpreadStrategy.ID, "Monthly defined-risk credit spread",
+                "NIFTY, 14-35 trading days to expiry: sells ~12-delta wide iron condor or bull put spread with protective "
+                        + "wings when India VIX >= 12.5; takes profit at 50% of credit and exits 5 trading days before expiry."),
+                MonthlyCreditSpreadStrategy::new);
+        register(new Info(CalendarSpreadStrategy.ID, "Low-VIX ATM calendar spread",
+                "NIFTY, when India VIX <= 14: buys next-month ATM option and sells front-week ATM option at the same strike. "
+                        + "Max loss is capped at the net debit; exits at +25% target, -35% stop, or 1 DTE before front expiry."),
+                CalendarSpreadStrategy::new);
     }
 
     private StrategyRegistry() {}

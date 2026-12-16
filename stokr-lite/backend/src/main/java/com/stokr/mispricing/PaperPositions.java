@@ -57,9 +57,21 @@ public class PaperPositions {
      */
     @Value("${stokr.mispricing.reversal-capital:500000}")
     double reversalCapital = 500000;
-    /** A new reversal must lock at least this return a year on the margin it blocks (liquid funds pay about 6.5%). */
+    /** A new reversal must lock at least this return a year on the capital it blocks (liquid funds pay about 6.5%). */
     @Value("${stokr.mispricing.min-annual-return:0.10}")
     double minAnnualReturn = 0.10;
+    /** Minimum extra annual return on all capital tied up (margin after ETF haircut + 5% MTM buffer), on top of ETF yield. */
+    @Value("${stokr.mispricing.min-extra-annual-return:0.04}")
+    double minExtraAnnualReturn = 0.04;
+    /** Velocity early-unwind: free tied capital early if >= 70% of profit is locked and remaining hold yield < hurdle. */
+    @Value("${stokr.mispricing.velocity-unwind-enabled:true}")
+    boolean velocityUnwindEnabled = true;
+    @Value("${stokr.mispricing.velocity-min-share:0.70}")
+    double velocityMinShare = 0.70;
+    @Value("${stokr.mispricing.velocity-min-days-left:5}")
+    int velocityMinDaysLeft = 5;
+    @Value("${stokr.mispricing.velocity-hurdle-annual:0.04}")
+    double velocityHurdleAnnual = 0.04;
 
     private List<PositionBook.Position> open;          // loaded lazily
     private final Map<Long, Long> unwindSeenMs = new HashMap<>();
@@ -156,11 +168,12 @@ public class PaperPositions {
         // judged on cash at expiry after all charges (no assumed interest on the premium)
         double cash = b.cashAtExpiry() != null ? b.cashAtExpiry() : realized;
         if (cash < minNet) return null;
-        if (minAnnualReturn > 0 && b.expiry() != null
-                && annualReturn(cash / lotsFilled, marginPerLot(), at, b.expiry()) < minAnnualReturn) return null;
+        double perLot = capitalPerLot(b.strike(), lot);
+        // Judge return against full capital tied up (margin after ETF haircut + 5% MTM buffer), aligned with Scoreboard.
+        double hurdle = minExtraAnnualReturn > 0 ? minExtraAnnualReturn : minAnnualReturn * 0.4;
+        if (hurdle > 0 && b.expiry() != null && annualReturn(cash / lotsFilled, perLot, at, b.expiry()) < hurdle) return null;
         String key = b.kind() + " " + b.strike() + " " + b.expiry();
         if (open().stream().anyMatch(p -> p.key().equals(key))) return null;
-        double perLot = capitalPerLot(b.strike(), lot);
         int fit = (int) Math.floor((capital() - capitalUsed()) / perLot);
         int lots = Math.min(lotsFilled, Math.max(0, fit));
         List<PositionBook.Leg> pl = legs.stream().map(l -> new PositionBook.Leg(l.symbol(), l.buy(), l.future(), l.filled())).toList();
@@ -245,12 +258,22 @@ public class PaperPositions {
                 if (wall < due) continue;
                 unwindDueMs.remove(p.id());
                 unwindSeenMs.remove(p.id());
-                if (u.sizeOk() && u.net() >= p.holdCash()) closed.add(close(p, now, u, "UNWOUND",
-                        "unwound early: " + Math.round(u.net()) + " now vs " + Math.round(p.holdCash()) + " at expiry, margin freed "
-                                + Math.round(p.margin())));
+                boolean ok = velocityUnwindEnabled
+                        ? PositionBook.worthUnwinding(p, u, 0, now, velocityHurdleAnnual, velocityMinShare, velocityMinDaysLeft)
+                        : (u.sizeOk() && u.net() >= p.holdCash());
+                if (ok) {
+                    String tag = u.net() >= p.holdCash()
+                            ? "unwound early: " + Math.round(u.net()) + " now vs " + Math.round(p.holdCash()) + " at expiry, capital freed " + Math.round(tied(p))
+                            : "velocity unwind (" + Math.round(u.net() / Math.max(1, p.holdCash()) * 100) + "% locked): " + Math.round(u.net())
+                            + " now vs " + Math.round(p.holdCash()) + " at expiry, capital freed " + Math.round(tied(p));
+                    closed.add(close(p, now, u, "UNWOUND", tag));
+                }
                 continue;
             }
-            if (!PositionBook.worthUnwinding(p, u, unwindMinGain)) {
+            boolean worth = velocityUnwindEnabled
+                    ? PositionBook.worthUnwinding(p, u, unwindMinGain, now, velocityHurdleAnnual, velocityMinShare, velocityMinDaysLeft)
+                    : PositionBook.worthUnwinding(p, u, unwindMinGain);
+            if (!worth) {
                 unwindSeenMs.remove(p.id());
                 continue;
             }

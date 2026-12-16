@@ -3,6 +3,7 @@ package com.stokr.rotation;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stokr.core.data.KiteHistoricalClient;
 import com.stokr.core.data.MarketDataStore;
+import com.stokr.core.market.Instruments;
 import com.stokr.core.model.Bar;
 import com.stokr.marketdata.MarketCalendar;
 import com.stokr.zerodha.ZerodhaSession;
@@ -47,7 +48,13 @@ public class RotationService {
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
 
     @Value("${stokr.rotation.capital:300000}")
-    double capital;
+    double capital = 300_000;
+    @Value("${stokr.rotation.sma-period:200}")
+    int smaPeriod = 200;
+    @Value("${stokr.rotation.max-vix:20.0}")
+    double maxVix = 20.0;
+    @Value("${stokr.rotation.compound:true}")
+    boolean compound = true;
 
     private volatile String etfToken;
     private volatile Map<String, Object> lastRun = Map.of("state", "NOT_RUN_YET");
@@ -58,6 +65,58 @@ public class RotationService {
 
     public double capital() {
         return capital;
+    }
+
+    public int smaPeriod() {
+        return smaPeriod;
+    }
+
+    public double maxVix() {
+        return maxVix;
+    }
+
+    public boolean compound() {
+        return compound;
+    }
+
+    /** Current trend + VIX regime snapshot for the rotation filter. */
+    public Map<String, Object> regimeStatus(LocalDate today) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("smaPeriod", smaPeriod);
+        out.put("maxVix", maxVix);
+        out.put("compound", compound);
+        String reason = regimeGateReason(today);
+        out.put("allowed", reason == null);
+        if (reason != null) out.put("reason", reason);
+        return out;
+    }
+
+    /** Returns a human-readable skip reason when trend or VIX fails the regime gate, or null to allow entry. */
+    String regimeGateReason(LocalDate today) {
+        if (smaPeriod > 0) {
+            List<Bar> hist = store.dailyBars(KEY, today.minusDays(Math.max(420, smaPeriod * 2L)), today);
+            if (hist.size() >= smaPeriod) {
+                double sum = 0;
+                for (int i = hist.size() - smaPeriod; i < hist.size(); i++) {
+                    sum += hist.get(i).close();
+                }
+                double sma = sum / smaPeriod;
+                double lastClose = hist.get(hist.size() - 1).close();
+                if (lastClose < sma) {
+                    return String.format("%s %.2f below %d-DMA %.2f", ETF, lastClose, smaPeriod, sma);
+                }
+            }
+        }
+        if (maxVix > 0) {
+            List<Bar> vixBars = store.dailyBars(Instruments.VIX, today.minusDays(7), today);
+            if (!vixBars.isEmpty()) {
+                double vix = vixBars.get(vixBars.size() - 1).close();
+                if (vix > maxVix) {
+                    return String.format("India VIX %.2f > %.1f", vix, maxVix);
+                }
+            }
+        }
+        return null;
     }
 
     @Scheduled(cron = "0 5 16 * * MON-FRI", zone = "Asia/Kolkata")
@@ -113,12 +172,26 @@ public class RotationService {
             int held = MarketCalendar.getTradingDaysElapsed(book.buyDate, today);
             double liquid = book.capital * LIQUID_YIELD_PCT / 100 / 252 * Math.max(1, held);
             book.trades.add(new RotationBook.Trade(book.buyDate, book.buyPrice, today, px, book.qty, round(charges), round(net), round(liquid)));
+            if (compound) {
+                book.capital = round(Math.max(capital * 0.5, book.capital + net));
+            }
             book.qty = 0;
             action = "SOLD";
         } else if (book.qty == 0) {
             for (RotationWindows.Window w : RotationWindows.upcoming(today)) {
                 if (w.buy().equals(today)) {
-                    book.qty = Math.floor(book.capital / px);
+                    String gateReason = regimeGateReason(today);
+                    if (gateReason != null) {
+                        action = "SKIPPED_REGIME";
+                        log.info("rotation skipped window {} -> {}: {}", w.buy(), w.sell(), gateReason);
+                        book.lastDay = today;
+                        jdbc.update("INSERT INTO paper_books (name, book, updated_at) VALUES ('rotation', ?, ?) ON CONFLICT (name) DO UPDATE SET "
+                                        + "book = EXCLUDED.book, updated_at = EXCLUDED.updated_at", json.writeValueAsString(book),
+                                Timestamp.valueOf(LocalDateTime.now(MarketCalendar.IST)));
+                        return Map.of("action", action, "price", px, "reason", gateReason);
+                    }
+                    double tradeCap = compound && book.capital > 0 ? book.capital : capital;
+                    book.qty = Math.floor(tradeCap / px);
                     book.buyPrice = px;
                     book.buyDate = today;
                     book.sellDate = w.sell();

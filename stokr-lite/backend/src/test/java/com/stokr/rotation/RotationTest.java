@@ -59,4 +59,27 @@ class RotationTest {
         assertEquals("2707457", RotationService.equityToken(csv, "NIFTYBEES"));
         assertNull(RotationService.equityToken(csv, "MISSING"));
     }
+
+    @Test
+    void regimeFilterSkipsHighVixAndDowntrendWindows() {
+        List<LocalDate> days = weekdays(LocalDate.of(2025, 1, 1), LocalDate.of(2025, 12, 31));
+        List<RotationWindows.Window> ws = RotationWindows.of(days);
+        List<Bar> etf = new ArrayList<>();
+        List<Bar> vix = new ArrayList<>();
+        for (int i = 0; i < days.size(); i++) {
+            LocalDate d = days.get(i);
+            // Put prices in uptrend first half and downtrend second half
+            double px = i < days.size() / 2 ? 250 + i * 0.2 : 290 - (i - days.size() / 2) * 0.4;
+            etf.add(new Bar(d.atTime(15, 29), px, px, px, px, 1000));
+            // Spike VIX on the third window buy date
+            double v = (!ws.isEmpty() && ws.size() > 2 && d.equals(ws.get(2).buy())) ? 24.5 : 13.0;
+            vix.add(new Bar(d.atTime(15, 29), v, v, v, v, 0));
+        }
+        Map<String, Object> filtered = RotationBacktest.run(etf, 300000, 6.5,
+                days.get(0), days.get(days.size() - 1), 20, vix, 20.0, true);
+        int taken = ((Number) filtered.get("windows")).intValue();
+        int skipped = ((Number) filtered.get("skippedRegime")).intValue();
+        assertTrue(skipped > 0, "expected regime gate to skip windows");
+        assertTrue(taken > 0 && taken + skipped <= ws.size());
+    }
 }

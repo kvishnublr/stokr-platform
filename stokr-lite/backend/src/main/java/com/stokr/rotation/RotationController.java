@@ -1,6 +1,7 @@
 package com.stokr.rotation;
 
 import com.stokr.core.data.MarketDataStore;
+import com.stokr.core.market.Instruments;
 import com.stokr.core.model.Bar;
 import com.stokr.marketdata.MarketCalendar;
 import lombok.RequiredArgsConstructor;
@@ -33,10 +34,13 @@ public class RotationController {
         m.put("upcoming", RotationWindows.upcoming(today));
         m.put("lastRun", rotation.lastRun());
         List<Bar> etf = store.dailyBars(RotationService.KEY, today.minusYears(10), today);
+        List<Bar> vix = store.dailyBars(Instruments.VIX, today.minusYears(10), today);
         m.put("data", Map.of("bars", etf.size(),
                 "from", etf.isEmpty() ? "" : etf.get(0).time().toLocalDate().toString(),
                 "to", etf.isEmpty() ? "" : etf.get(etf.size() - 1).time().toLocalDate().toString()));
-        m.put("backtest", RotationBacktest.run(etf, rotation.capital(), RotationService.LIQUID_YIELD_PCT, today.minusYears(10), today));
+        m.put("regime", rotation.regimeStatus(today));
+        m.put("backtest", RotationBacktest.run(etf, rotation.capital(), RotationService.LIQUID_YIELD_PCT,
+                today.minusYears(10), today, rotation.smaPeriod(), vix, rotation.maxVix(), rotation.compound()));
         return m;
     }
 

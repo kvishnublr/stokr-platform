@@ -7,6 +7,7 @@ import com.stokr.marketdata.MarketCalendar;
 import com.stokr.rotation.RotationService;
 import com.stokr.zerodha.ZerodhaSession;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -45,6 +46,11 @@ public class BuybackService {
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
     private final Map<String, String> tokens = new ConcurrentHashMap<>();
     private final Map<Long, Map<String, Object>> checks = new ConcurrentHashMap<>();
+
+    @Value("${stokr.buyback.min-auto-expected-net:1000}")
+    double minAutoExpectedNet = 1000;
+    @Value("${stokr.buyback.max-auto-worst-loss:-5000}")
+    double maxAutoWorstLoss = -5000;
     private volatile String instrumentsCsv;
     private volatile LocalDate instrumentsDay;
     private volatile String lastRun = "not run yet";
@@ -119,14 +125,31 @@ public class BuybackService {
         LocalDate sell = BuybackCalculator.sellDay(date(o.get("close_date")), date(o.get("payout_date")));
         String why = String.format("ask %.2f, premium %.1f%%, expected %+.0f, worst %+.0f%s", px, (double) plan.get("premiumPct"), exp.net(), worst.net(),
                 Boolean.TRUE.equals(o.get("verified")) ? "" : ", offer not verified");
-        if ("AUTO".equals(source) && exp.net() <= 0) {
-            jdbc.update("INSERT INTO buyback_paper (offer_id, shares, buy_price, buy_date, status, source, notes, sell_date) VALUES (?,?,?,?,?,?,?,?)",
-                    id, 0, px, Date.valueOf(today), "SKIPPED", source, "skipped: does not pay at the expected acceptance; " + why, sell == null ? null : Date.valueOf(sell));
-            return o.get("symbol") + " skipped (" + why + ")";
+        if ("AUTO".equals(source)) {
+            String skipReason = autoSkipReason(o, exp, worst);
+            if (skipReason != null) {
+                jdbc.update("INSERT INTO buyback_paper (offer_id, shares, buy_price, buy_date, status, source, notes, sell_date) VALUES (?,?,?,?,?,?,?,?)",
+                        id, 0, px, Date.valueOf(today), "SKIPPED", source, skipReason + "; " + why, sell == null ? null : Date.valueOf(sell));
+                return o.get("symbol") + " skipped (" + skipReason + "; " + why + ")";
+            }
         }
         jdbc.update("INSERT INTO buyback_paper (offer_id, shares, buy_price, buy_date, status, source, notes, sell_date) VALUES (?,?,?,?,?,?,?,?)",
                 id, n, px, Date.valueOf(today), "OPEN", source, why, sell == null ? null : Date.valueOf(sell));
         return o.get("symbol") + " bought " + n + " @ " + px;
+    }
+
+    String autoSkipReason(Map<String, Object> o, BuybackCalculator.Scenario exp, BuybackCalculator.Scenario worst) {
+        if (!Boolean.TRUE.equals(o.get("verified"))) return "skipped: offer is not verified";
+        if (dbl(o.get("entitlement_small")) == null && dbl(o.get("est_acceptance_small")) == null) {
+            return "skipped: entitlement or expected acceptance not entered";
+        }
+        if (exp.net() <= 0 || exp.net() < minAutoExpectedNet) {
+            return String.format("skipped: expected net %.0f below %.0f", exp.net(), minAutoExpectedNet);
+        }
+        if (worst.net() < maxAutoWorstLoss) {
+            return String.format("skipped: worst-case loss %.0f exceeds %.0f", worst.net(), maxAutoWorstLoss);
+        }
+        return null;
     }
 
     /** Settles an open position once the acceptance is known and its shares are back. Null when nothing to do yet. */

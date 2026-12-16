@@ -103,6 +103,24 @@ public final class PositionBook {
         return u != null && u.sizeOk() && u.net() >= p.holdCash() + minGain;
     }
 
+    /**
+     * Capital-velocity unwind: true when the classic unwind holds OR when closing early already captures at least
+     * {@code velocityMinShare} of {@code holdCash} and the remaining incremental annual return from holding to expiry
+     * is below {@code minIncrementalAnnual} (freeing capital to rotate into higher-yielding setups).
+     */
+    public static boolean worthUnwinding(Position p, Unwind u, double minGain, LocalDateTime now,
+                                         double minIncrementalAnnual, double velocityMinShare, int minDaysLeft) {
+        if (worthUnwinding(p, u, minGain)) return true;
+        if (u == null || !u.sizeOk() || u.net() <= 0 || p.holdCash() <= 0) return false;
+        double daysLeft = daysToExpiry(p, now);
+        if (daysLeft < minDaysLeft) return false;
+        if (u.net() < p.holdCash() * velocityMinShare) return false;
+        double cap = capitalTied(p.margin(), p.strike(), p.lots(), p.lot());
+        if (cap <= 0) return false;
+        double remAnnual = (p.holdCash() - u.net()) / cap * 365.0 / daysLeft;
+        return remAnnual < minIncrementalAnnual;
+    }
+
     /** Close {@code close} now (at its unwind value) to make room for {@code lots} of a new trade. */
     public record Swap(Position close, Unwind unwind, int lots, double newNet, double gain) {
     }

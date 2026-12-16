@@ -162,10 +162,8 @@ public class CapitalPlan {
         }
         upcoming.add(Map.of("index", "NIFTY", "next", nifty + " " + nifty.getDayOfWeek().toString().substring(0, 3) + (nifty.equals(tue) ? " (weekly)" : " (weekly, moved: holiday)")));
         try {
-            Map<String, Object> probe = watchers.probe();
-            for (var e : probe.entrySet()) {
-                if (e.getValue() instanceof Map<?, ?> m && m.get("expiries") instanceof List<?> l && !l.isEmpty())
-                    upcoming.add(Map.of("index", e.getKey(), "next", String.valueOf(l.get(0))));
+            for (var e : watchers.upcomingExpiries().entrySet()) {
+                upcoming.add(Map.of("index", e.getKey(), "next", e.getValue()));
             }
         } catch (Exception ignored) {
             // the schedule is a convenience; the plan stands without it

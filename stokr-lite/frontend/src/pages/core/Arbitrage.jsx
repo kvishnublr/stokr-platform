@@ -70,7 +70,7 @@ function Positions({ title, rows, open }) {
               {!open && <><th>Exited</th><th className="text-right">Spot out</th><th className="text-right">Fut out</th><th className="text-right">Charges</th><th className="text-right">Net</th><th>Reason</th></>}</tr></thead>
             <tbody>{rows.map((p) => (
               <tr key={p.id}>
-                <td className="font-semibold">{p.symbol}</td><td>{p.fut_symbol}</td><td className="whitespace-nowrap">{when(p.entered_at)}</td>
+                <td className="font-semibold">{p.symbol}{p.roll_count > 0 && <span className="ml-1 text-emerald-700">({p.roll_count}x rolled)</span>}</td><td>{p.fut_symbol}</td><td className="whitespace-nowrap">{when(p.entered_at)}</td>
                 <td className="text-right">{p.qty}</td><td className="text-right">{num(p.spot_entry)}</td><td className="text-right">{num(p.fut_entry)}</td>
                 <td className="text-right">{inr(p.capital)}</td><td className="text-right">{p.annual_pct}</td><td className="text-right">{inr(p.expected_net)}</td>
                 {!open && <><td className="whitespace-nowrap">{when(p.exited_at)}</td><td className="text-right">{num(p.spot_exit)}</td><td className="text-right">{num(p.fut_exit)}</td>

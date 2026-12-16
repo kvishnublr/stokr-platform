@@ -201,7 +201,17 @@ public class LiveTradingService {
             int atm = Instruments.atmStrike(UNDERLYING, bars.get(bars.size() - 1).close());
             int step = Instruments.strikeStep(UNDERLYING);
             LocalDate e0 = calendar.nearest(UNDERLYING, today);
-            for (LocalDate e : new LinkedHashSet<>(List.of(e0, calendar.nearest(UNDERLYING, e0.plusDays(1))))) {
+            LinkedHashSet<LocalDate> expiries = new LinkedHashSet<>(List.of(e0, calendar.nearest(UNDERLYING, e0.plusDays(1))));
+            boolean needsMonthly = engine.strategies().stream().anyMatch(s ->
+                    "MONTHLY_CREDIT_SPREAD".equals(s.id()) || "CALENDAR_SPREAD".equals(s.id()));
+            if (needsMonthly) {
+                LocalDate m0 = calendar.monthly(UNDERLYING, today);
+                expiries.add(m0);
+                if (java.time.temporal.ChronoUnit.DAYS.between(today, m0) < 15) {
+                    expiries.add(calendar.monthly(UNDERLYING, m0.plusDays(1)));
+                }
+            }
+            for (LocalDate e : expiries) {
                 for (int k = -CHAIN_STRIKES_EACH_SIDE; k <= CHAIN_STRIKES_EACH_SIDE; k++) {
                     for (OptionType t : OptionType.values()) {
                         Contract c = new Contract(UNDERLYING, e, atm + k * step, t);

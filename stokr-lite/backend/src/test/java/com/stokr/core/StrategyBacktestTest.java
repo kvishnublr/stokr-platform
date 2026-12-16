@@ -155,4 +155,32 @@ class StrategyBacktestTest {
         assertEquals(0, r.metrics().trades());
         assertFalse(r.notes().isEmpty());
     }
+
+    @Test
+    void monthlyCreditSpreadRespectsVixFloorAndTradesQuietMarket() {
+        FakeMarket quiet = new FakeMarket()
+                .index("NIFTY_50", 25000, DAYS, d -> FakeMarket.Shape.RANGE, 5)
+                .flatVix(DAYS, 15.0);
+        BacktestResult condor = runner(quiet).run(cfg(com.stokr.core.strategy.MonthlyCreditSpreadStrategy.ID, Map.of("mode", "CONDOR")));
+        assertTrue(condor.metrics().trades() >= 1, "expected monthly condor trades");
+
+        FakeMarket lowVix = new FakeMarket()
+                .index("NIFTY_50", 25000, DAYS, d -> FakeMarket.Shape.RANGE, 5)
+                .flatVix(DAYS, 10.5);
+        assertEquals(0, runner(lowVix).run(cfg(com.stokr.core.strategy.MonthlyCreditSpreadStrategy.ID, Map.of())).metrics().trades());
+    }
+
+    @Test
+    void calendarSpreadTradesOnlyInLowVixRegime() {
+        FakeMarket lowVix = new FakeMarket()
+                .index("NIFTY_50", 25000, DAYS, d -> FakeMarket.Shape.RANGE, 5)
+                .flatVix(DAYS, 11.5);
+        BacktestResult cal = runner(lowVix).run(cfg(com.stokr.core.strategy.CalendarSpreadStrategy.ID, Map.of()));
+        assertTrue(cal.metrics().trades() >= 1, "expected low-VIX calendar trades");
+
+        FakeMarket highVix = new FakeMarket()
+                .index("NIFTY_50", 25000, DAYS, d -> FakeMarket.Shape.RANGE, 5)
+                .flatVix(DAYS, 18.0);
+        assertEquals(0, runner(highVix).run(cfg(com.stokr.core.strategy.CalendarSpreadStrategy.ID, Map.of())).metrics().trades());
+    }
 }

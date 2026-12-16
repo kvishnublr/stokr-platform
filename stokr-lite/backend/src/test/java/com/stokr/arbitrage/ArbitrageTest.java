@@ -63,10 +63,10 @@ class ArbitrageTest {
                 new FuturesInstrument("RICH", "RICH26DECFUT", LocalDate.of(2026, 12, 29), 100),   // 1.5% basis -> ~14%/yr
                 new FuturesInstrument("THIN", "THIN26DECFUT", LocalDate.of(2026, 12, 29), 100))); // 0.5% basis -> below
         when(quotes.quotes(anyCollection())).thenReturn(Map.of(
-                "NSE:RICH", new KiteQuoteClient.Raw(999.9, 1000, 1000, 1, 1, 0, 0, 0),
-                "NFO:RICH26DECFUT", new KiteQuoteClient.Raw(1015, 1015.1, 1015, 1, 1, 0, 0, 0),
-                "NSE:THIN", new KiteQuoteClient.Raw(999.9, 1000, 1000, 1, 1, 0, 0, 0),
-                "NFO:THIN26DECFUT", new KiteQuoteClient.Raw(1005, 1005.1, 1005, 1, 1, 0, 0, 0)));
+                "NSE:RICH", new KiteQuoteClient.Raw(999.9, 1000, 1000, 1, 1, 0, 0, 0, 5000, 5000),
+                "NFO:RICH26DECFUT", new KiteQuoteClient.Raw(1015, 1015.1, 1015, 1, 1, 0, 0, 0, 5000, 5000),
+                "NSE:THIN", new KiteQuoteClient.Raw(999.9, 1000, 1000, 1, 1, 0, 0, 0, 5000, 5000),
+                "NFO:THIN26DECFUT", new KiteQuoteClient.Raw(1005, 1005.1, 1005, 1, 1, 0, 0, 0, 5000, 5000)));
         ArbitrageService svc = new ArbitrageService(ins, quotes, z, settings, kill, jdbc);
         svc.enabled = true;
         svc.minNetAnnualPct = 9;
@@ -78,5 +78,61 @@ class ArbitrageTest {
         svc.scan(LocalDateTime.of(today, java.time.LocalTime.of(10, 0)));
         verify(jdbc, times(1)).update(startsWith("INSERT INTO arb_positions"), eq("RICH"), any(), any(), any(), any(), any(), any(),
                 any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void filtersThinDepthBlockedSymbolsAndRollsOverAtExpiry() throws Exception {
+        assertTrue(ArbMath.rolloverCharges(1050, 1062, 500) < ArbMath.roundTripCharges(1000, 1010, 1050, 1050, 500));
+
+        KiteInstruments ins = mock(KiteInstruments.class);
+        KiteQuoteClient quotes = mock(KiteQuoteClient.class);
+        ZerodhaSession z = mock(ZerodhaSession.class);
+        CoreSettings settings = mock(CoreSettings.class);
+        KillSwitchService kill = mock(KillSwitchService.class);
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        when(z.ready()).thenReturn(true);
+        when(settings.risk()).thenReturn(RiskConfig.defaults());
+        LocalDate expiry = LocalDate.of(2026, 12, 31);
+        LocalDate nextExpiry = LocalDate.of(2027, 1, 28);
+        Map<String, Object> openPos = Map.of(
+                "id", 42L,
+                "symbol", "HOLD",
+                "fut_symbol", "HOLD26DECFUT",
+                "expiry", java.sql.Date.valueOf(expiry),
+                "qty", 100,
+                "spot_entry", 1000.0,
+                "fut_entry", 1012.0,
+                "capital", 120000.0,
+                "expected_net", 900.0
+        );
+        when(jdbc.queryForList(startsWith("SELECT * FROM arb_positions WHERE status = 'OPEN'"))).thenReturn(List.of(openPos));
+        when(ins.stockFutures(expiry)).thenReturn(List.of(
+                new FuturesInstrument("HOLD", "HOLD26DECFUT", expiry, 100),
+                new FuturesInstrument("HOLD", "HOLD27JANFUT", nextExpiry, 100),
+                new FuturesInstrument("ILLIQ", "ILLIQ27JANFUT", nextExpiry, 100),
+                new FuturesInstrument("BANNED", "BANNED27JANFUT", nextExpiry, 100)));
+        when(quotes.quotes(anyCollection())).thenReturn(Map.of(
+                "NSE:HOLD", new KiteQuoteClient.Raw(1050, 1050.1, 1050, 1, 1, 0, 0, 0, 5000, 5000),
+                "NFO:HOLD26DECFUT", new KiteQuoteClient.Raw(1050.0, 1050.2, 1050.1, 1, 1, 0, 0, 0, 5000, 5000),
+                "NFO:HOLD27JANFUT", new KiteQuoteClient.Raw(1063.0, 1063.2, 1063.0, 1, 1, 0, 0, 0, 5000, 5000),
+                "NSE:ILLIQ", new KiteQuoteClient.Raw(999.9, 1000, 1000, 1, 1, 0, 0, 0, 10, 10),
+                "NFO:ILLIQ27JANFUT", new KiteQuoteClient.Raw(1020, 1020.1, 1020, 1, 1, 0, 0, 0, 5000, 5000),
+                "NSE:BANNED", new KiteQuoteClient.Raw(999.9, 1000, 1000, 1, 1, 0, 0, 0, 5000, 5000),
+                "NFO:BANNED27JANFUT", new KiteQuoteClient.Raw(1020, 1020.1, 1020, 1, 1, 0, 0, 0, 5000, 5000)));
+        ArbitrageService svc = new ArbitrageService(ins, quotes, z, settings, kill, jdbc);
+        svc.enabled = true;
+        svc.minNetAnnualPct = 9;
+        svc.minDays = 3;
+        svc.maxCapitalPct = 60;
+        svc.maxPositionPct = 60;
+        svc.maxPositions = 3;
+        svc.maxSpreadPct = 0.05;
+        svc.blockedSymbols = "BANNED";
+        svc.scan(LocalDateTime.of(expiry, java.time.LocalTime.of(15, 5)));
+        verify(jdbc, times(1)).update(startsWith("UPDATE arb_positions SET fut_symbol = ?"),
+                eq("HOLD27JANFUT"), eq(java.sql.Date.valueOf(nextExpiry)), anyDouble(), anyDouble(), anyDouble(), eq(42L));
+        verify(jdbc, never()).update(startsWith("UPDATE arb_positions SET status = 'CLOSED'"), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(jdbc, never()).update(startsWith("INSERT INTO arb_positions"), eq("ILLIQ"), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(jdbc, never()).update(startsWith("INSERT INTO arb_positions"), eq("BANNED"), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 }

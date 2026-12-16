@@ -34,18 +34,19 @@ function tokenPayload() {
 }
 
 /** Banner while Zerodha (the market data source) is not connected. */
-function ZerodhaAlert() {
+function ZerodhaAlert({ isAdmin }) {
   const [connected, setConnected] = useState(true);
   const [calendar, setCalendar] = useState('');
   const [dismissed, setDismissed] = useState(false);
   const navigate = useNavigate();
   useEffect(() => {
+    if (!isAdmin) return undefined;
     const check = () => client.get('/zerodha/status').then((r) => { setConnected(!!r.data.connected); setCalendar(r.data.calendarWarning || ''); }).catch(() => {});
     check();
     const t = setInterval(check, 120000);
     return () => clearInterval(t);
-  }, []);
-  if (dismissed) return null;
+  }, [isAdmin]);
+  if (!isAdmin || dismissed) return null;
   if (connected) return calendar ? (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-sm bg-amber-50 t-amber" style={{ borderBottom: '1px solid var(--panel-border)' }}>
       <span className="font-bold">Market calendar:</span>
@@ -80,7 +81,7 @@ export default function Layout() {
   const isAdmin = me.role === 'ADMIN';
   useEffect(() => setOpen(false), [location.pathname]);
   const toggleTheme = () => { const t = theme === 'dark' ? 'light' : 'dark'; applyTheme(t); setTheme(t); };
-  const logout = () => { localStorage.removeItem('token'); navigate('/login'); };
+  const logout = () => { localStorage.removeItem('token'); localStorage.removeItem('refreshToken'); navigate('/login'); };
 
   const sidebar = (
     <aside className={`sidebar fixed md:sticky top-0 left-0 z-50 h-screen w-[240px] shrink-0 flex flex-col px-3 py-4 transition-transform md:translate-x-0 ${open ? 'translate-x-0' : '-translate-x-full'}`}>
@@ -117,7 +118,7 @@ export default function Layout() {
       {sidebar}
       {open && <div className="drawer-backdrop md:hidden" onClick={() => setOpen(false)} />}
       <div className="flex-1 min-w-0">
-        <ZerodhaAlert />
+        <ZerodhaAlert isAdmin={isAdmin} />
         <div className="md:hidden sticky top-0 z-40 flex items-center justify-between px-4 py-3 sidebar">
           <button onClick={() => setOpen(true)} aria-label="Menu" className="text-xl" style={{ color: "#fff" }}>☰</button>
           <span className="font-extrabold" style={{ color: "#fff" }}>Stokr</span>

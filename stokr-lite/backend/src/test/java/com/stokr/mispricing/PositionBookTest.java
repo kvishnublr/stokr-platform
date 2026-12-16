@@ -108,4 +108,18 @@ class PositionBookTest {
         assertNull(PositionBook.cheapestToCut(List.of(a), Map.of(1L, new PositionBook.Unwind(0, List.of(), 0, false)), today));
         assertNull(PositionBook.cheapestToCut(List.of(a), u, EXP));
     }
+
+    @Test
+    void velocityUnwindCapturesMostOfGainEarlyWithDaysLeft() {
+        PositionBook.Position p = rev(); // holdCash = 20 * 130 = 2600
+        LocalDate fiveDaysBefore = EXP.minusDays(5);
+        // Unwind yields 2300 (netGain = -300 against 2600, wait -> let's give u.net() = 2300, holdCash = 2600)
+        // Wait: 88.5% of holdCash captured (2300 / 2600), incremental gain is -300 (< 800 minGain)
+        // Velocity rule locks 88.5% >= 85% with 5 days left >= 2 minDaysLeft
+        PositionBook.Unwind fast = new PositionBook.Unwind(2300, List.of(26200.0, 500.0, 299.0), 0, true);
+        assertFalse(PositionBook.worthUnwinding(p, fast, 800));
+        assertTrue(PositionBook.worthUnwinding(p, fast, 800, fiveDaysBefore.atTime(11, 0), 0.04, 0.85, 2));
+        // Inside last 1 day before expiry: no velocity early exit, hold to settlement
+        assertFalse(PositionBook.worthUnwinding(p, fast, 800, EXP.minusDays(1).atTime(11, 0), 0.04, 0.85, 2));
+    }
 }

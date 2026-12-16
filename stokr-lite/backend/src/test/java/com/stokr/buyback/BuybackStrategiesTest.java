@@ -1,15 +1,27 @@
 package com.stokr.buyback;
 
+import com.stokr.core.data.KiteHistoricalClient;
+import com.stokr.core.data.KiteQuoteClient;
 import com.stokr.core.model.Bar;
+import com.stokr.zerodha.ZerodhaSession;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class BuybackStrategiesTest {
 
@@ -69,5 +81,41 @@ class BuybackStrategiesTest {
         Map<String, Object> e = (Map<String, Object>) s.get("EARLY");
         assertEquals(1700, e.get("shares"));
         assertTrue(((Number) e.get("accepted")).intValue() <= BuybackCalculator.shares(150) * 0.2 + 1);
+    }
+
+    @Test
+    void autoBuyEnforcesVerifiedAndAcceptanceGates() {
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        KiteQuoteClient quotes = mock(KiteQuoteClient.class);
+        BuybackService svc = new BuybackService(jdbc, quotes, mock(KiteHistoricalClient.class), mock(ZerodhaSession.class));
+        LocalDate today = LocalDate.of(2026, 12, 10);
+        when(quotes.quotes(anyCollection())).thenReturn(Map.of(
+                "NSE:TEST", new KiteQuoteClient.Raw(99.5, 100.0, 100.0, 1000, 0, 100, 101, 99)));
+
+        Map<String, Object> base = new HashMap<>();
+        base.put("id", 1L);
+        base.put("exchange", "NSE");
+        base.put("symbol", "TEST");
+        base.put("buyback_price", 160.0);
+        base.put("entitlement_small", 0.25);
+        base.put("est_acceptance_small", 0.30);
+        base.put("record_date", java.sql.Date.valueOf(today.plusDays(4)));
+        base.put("close_date", java.sql.Date.valueOf(today.plusDays(10)));
+        base.put("payout_date", java.sql.Date.valueOf(today.plusDays(20)));
+        base.put("verified", false);
+
+        String unverified = svc.buy(base, today, "AUTO");
+        assertTrue(unverified.contains("not verified"));
+
+        Map<String, Object> missingAcc = new HashMap<>(base);
+        missingAcc.put("verified", true);
+        missingAcc.put("entitlement_small", null);
+        missingAcc.put("est_acceptance_small", null);
+        assertTrue(svc.buy(missingAcc, today, "AUTO").contains("not entered"));
+
+        Map<String, Object> valid = new HashMap<>(base);
+        valid.put("verified", true);
+        assertTrue(svc.buy(valid, today, "AUTO").contains("bought"));
+        verify(jdbc).update(startsWith("INSERT INTO buyback_paper"), eq(1L), any(), any(), any(), eq("OPEN"), eq("AUTO"), any(), any());
     }
 }

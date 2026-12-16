@@ -82,9 +82,11 @@ public class MispricingMonitor {
     int maxLots;
     @Value("${stokr.mispricing.min-net-box:500}")
     double minNetBox;
-    /** Rs 1,500 from 8 Dec 2026 (was 1,000): margin holds only ~7 lots for weeks, so it goes to the larger gaps only. */
-    @Value("${stokr.mispricing.min-net-conversion:1500}")
+    /** Rs 800 default (calibrated for 2 lots on the 5L reversal slice: ₹400/lot net after all charges). */
+    @Value("${stokr.mispricing.min-net-conversion:800}")
     double minNetConversion;
+    @Value("${stokr.mispricing.require-sequential-fill:true}")
+    boolean requireSequentialFill = true;
     @Value("${stokr.mispricing.min-net-settlement:500}")
     double minNetSettlement;
     /** Band lock (expiry day): minimum net, and how far each strike must be from the index (wider before 15:00). */
@@ -158,7 +160,9 @@ public class MispricingMonitor {
     }
 
     /** A sequential paper fill in progress: leg i is placed at {@code startMs + i * legGapMs}. */
-    record SeqJob(long tradeId, SequentialFill fill, long seenMs, long startMs) {
+    record SeqJob(long tradeId, Detection d, String description, LocalDateTime detectedAt, LocalDateTime executedAt,
+                  long delayMs, int lot, Map<String, Long> seenAgesMs, Map<String, Long> filledAgesMs,
+                  SequentialFill fill, long seenMs, long startMs) {
     }
 
     private final List<SeqJob> seqJobs = new ArrayList<>();
@@ -262,6 +266,10 @@ public class MispricingMonitor {
         boolean open = MarketCalendar.isTradingDay(today) && !now.toLocalTime().isBefore(OPEN) && !now.toLocalTime().isAfter(CLOSE);
         if (!open) {
             if (tracker.openCount() > 0) save(tracker.closeAll());
+            if (now.toLocalTime().isAfter(CLOSE)) {
+                GapMeter.Minute lastMin = gapMeter.flush();
+                if (lastMin != null) saveGap(lastMin);
+            }
             if ("RUNNING".equals(live.get("state"))) {
                 Map<String, Object> closed = new LinkedHashMap<>(live);
                 closed.put("state", "CLOSED");
@@ -525,7 +533,8 @@ public class MispricingMonitor {
                         Timestamp.valueOf(p.detectedAt()), Timestamp.valueOf(now), Duration.between(p.detectedAt(), now).toMillis(), d.lots(), lots,
                         d.netTotal(), Detectors.round(realized), status, json.writeValueAsString(legs), RULE);
                 if (tradeId != null && !d.legs().isEmpty())
-                    seqJobs.add(new SeqJob(tradeId, new SequentialFill(d, p.lot()), p.dueAt() - execDelayMs, p.dueAt()));
+                    seqJobs.add(new SeqJob(tradeId, d, description, p.detectedAt(), now, Duration.between(p.detectedAt(), now).toMillis(),
+                            p.lot(), new HashMap<>(p.agesMs()), new HashMap<>(), new SequentialFill(d, p.lot()), p.dueAt() - execDelayMs, p.dueAt()));
                 if (Detection.SETTLEMENT.equals(d.detector()) && lots >= 1 && d.legs().size() == 1) {
                     Detection.LegSpec l0 = d.legs().get(0);
                     java.util.regex.Matcher mm = java.util.regex.Pattern.compile("(\\d+) (CE|PE)").matcher(d.description());
@@ -539,8 +548,10 @@ public class MispricingMonitor {
                                 new ExpiryRealism.Market(q0.bid(), q0.ask(), age0 == null || age0 < 0 ? null : age0, (int) (q0.askQty() / p.lot()), fv.doubleValue(),
                                         d.details().get("settlementSd") instanceof Number sdv ? sdv.doubleValue() : Double.NaN), k);
                 }
-                positions.onExecution(tradeId == null ? 0 : tradeId, d, description, p.detectedAt(), now, Duration.between(p.detectedAt(), now).toMillis(),
-                        lots, Detectors.round(realized), status, bookLegs, p.lot(), thresholds().getOrDefault(d.detector(), 500.0), rate, k);
+                if (!requireSequentialFill || !Detection.CONVERSION.equals(d.detector())) {
+                    positions.onExecution(tradeId == null ? 0 : tradeId, d, description, p.detectedAt(), now, Duration.between(p.detectedAt(), now).toMillis(),
+                            lots, Detectors.round(realized), status, bookLegs, p.lot(), thresholds().getOrDefault(d.detector(), 500.0), rate, k);
+                }
             } catch (Exception ex) {
                 log.warn("paper execution not saved: {}", ex.getMessage());
             }
@@ -561,12 +572,18 @@ public class MispricingMonitor {
             SeqJob j = it.next();
             SequentialFill f = j.fill();
             if (!f.done() && ms >= j.startMs() + f.next() * legGapMs) {
-                String sym = f.nextLeg().symbol();
+                Detection.LegSpec nextLeg = f.nextLeg();
+                String sym = nextLeg.symbol();
                 Chain.Leg q = bySymbol.get(sym);
                 if (q == null) {   // strike no longer in the watched window: read the stream directly
-                    Long token = f.nextLeg().future() ? Long.valueOf(future.token()) : symbolToken.get(sym);
+                    Long token = nextLeg.future() ? Long.valueOf(future.token()) : symbolToken.get(sym);
                     TickFeed.Book b = token == null ? null : feed.book(token);
                     if (b != null) q = new Chain.Leg(sym, b.bid(), b.ask(), b.bidQty(), b.askQty());
+                }
+                if ("STREAM".equals(source)) {
+                    Long token = nextLeg.future() ? Long.valueOf(future.token()) : symbolToken.get(sym);
+                    TickFeed.Book b = token == null ? null : feed.book(token);
+                    if (b != null) j.filledAgesMs().put(sym, Math.max(0, ms - b.at()));
                 }
                 f.fillNext(q, ms - j.seenMs());
             }
@@ -584,11 +601,26 @@ public class MispricingMonitor {
             } catch (Exception ex) {
                 log.warn("sequential fill not saved: {}", ex.getMessage());
             }
+            if (requireSequentialFill && Detection.CONVERSION.equals(f.detector()) && r.lots() >= 1 && ("FILLED".equals(r.status()) || "PARTIAL".equals(r.status()))) {
+                Map<String, Double> seqPx = new HashMap<>();
+                for (SequentialFill.LegFill lf : r.legs()) if (lf.price() != null) seqPx.put(lf.symbol(), lf.price());
+                List<PaperBook.Leg> seqLegs = new ArrayList<>();
+                for (Detection.LegSpec l : j.d().legs()) {
+                    double filled = seqPx.getOrDefault(l.symbol(), 0.0);
+                    seqLegs.add(new PaperBook.Leg(l.symbol(), l.buy(), l.future(), l.price(), filled,
+                            j.seenAgesMs().getOrDefault(l.symbol(), -1L), j.filledAgesMs().getOrDefault(l.symbol(), -1L)));
+                }
+                positions.onExecution(j.tradeId(), j.d(), j.description(), j.detectedAt(), j.executedAt(), j.delayMs(),
+                        r.lots(), Detectors.round(r.tradeNet()), r.status(), seqLegs, j.lot(),
+                        thresholds().getOrDefault(j.d().detector(), 500.0), rate, k);
+            }
         }
     }
 
     private void newDay(LocalDate today) {
         if (tracker.openCount() > 0) save(tracker.closeAll());
+        GapMeter.Minute lastMin = gapMeter.flush();
+        if (lastMin != null) saveGap(lastMin);
         day = today;
         universe = List.of();
         center = Double.NaN;

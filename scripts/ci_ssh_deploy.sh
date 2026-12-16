@@ -57,6 +57,9 @@ $SSH_CMD "
     echo \"REFUSING TO DEPLOY: built jar is only \$SIZE bytes (expected 60MB+) -- build likely failed or produced a truncated artifact\"
     exit 1
   fi
+  # Stop the service before replacing the fat jar so the shutting-down JVM never hits
+  # NoClassDefFoundError when reading classes from the overwritten archive.
+  systemctl stop stokr-lite || true
   cp /opt/stokr/stokr-lite.jar /opt/stokr/stokr-lite.jar.prev 2>/dev/null || true
   cp \"\$SRC\" /opt/stokr/stokr-lite.jar && echo \"JAR copied OK (\$SIZE bytes); previous kept as stokr-lite.jar.prev\"
 "
@@ -64,7 +67,7 @@ echo ""
 
 # Step 4: Build frontend
 echo ">>> Step 4: Building frontend..."
-$SSH_CMD "cd $DEPLOY_PATH/stokr-lite/frontend && npm install --frozen-lockfile --prefer-offline 2>&1 | tail -5 && npm run build 2>&1 | tail -10"
+$SSH_CMD "cd $DEPLOY_PATH/stokr-lite/frontend && npm ci --prefer-offline --no-audit --no-fund 2>&1 | tail -5 && npm run build 2>&1 | tail -10"
 echo ""
 
 # Step 5: Deploy frontend (verify the build actually produced an index.html + assets before

@@ -37,6 +37,13 @@ public final class ParamReader {
         return v instanceof String s && !s.isBlank() ? LocalTime.parse(s.trim()) : def;
     }
 
+    public String str(String key, String def) {
+        Object v = values.get(key);
+        if (v == null) return def;
+        String s = String.valueOf(v).trim();
+        return s.isEmpty() ? def : s;
+    }
+
     @SuppressWarnings("unchecked")
     public List<String> list(String key, List<String> def) {
         Object v = values.get(key);

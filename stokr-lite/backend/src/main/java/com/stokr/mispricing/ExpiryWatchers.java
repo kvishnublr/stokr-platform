@@ -170,6 +170,28 @@ public class ExpiryWatchers {
         return null;
     }
 
+    /** Pure read-only upcoming expiries per watched index (no TickFeed mutations or intraday history fetches). */
+    public Map<String, String> upcomingExpiries() {
+        Map<String, String> out = new LinkedHashMap<>();
+        LocalDate today = LocalDate.now(MarketCalendar.IST);
+        for (Watcher w : watchers.values()) {
+            try {
+                String c = csv(w.spec.optionExchange());
+                for (int i = 0; i < 31; i++) {
+                    LocalDate d = today.plusDays(i);
+                    List<Opt> o = parse(c, w.spec.name(), w.spec.optionExchange(), d);
+                    if (!o.isEmpty()) {
+                        out.put(w.spec.name(), d + " " + d.getDayOfWeek().toString().substring(0, 3) + " (" + o.size() + ", lot " + o.get(0).lot() + ")");
+                        break;
+                    }
+                }
+            } catch (Exception ignored) {
+                // ignore when Zerodha is offline
+            }
+        }
+        return out;
+    }
+
     /** Read-only check: for each index, options by expiry in the next 3 weeks, today's lot size, and whether the index streams. */
     public Map<String, Object> probe() {
         Map<String, Object> out = new LinkedHashMap<>();

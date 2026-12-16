@@ -79,6 +79,17 @@ public final class GapMeter {
         return done;
     }
 
+    /** Flushes any in-progress minute (e.g. the final 15:29 minute at market close) so it is not lost. */
+    public Minute flush() {
+        if (minute == null || n == 0) return null;
+        Minute done = new Minute(minute, Detectors.round(sumMid / n), Detectors.round(maxExec), strikes, Detectors.round(sumFut / n),
+                Detectors.round(sumSpot / n), expiry, daysLeft);
+        today.add(done);
+        minute = null;
+        n = 0;
+        return done;
+    }
+
     public Reading last() {
         return last;
     }

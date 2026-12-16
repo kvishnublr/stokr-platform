@@ -26,6 +26,7 @@ export default function Rotation() {
         </div>
         <div className="flex flex-wrap gap-2 items-center">
           <Pill tone="accent">PAPER</Pill>
+          {s.regime && <Pill tone={s.regime.allowed ? 'green' : 'amber'}>{s.regime.allowed ? `Regime OK (${s.regime.smaPeriod}-DMA & VIX ≤ ${s.regime.maxVix})` : `Regime pause: ${s.regime.reason}`}</Pill>}
           <Pill tone="muted">Data {s.data?.bars || 0} days · {s.data?.from || '—'} → {s.data?.to || '—'}</Pill>
           <Pill tone={s.lastRun?.state === 'ERROR' ? 'red' : 'muted'}>Last run {s.lastRun?.at ? String(s.lastRun.at).slice(0, 16).replace('T', ' ') : 'not yet'}</Pill>
           {isAdmin() && <button className="btn" disabled={load.isPending} onClick={() => load.mutate()}>{load.isPending ? 'Loading…' : 'Load 10y data'}</button>}
@@ -64,7 +65,7 @@ export default function Rotation() {
         {!bt.windows ? <Empty>No NIFTYBEES history yet: load the data.</Empty> : (
           <>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
-              <Stat label="Windows" value={bt.windows} sub={`beat the liquid ETF in ${bt.beatLiquid} (${Math.round((bt.beatLiquid / bt.windows) * 100)}%)`} />
+              <Stat label="Windows" value={bt.windows} sub={`beat liquid in ${bt.beatLiquid} (${Math.round((bt.beatLiquid / bt.windows) * 100)}%)${bt.skippedRegime ? ` · ${bt.skippedRegime} skipped by regime` : ''}`} />
               <Stat label="Total net" value={<Money v={bt.totalNet} />} sub="from the windows, after charges" />
               <Stat label="Worst window" value={<Money v={bt.worstWindow} />} sub={`${((bt.worstWindow / s.capital) * 100).toFixed(1)}% of the money in it`} />
               <Stat label="Per year, all in" value={bt.yearlyReturnPct == null ? '—' : `${bt.yearlyReturnPct}%`} sub="windows + liquid ETF the rest of the time" />
