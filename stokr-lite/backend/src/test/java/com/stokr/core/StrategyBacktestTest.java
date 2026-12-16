@@ -166,7 +166,7 @@ class StrategyBacktestTest {
 
         FakeMarket lowVix = new FakeMarket()
                 .index("NIFTY_50", 25000, DAYS, d -> FakeMarket.Shape.RANGE, 5)
-                .flatVix(DAYS, 10.5);
+                .flatVix(DAYS, 9.5);
         assertEquals(0, runner(lowVix).run(cfg(com.stokr.core.strategy.MonthlyCreditSpreadStrategy.ID, Map.of())).metrics().trades());
     }
 }

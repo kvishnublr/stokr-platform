@@ -21,18 +21,18 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 10-30 trading-day defined-risk monthly option credit spread.
- * In default {@code TREND} mode, uses the {@code smaPeriod}-DMA to sell a ~16-delta bull put spread in uptrends
- * or bear call spread in downtrends when India VIX >= {@code minVix}, targets 65% of credit, caps losses at
- * {@code stopCreditMultiple} (1.0x credit) or a short-strike breach, avoids same-day re-entry after an exit,
- * and exits cleanly {@code exitDte} trading days before expiry.
+ * 10-30 trading-day defined-risk monthly option iron condor / credit spread.
+ * Sells ~14-delta condor wings when India VIX >= {@code minVix} (or directional {@code BULL_PUT}/{@code BEAR_CALL}/
+ * {@code TREND} via {@code smaPeriod}-DMA), targets 75% of credit, caps losses at {@code stopCreditMultiple}
+ * (1.0x credit) or an immediate short-strike breach, avoids same-day re-entry after an exit, and exits
+ * cleanly {@code exitDte} trading days before expiry.
  */
 public final class MonthlyCreditSpreadStrategy implements Strategy {
 
     public static final String ID = "MONTHLY_CREDIT_SPREAD";
 
     private final List<String> underlyings;
-    private final String mode; // TREND, BULL_PUT, BEAR_CALL, or CONDOR
+    private final String mode; // CONDOR, TREND, BULL_PUT, or BEAR_CALL
     private final int smaPeriod;
     private final LocalTime entryStart;
     private final LocalTime entryEnd;
@@ -53,19 +53,19 @@ public final class MonthlyCreditSpreadStrategy implements Strategy {
     public MonthlyCreditSpreadStrategy(Map<String, Object> overrides) {
         ParamReader r = new ParamReader(overrides);
         this.underlyings = r.list("underlyings", List.of("NIFTY"));
-        this.mode = r.str("mode", "TREND").toUpperCase();
+        this.mode = r.str("mode", "CONDOR").toUpperCase();
         this.smaPeriod = r.integer("smaPeriod", 20);
         this.entryStart = r.time("entryStart", LocalTime.of(9, 45));
         this.entryEnd = r.time("entryEnd", LocalTime.of(15, 0));
         this.minDte = r.integer("minDte", 10);
         this.maxDte = r.integer("maxDte", 30);
         this.exitDte = r.integer("exitDte", 4);
-        this.minVix = r.num("minVix", 12.0);
+        this.minVix = r.num("minVix", 11.0);
         this.maxVix = r.num("maxVix", 26.0);
-        this.targetDelta = r.num("targetDelta", 0.16);
+        this.targetDelta = r.num("targetDelta", 0.14);
         this.wingSteps = r.integer("wingSteps", 5);
         this.minCreditToWidth = r.num("minCreditToWidth", 0.12);
-        this.targetCreditFraction = r.num("targetCreditFraction", 0.65);
+        this.targetCreditFraction = r.num("targetCreditFraction", 0.75);
         this.stopCreditMultiple = r.num("stopCreditMultiple", 1.0);
         this.maxLots = r.integer("maxLots", 2);
 

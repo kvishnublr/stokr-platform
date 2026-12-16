@@ -24,10 +24,9 @@ public final class StrategyRegistry {
                         + "when either side reaches 30 delta the strangle is closed and re-sold around the new price (up to 2 times a day). "
                         + "Stop at 1.5x the credit; flat by 15:10."),
                 DeltaStrangleStrategy::new);
-        register(new Info(MonthlyCreditSpreadStrategy.ID, "Monthly trend-following credit spread",
-                "NIFTY, 10-30 trading days to expiry: uses 20-DMA trend to sell a ~16-delta defined-risk bull put (uptrend) "
-                        + "or bear call (downtrend) spread when VIX >= 12; takes profit at 65% of credit, stops at 1.0x credit or short breach, "
-                        + "and exits 4 trading days before expiry."),
+        register(new Info(MonthlyCreditSpreadStrategy.ID, "Monthly defined-risk iron condor",
+                "NIFTY, 10-30 trading days to expiry: sells ~14-delta defined-risk iron condor with protective wings when India VIX >= 11; "
+                        + "takes profit at 75% of credit, stops at 1.0x credit or short-strike breach, and exits 4 trading days before expiry."),
                 MonthlyCreditSpreadStrategy::new);
     }
 
