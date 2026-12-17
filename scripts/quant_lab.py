@@ -193,7 +193,7 @@ def half_spread(price, m, slot="09:30-11:30", dte="1+ days"):
     """Half the median recorded spread for this moneyness / time; fallback 1% of price; at least half a tick."""
     i = next((j for j, (a, b) in enumerate(mbk) if a <= abs(m) < b), len(mbk) - 1)
     f = SPREAD.get((dte, i, slot)) or SPREAD.get(("1+ days", i, slot)) or SPREAD.get(("1+ days", i, "09:30-11:30")) or 0.02
-    return max(0.025, f * price / 2)
+    return max(0.05, f * price / 2)   # at least one tick (0.05) on each side of the spread
 
 
 # ------------------------------------------------------------------------------------------------ C. day vs night
@@ -524,4 +524,137 @@ if trades:
         print(f"  PICKED ON TRAIN: entry {best[1]} day(s) before expiry, wings {best[2]} expected moves, filter {best[3]} -> "
               f"TEST mean {st.mean(best[5]) if best[5] else float('nan'):+.1%} per trade on capital at risk, t={tstat(best[5]):.2f}, n={len(best[5])}")
         print(f"  (with {len(grid)} rules tried, the best train t-stat is expected to look good by chance; only the test column counts)")
+# ------------------------------------------------------------------------------------------------ I. credit spreads
+section("I. OTM CREDIT SPREADS HELD TO EXPIRY (defined risk): does the OTM-put premium survive as a tradeable spread?")
+print("  short leg at z_s expected moves OTM, long leg at z_s + gap; entry at close n trading days before expiry; held to settlement.")
+print("  return = P&L / max loss. Train < split <= test (same split as H). Grid fixed in advance: 2 sides x 3 dte x 2 z_s x 2 gaps = 24.")
+ivol = defaultdict(dict)    # (d, e) -> {(k,t): volume rank pct within that day/expiry}
+for key, book in bh.items():
+    vs = sorted(v[3] for v in book.values())
+    if vs:
+        med = vs[len(vs) // 2]
+        ivol[key] = {kk: v[3] >= med for kk, v in book.items()}
+
+
+def pick(book, S, z, em, ty):
+    k = int(round(S * math.exp((-z if ty == "PE" else z) * em) / STEP) * STEP)
+    return k, book.get((k, ty))
+
+
+sp_tr = []
+ret_by = lambda: None
+for e in usable_exp:
+    for n in (2, 3, 5):
+        if pos[e] - n < 0:
+            continue
+        d = days[pos[e] - n]
+        book = bh.get((d, e))
+        v = vix_on(d)
+        if not book or not v or d not in idx:
+            continue
+        S, SE = idx[d][3], idx[e][3]
+        em = v / 100 * math.sqrt(max(1, (e - d).days) / 365)
+        trail = idx[d][3] / idx[days[max(0, pos[d] - 63)]][3] - 1
+        for ty in ("PE", "CE"):
+            for zs in (1.0, 1.5):
+                for gap in (1.0, 2.0):
+                    ks, a = pick(book, S, zs, em, ty)
+                    kl, b = pick(book, S, zs + gap, em, ty)
+                    if not a or not b or ks == kl or min(a[3], b[3]) <= 0:
+                        continue
+                    w = abs(ks - kl)
+                    credit = a[1] - b[1]
+                    cost = leg_cost(a[1], half_spread(a[1], ks / S - 1, "15:00-15:30"), True) + \
+                           leg_cost(b[1], half_spread(b[1], kl / S - 1, "15:00-15:30"), False)
+                    if ty == "PE":
+                        pay = max(0, ks - SE) - max(0, kl - SE)
+                        stt = 0.00125 * max(0, kl - SE)
+                    else:
+                        pay = max(0, SE - ks) - max(0, SE - kl)
+                        stt = 0.00125 * max(0, SE - kl)
+                    ml = w - credit + cost
+                    if ml <= 0 or credit <= cost:
+                        continue
+                    pnl = credit - cost - pay - stt
+                    sp_tr.append(dict(e=e, d=d, n=n, ty=ty, zs=zs, gap=gap, ret=pnl / ml, pnl=pnl, ml=ml, credit=credit,
+                                      liquid=ivol[(d, e)].get((ks, ty), False) and ivol[(d, e)].get((kl, ty), False),
+                                      down=trail < 0, vixhi=(vix_pct(d) or 0) >= 0.5, move=SE / S - 1))
+if sp_tr:
+    ex_all = sorted({t["e"] for t in sp_tr})
+    split = ex_all[int(len(ex_all) * 0.6)]
+    print(f"  {len(ex_all)} expiries, split at {split}")
+    print(f"  {'side':>4} {'dte':>3} {'z_s':>4} {'gap':>4} | train n  mean    t   | test n  mean    t   win  worst | liquid-only test mean t | "
+          f"bear-regime (3m return<0) mean t n")
+    grid = []
+    for ty in ("PE", "CE"):
+        for n in (2, 3, 5):
+            for zs in (1.0, 1.5):
+                for gap in (1.0, 2.0):
+                    sel = [t for t in sp_tr if t["ty"] == ty and t["n"] == n and t["zs"] == zs and t["gap"] == gap]
+                    tr = [t["ret"] for t in sel if t["e"] < split]
+                    te = [t["ret"] for t in sel if t["e"] >= split]
+                    lq = [t["ret"] for t in sel if t["e"] >= split and t["liquid"]]
+                    bear = [t["ret"] for t in sel if t["down"]]
+                    if len(tr) < 15 or len(te) < 10:
+                        continue
+                    grid.append((tstat(tr), ty, n, zs, gap, sel))
+                    print(f"  {ty:>4} {n:3d} {zs:4.1f} {gap:4.1f} | {len(tr):4d} {st.mean(tr):+6.2%} {tstat(tr):5.2f} | {len(te):4d} {st.mean(te):+6.2%} "
+                          f"{tstat(te):5.2f} {sum(x > 0 for x in te) / len(te):4.0%} {min(te):+5.0%} | "
+                          + (f"{st.mean(lq):+6.2%} {tstat(lq):5.2f}" if len(lq) >= 10 else "   -   ") + " | "
+                          + (f"{st.mean(bear):+6.2%} {tstat(bear):5.2f} {len(bear)}" if len(bear) >= 10 else "-"))
+    if grid:
+        grid.sort(key=lambda g: -g[0])
+        best = grid[0]
+        sel = best[5]
+        te = [t for t in sel if t["e"] >= split]
+        print(f"\n  PICKED ON TRAIN: {best[1]} dte {best[2]} z_s {best[3]} gap {best[4]} (train t {best[0]:.2f}) -> TEST n {len(te)} "
+              f"mean {st.mean([t['ret'] for t in te]):+.2%} t {tstat([t['ret'] for t in te]):.2f}")
+        print("  by year (all expiries, this rule):")
+        for y in sorted({t["e"].year for t in sel}):
+            r = [t["ret"] for t in sel if t["e"].year == y]
+            print(f"    {y}: n {len(r):3d} mean {st.mean(r):+6.2%} win {sum(x > 0 for x in r) / len(r):4.0%} worst {min(r):+5.0%} t {tstat(r):5.2f}")
+        # Rs 2 lakh account, risk at most 5% of capital per trade (whole lots), 65 units a lot
+        cap = 200000.0
+        eq, peak, dd, worst_t = cap, cap, 0.0, 0.0
+        for t in sorted(sel, key=lambda t: t["e"]):
+            p = LOT * t["pnl"]          # one lot every expiry
+            eq += p
+            worst_t = min(worst_t, p)
+            peak = max(peak, eq)
+            dd = min(dd, eq - peak)
+        yrs = (sel[-1]["e"] - sel[0]["e"]).days / 365 if sel else 1
+        mls = sorted(t["ml"] * LOT for t in sel)
+        print(f"  ONE LOT every expiry on a Rs 2L account (max loss per lot median Rs {mls[len(mls) // 2]:,.0f}, largest Rs {mls[-1]:,.0f}): "
+              f"end {eq:,.0f} ({(eq / cap - 1) / max(yrs, 0.1):+.1%}/yr on 2L), max drawdown {dd:,.0f}, worst trade {worst_t:,.0f}")
+        lossy = sorted(sel, key=lambda t: t["ret"])[:5]
+        print("  five worst trades: " + "; ".join(f"{t['e']} entry {t['d']} index move {t['move']:+.1%} ret {t['ret']:+.0%}" for t in lossy))
+
+# ------------------------------------------------------------------------------------------------ J. night vs day on recorded quotes
+section("J. NIGHT vs DAY on RECORDED quotes (real bid/ask): short ATM straddle, sell at bid, buy back at ask")
+dates = sorted({t.date() for t in snap})
+for i in range(len(dates) - 1):
+    d, d1 = dates[i], dates[i + 1]
+    t0 = max((t for t in snap if t.date() == d and t.time() <= dt.time(15, 25)), default=None)
+    t1 = min((t for t in snap if t.date() == d1 and t.time() >= dt.time(9, 20)), default=None)
+    t2 = max((t for t in snap if t.date() == d1 and t.time() <= dt.time(15, 25)), default=None)
+    if not (t0 and t1 and t2) or t0.time() < dt.time(15, 0):
+        continue
+    s0, s1, s2 = spot_min.get(t0.replace(second=0)), spot_min.get(t1.replace(second=0)), spot_min.get(t2.replace(second=0))
+    if not (s0 and s1 and s2):
+        continue
+    ex = sorted({e for (e, _, _) in snap[t0] if e > d1})
+    if not ex:
+        continue
+    e = ex[0]
+    K = int(round(s0 / STEP) * STEP)
+    q = [snap[t].get((e, K, ty)) for t in (t0, t1, t2) for ty in ("CE", "PE")]
+    if None in q:
+        continue
+    mid0 = (q[0][0] + q[0][1] + q[1][0] + q[1][1]) / 2
+    night_exec = (q[0][0] + q[1][0]) - (q[2][1] + q[3][1])           # sold at bid 15:25, bought at ask 09:20
+    day_exec = (q[2][0] + q[3][0]) - (q[4][1] + q[5][1])
+    night_mid = mid0 - (q[2][0] + q[2][1] + q[3][0] + q[3][1]) / 2
+    print(f"  {d} -> {d1} exp {e} K {K}: straddle {mid0:7.2f} | index {s0:.0f}->{s1:.0f}->{s2:.0f} | night mid {night_mid / mid0:+6.1%} "
+          f"exec {night_exec / mid0:+6.1%} | day exec {day_exec / mid0:+6.1%}")
+
 print("\nDONE")
