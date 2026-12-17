@@ -61,7 +61,7 @@ public class EtfGapRecorder {
 
     static final String INDEX = "NIFTY 50";
     static final DateTimeFormatter KITE_TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-    static final String NAV_URL = "https://www.amfiindia.com/spages/NAVAll.txt";
+    static final List<String> NAV_URLS = List.of("https://portal.amfiindia.com/spages/NAVAll.txt", "https://www.amfiindia.com/spages/NAVAll.txt");
 
     private final JdbcTemplate jdbc;
     private final KiteQuoteClient quotes;
@@ -238,10 +238,23 @@ public class EtfGapRecorder {
         LocalDateTime now = LocalDateTime.now(MarketCalendar.IST).truncatedTo(ChronoUnit.MINUTES);
         long t0 = System.currentTimeMillis();
         try {
-            HttpResponse<String> r = web.send(HttpRequest.newBuilder(URI.create(NAV_URL)).timeout(Duration.ofSeconds(60)).GET().build(),
-                    HttpResponse.BodyHandlers.ofString());
-            if (r.statusCode() != 200) throw new IllegalStateException("AMFI HTTP " + r.statusCode());
-            List<Object[]> rows = parseNav(r.body());
+            String body = null;
+            List<String> errors = new ArrayList<>();
+            for (String url : NAV_URLS) {
+                try {
+                    HttpResponse<String> r = web.send(HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(60))
+                            .header("User-Agent", "Mozilla/5.0").GET().build(), HttpResponse.BodyHandlers.ofString());
+                    if (r.statusCode() == 200) {
+                        body = r.body();
+                        break;
+                    }
+                    errors.add(url + " HTTP " + r.statusCode());
+                } catch (Exception e) {
+                    errors.add(url + " " + e.getMessage());
+                }
+            }
+            if (body == null) throw new IllegalStateException(String.join("; ", errors));
+            List<Object[]> rows = parseNav(body);
             jdbc.batchUpdate("INSERT INTO etf_nav (nav_date, scheme_code, isin, name, nav) VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING", rows);
             health(now, "etf_nav", true, (int) (System.currentTimeMillis() - t0), rows.size(), 0, null);
             return Map.of("rows", rows.size());

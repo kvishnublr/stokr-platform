@@ -77,7 +77,7 @@ public class PostDropLedger {
                         names.stream().map(s -> new Object[]{Date.valueOf(day), s}).toList());
                 out.put("eligible", names.size());
             }
-            List<String> syms = jdbc.queryForList("SELECT DISTINCT symbol FROM postdrop_universe WHERE day >= ? - 10", String.class, Date.valueOf(day));
+            List<String> syms = jdbc.queryForList("SELECT DISTINCT symbol FROM postdrop_universe WHERE day >= ?::date - 10", String.class, Date.valueOf(day));
             List<String> all = new ArrayList<>(syms);
             all.add(MARKET);
             Map<String, String> tok = tokens(day);
