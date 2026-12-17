@@ -104,4 +104,17 @@ class EtfGapMathTest {
     void verdictCollectsUntilEnoughDays() {
         assertTrue(EtfGapMath.verdict(List.of(), List.of(), 0, 0, 0, 3).get("verdict").toString().startsWith("COLLECTING"));
     }
+
+    @Test
+    void amfiNavLinesAreParsed() {
+        String body = "Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Net Asset Value;Date\r\n\r\n"
+                + "Open Ended Schemes(Other Scheme - Index Funds)\r\n\r\nSome Mutual Fund\r\n\r\n"
+                + "100001;INF000A01AB1;-;Example ETF Nifty 50 BeES;296.1234;17-Dec-2026\r\n"
+                + "100002;INF000A01AB2;-;Example Flexi Cap Fund - Growth;55.5;17-Dec-2026\r\n"
+                + "100003;INF000A01AB3;-;Example Gold Exchange Traded Fund;N.A.;17-Dec-2026\r\n";
+        List<Object[]> rows = EtfGapRecorder.parseNav(body);
+        assertEquals(1, rows.size());
+        assertEquals("100001", rows.get(0)[1]);
+        assertEquals(296.1234, (double) rows.get(0)[4], 1e-9);
+    }
 }

@@ -255,6 +255,10 @@ public class EtfGapRecorder {
             }
             if (body == null) throw new IllegalStateException(String.join("; ", errors));
             List<Object[]> rows = parseNav(body);
+            if (rows.isEmpty()) {
+                String sample = body.length() > 300 ? body.substring(0, 300) : body;
+                throw new IllegalStateException("no ETF rows parsed from " + body.length() + " chars: " + sample.replaceAll("\\s+", " "));
+            }
             jdbc.batchUpdate("INSERT INTO etf_nav (nav_date, scheme_code, isin, name, nav) VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING", rows);
             health(now, "etf_nav", true, (int) (System.currentTimeMillis() - t0), rows.size(), 0, null);
             return Map.of("rows", rows.size());
