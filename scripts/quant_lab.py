@@ -387,9 +387,12 @@ for back in (1, 2):
 # ------------------------------------------------------------------------------------------------ G. intraday variance
 section("G. WHERE THE VARIANCE HAPPENS: share of NIFTY daily variance by session window (minute bars)")
 mins = defaultdict(list)
-for r in rows("select ts, close from market_bars where symbol='NIFTY_50' and timeframe='minute' order by ts"):
+mopen = {}
+for r in rows("select ts, close, open from market_bars where symbol='NIFTY_50' and timeframe='minute' order by ts"):
     t = dt.datetime.fromisoformat(r[0])
     mins[t.date()].append((t.time(), float(r[1])))
+    if t.time() == dt.time(9, 15):
+        mopen[t.date()] = float(r[2])
 wins = [("overnight (close->09:15 first price)", None, None), ("09:15-09:45", dt.time(9, 15), dt.time(9, 45)),
         ("09:45-11:30", dt.time(9, 45), dt.time(11, 30)), ("11:30-13:30", dt.time(11, 30), dt.time(13, 30)),
         ("13:30-14:30", dt.time(13, 30), dt.time(14, 30)), ("14:30-15:30", dt.time(14, 30), dt.time(15, 31))]
@@ -656,5 +659,118 @@ for i in range(len(dates) - 1):
     night_mid = mid0 - (q[2][0] + q[2][1] + q[3][0] + q[3][1]) / 2
     print(f"  {d} -> {d1} exp {e} K {K}: straddle {mid0:7.2f} | index {s0:.0f}->{s1:.0f}->{s2:.0f} | night mid {night_mid / mid0:+6.1%} "
           f"exec {night_exec / mid0:+6.1%} | day exec {day_exec / mid0:+6.1%}")
+
+
+# ------------------------------------------------------------------------------------------------ K. why overnight variance rose
+section("K. WHY DID OVERNIGHT VARIANCE RISE? (absolute levels, data artifacts, robustness, longer history)")
+mdays = sorted(d for d in mins if len(mins[d]) >= 300)
+yr = defaultdict(lambda: defaultdict(list))
+for i in range(1, len(mdays)):
+    d, p = mdays[i], mdays[i - 1]
+    if (d - p).days > 5:
+        continue
+    pc = sorted(mins[p])[-1][1]
+    seq = sorted(mins[d])
+    o = mopen.get(d, seq[0][1])
+    on = math.log(o / pc)
+    intra = sum(math.log(seq[j][1] / seq[j - 1][1]) ** 2 for j in range(1, len(seq))) + math.log(seq[0][1] / o) ** 2
+    y = d.year
+    yr[y]["on"].append(on * on)
+    yr[y]["in"].append(intra)
+    yr[y]["onr"].append(on)
+    yr[y]["oc"].append(math.log(seq[-1][1] / o))
+    yr[y]["mon"].append(d.weekday() == 0)
+    yr[y]["stale"].append(abs(o / pc - 1) < 1e-6)
+    yr[y]["firstmin"].append(math.log(seq[0][1] / o) ** 2)
+for y in sorted(yr):
+    a = yr[y]
+    n = len(a["on"])
+    if n < 20:
+        continue
+    on_v, in_v = sum(a["on"]) * 252 / n, sum(a["in"]) * 252 / n
+    srt = sorted(a["on"], reverse=True)
+    share_x5 = sum(srt[5:]) / (sum(srt[5:]) + sum(a["in"]))
+    med_share = st.median(a["on"]) / (st.median(a["on"]) + st.median(a["in"]))
+    mon = [x for x, m in zip(a["on"], a["mon"]) if m]
+    oth = [x for x, m in zip(a["on"], a["mon"]) if not m]
+    corr = (sum((x - st.mean(a["onr"])) * (z - st.mean(a["oc"])) for x, z in zip(a["onr"], a["oc"])) /
+            (n * (st.pstdev(a["onr"]) or 1e-9) * (st.pstdev(a["oc"]) or 1e-9)))
+    print(f"  {y} n={n}: annualized vol overnight {math.sqrt(on_v):6.2%} intraday {math.sqrt(in_v):6.2%} | overnight share {on_v / (on_v + in_v):5.1%} "
+          f"(without 5 biggest gaps {share_x5:5.1%}, medians {med_share:5.1%}) | Monday gap var x{(st.mean(mon) / st.mean(oth)) if mon and oth else float('nan'):4.2f} "
+          f"| open==prev close {sum(a['stale']) / n:5.1%} | first-minute share of intraday {sum(a['firstmin']) / sum(a['in']):5.1%} | gap vs day corr {corr:+.2f}")
+print("  cross-check from DAILY bars (independent source, back to 2021): overnight = open/prev close, day = close/open")
+dy = defaultdict(lambda: [0.0, 0.0, 0, 0])
+for i in range(1, len(days)):
+    d, p = days[i], days[i - 1]
+    o, c, pc = idx[d][0], idx[d][3], idx[p][3]
+    if o <= 0 or pc <= 0:
+        continue
+    a = dy[d.year]
+    a[0] += math.log(o / pc) ** 2
+    a[1] += math.log(c / o) ** 2
+    a[2] += 1
+    a[3] += abs(o / pc - 1) < 1e-6
+for y in sorted(dy):
+    a = dy[y]
+    if a[2] < 20:
+        continue
+    print(f"    {y} n={a[2]}: overnight share of (gap^2 + open-close^2) {a[0] / (a[0] + a[1]):5.1%} | vol overnight {math.sqrt(a[0] * 252 / a[2]):6.2%} "
+          f"day {math.sqrt(a[1] * 252 / a[2]):6.2%} | open==prev close {a[3] / a[2]:5.1%}")
+
+# ------------------------------------------------------------------------------------------------ L. weekly term structure
+section("L. WEEKLY TERM STRUCTURE: short front-week ATM straddle vs long next-week (same strike), close t -> close t+1")
+print("  idea: the front week's implied vol rich vs the next week's (expiry-week demand) -> the calendar earns next day.")
+print("  buckets of the front/back IV ratio are cut on the TRAIN half only; one entry per day; % of the debit paid.")
+cal = []
+for i, d in enumerate(days[:-1]):
+    d1 = days[i + 1]
+    ex = [e for e in expiries_by_day.get(d, []) if tdte(d, e) is not None and tdte(d, e) >= 2]
+    if len(ex) < 2:
+        continue
+    f, b = ex[0], ex[1]
+    if (b - f).days > 10:
+        continue
+    S, S1 = idx[d][3], idx[d1][3]
+    K_ = int(round(S / STEP) * STEP)
+    q = [bh.get((d, f), {}).get((K_, "CE")), bh.get((d, f), {}).get((K_, "PE")), bh.get((d, b), {}).get((K_, "CE")), bh.get((d, b), {}).get((K_, "PE"))]
+    q1 = [bh.get((d1, f), {}).get((K_, "CE")), bh.get((d1, f), {}).get((K_, "PE")), bh.get((d1, b), {}).get((K_, "CE")), bh.get((d1, b), {}).get((K_, "PE"))]
+    if None in q or None in q1 or min(x[3] for x in q + q1) <= 0:
+        continue
+
+    def iv(price, T):
+        lo, hi = 0.01, 2.0
+        for _ in range(60):
+            m = (lo + hi) / 2
+            d1v = (math.log(S / K_) + 0.5 * m * m * T) / (m * math.sqrt(T))
+            c = S * ncdf(d1v) - K_ * ncdf(d1v - m * math.sqrt(T))
+            p_ = c - S + K_
+            if c + p_ > price:
+                hi = m
+            else:
+                lo = m
+        return (lo + hi) / 2
+    Tf, Tb = max(1, (f - d).days) / 365, max(1, (b - d).days) / 365
+    ivf, ivb = iv(q[0][1] + q[1][1], Tf), iv(q[2][1] + q[3][1], Tb)
+    debit = (q[2][1] + q[3][1]) - (q[0][1] + q[1][1])
+    if debit <= 0:
+        continue
+    val1 = (q1[2][1] + q1[3][1]) - (q1[0][1] + q1[1][1])
+    cost = sum(leg_cost(x[1], half_spread(x[1], 0, "15:00-15:30"), sell) for x, sell in ((q[0], True), (q[1], True), (q[2], False), (q[3], False)))
+    cost += sum(leg_cost(x[1], half_spread(x[1], 0, "15:00-15:30"), sell) for x, sell in ((q1[0], False), (q1[1], False), (q1[2], True), (q1[3], True)))
+    cal.append((d, ivf / ivb, (val1 - debit) / debit, (val1 - debit - cost) / debit, tdte(d, f), abs(S1 / S - 1)))
+if cal:
+    half = len(cal) // 2
+    rs = sorted(c[1] for c in cal[:half])
+    c1, c2 = rs[len(rs) // 3], rs[2 * len(rs) // 3]
+    print(f"  {len(cal)} days; ratio terciles from train: {c1:.3f} / {c2:.3f}")
+    for name, lo, hi in (("ratio low (front cheap)", 0, c1), ("ratio mid", c1, c2), ("ratio high (front rich)", c2, 99)):
+        tr = [c[3] for c in cal[:half] if lo <= c[1] < hi]
+        te = [c[3] for c in cal[half:] if lo <= c[1] < hi]
+        line(f"{name} TRAIN net", tr)
+        line(f"{name} TEST net", te)
+    line("all days net", [c[3] for c in cal])
+    line("all days gross", [c[2] for c in cal])
+    big = [c[3] for c in cal if c[5] > 0.01]
+    line("days the index moved > 1% (tail check)", big)
 
 print("\nDONE")
