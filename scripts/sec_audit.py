@@ -90,6 +90,22 @@ for l in acc.splitlines():
 print(f"   successful SSH logins, last 30 days: {sum(by.values())}")
 for (meth, user, ip), n in sorted(by.items(), key=lambda x: -x[1])[:15]:
     print(f"     {n:5d}  {meth:10s} user={user if user in ('root','postgres','stokr') else 'other'}  from {ip}")
+bykey = {}
+for l in sh("journalctl -u ssh -u sshd --since '-30 days' --no-pager 2>/dev/null | grep -E 'Accepted publickey'").splitlines():
+    m = re.search(r"from (\S+) .*(SHA256:\S+)", l)
+    if m:
+        kk = (m.group(2)[:16], mask_ip(m.group(1)))
+        bykey[kk] = bykey.get(kk, 0) + 1
+leak16 = {f[:16] for f in LEAK["ssh_fingerprints"]}
+print("   logins by key (30 days):")
+for (fp, ip), n in sorted(bykey.items()):
+    print(f"     {fp}…  {'LEAKED ' if fp in leak16 else ''}{n:5d} from {ip}")
+last = sh("journalctl -u ssh -u sshd --no-pager 2>/dev/null | grep -E 'Accepted publickey' | grep -F '%s' | tail -1" % LEAK["ssh_fingerprints"][0])
+print("   leaked key last used: " + (" ".join(last.split()[:3]) if last.strip() else "never in the journal"))
+me = os.environ.get("SSH_CONNECTION", "").split()
+mine = sh("journalctl -u ssh -u sshd --since '-10 min' --no-pager 2>/dev/null | grep 'Accepted publickey' | tail -1")
+m = re.search(r"(SHA256:\S+)", mine)
+print(f"   this audit session's key: {m.group(1)[:16] + '…' if m else '?'}  (leaked={yn(bool(m) and m.group(1) in LEAK['ssh_fingerprints'])})")
 fails = sh("journalctl -u ssh -u sshd --since '-1 day' --no-pager 2>/dev/null | grep -cE 'Failed|Invalid user'").strip()
 print(f"   failed SSH attempts, last 24 h: {fails or 0}")
 print("   fail2ban: " + (sh("systemctl is-active fail2ban 2>/dev/null").strip() or "not installed"))
@@ -107,6 +123,12 @@ fw = sh("ufw status 2>/dev/null | head -1").strip()
 print(f"   ufw: {fw or 'not installed'}")
 ipt = sh("iptables -S INPUT 2>/dev/null | head -1").strip()
 print(f"   iptables INPUT policy: {ipt or '?'}")
+for l in sh("ufw status 2>/dev/null").splitlines()[3:]:
+    if l.strip():
+        print("     ufw " + re.sub(r"\d+\.\d+\.\d+\.\d+", "IP", l.strip())[:90])
+for port in ("8081", "8082", "8090", "25"):
+    who = sh(f"ss -ltnpH 'sport = :{port}' | grep -o 'users:((\\\"[^\\\"]*' | head -1").strip()
+    print(f"     port {port}: process {who.replace('users:((', '').strip(chr(34)) or '?'}")
 print(f"   iptables rules mentioning 5432: {sh('iptables -S 2>/dev/null | grep -c 5432').strip() or 0}")
 
 print("\n== 4. Postgres")
