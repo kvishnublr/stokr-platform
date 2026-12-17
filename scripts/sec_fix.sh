@@ -48,3 +48,17 @@ echo "== 3. cron jobs (commands shortened, secrets hidden)"
 echo "== 4. systemd services that are running"
 systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | awk '{print "   "$1}' | grep -vE 'systemd-|dbus|getty|cron|rsyslog|ssh|polkit|unattended|networkd|resolved|udev|user@|serial|multipathd|irqbalance|ModemManager|snapd|packagekit|chrony|qemu'
 echo done
+echo "== 5. can any cron script place broker orders? (read-only grep)"
+for f in /opt/stokr/scripts/exit_monitor.py /opt/stokr/scripts/paper_scan.sh /opt/stokr/scripts/prod_ops.sh /opt/stokr/scripts/validate-trace.py; do
+  [ -f "$f" ] || { echo "   $f: missing (cron job fails harmlessly)"; continue; }
+  n=$(grep -cE "kite.trade/orders|/orders/(regular|amo|co)|place_?order|placeOrder|orders\.place|/api/.*(order|execute|live)" "$f")
+  urls=$(grep -oE "https?://[a-zA-Z0-9.:/_-]+|/api/[a-zA-Z0-9/_-]+" "$f" | sed -E 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/IP/' | sort -u | head -8 | tr '\n' ' ')
+  echo "   $f: $(wc -l < "$f") lines, modified $(date -r "$f" +%F), order-like calls: $n"
+  echo "      calls: ${urls:-none}"
+done
+for f in /var/log/stokr-exit-monitor.cron.log /var/log/stokr-paper-scan.log /var/log/stokr/ops.log /var/log/stokr-validation.log; do
+  [ -f "$f" ] && echo "   $f: last line: $(tail -1 "$f" | sed -E 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/IP/g; s/(token|secret|password|key)[=: ][^ ]*/\1=<hidden>/Ig' | cut -c1-140)"
+done
+echo "== 6. nginx upstreams"
+grep -rhoE "proxy_pass\s+[^;]+" /etc/nginx/sites-enabled/ /etc/nginx/conf.d/ 2>/dev/null | sort | uniq -c | sed 's/^/   /'
+grep -rhoE "server_name\s+[^;]+" /etc/nginx/sites-enabled/ 2>/dev/null | sort -u | sed 's/^/   /'
