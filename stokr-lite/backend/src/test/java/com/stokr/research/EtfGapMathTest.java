@@ -117,4 +117,16 @@ class EtfGapMathTest {
         assertEquals("100001", rows.get(0)[1]);
         assertEquals(296.1234, (double) rows.get(0)[4], 1e-9);
     }
+
+    @Test
+    void amfiNavLayoutWithPlanAndOption() {
+        String body = "Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;Net Asset Value;Date\r\n"
+                + "Open Ended Schemes(Other Scheme - Index Funds)\r\n"
+                + "100001;INF000A01AB1;-;Example ETF Nifty 50 BeES;-;-;296.1234;16-Dec-2026\r\n"
+                + "100002;INF000A01AB2;-;Example Fund;Direct Plan;Growth Option;31.7;16-Dec-2026\r\n";
+        List<Object[]> rows = EtfGapRecorder.parseNav(body);
+        assertEquals(1, rows.size());
+        assertEquals("Example ETF Nifty 50 BeES", rows.get(0)[3]);
+        assertEquals(296.1234, (double) rows.get(0)[4], 1e-9);
+    }
 }

@@ -268,21 +268,36 @@ public class EtfGapRecorder {
         }
     }
 
-    /** AMFI NAVAll.txt: "code;ISIN payout/growth;ISIN reinvest;name;nav;dd-MMM-yyyy". Keeps exchange-traded schemes. */
+    /**
+     * AMFI NAVAll.txt, ';'-separated. Column positions are read from the header line ("Scheme Code;...;Scheme Name;
+     * [Plan;Option;]Net Asset Value;Date"), since AMFI has changed the layout before. Keeps exchange-traded schemes.
+     */
     static List<Object[]> parseNav(String body) {
         DateTimeFormatter f = DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH);
         List<Object[]> out = new ArrayList<>();
+        int code = 0, isin = 1, name = 3, nav = 4, date = 5, width = 6;
         for (String line : body.split("\n")) {
-            String[] p = line.trim().split(";");
-            if (p.length < 6) continue;
-            String name = p[3].trim(), up = name.toUpperCase();
+            String[] p = line.trim().split(";", -1);
+            if (p.length >= 6 && p[0].trim().equalsIgnoreCase("Scheme Code")) {
+                for (int i = 0; i < p.length; i++) {
+                    String h = p[i].trim().toLowerCase(Locale.ROOT);
+                    if (h.equals("scheme name")) name = i;
+                    else if (h.equals("net asset value")) nav = i;
+                    else if (h.equals("date")) date = i;
+                    else if (h.startsWith("isin div payout")) isin = i;
+                }
+                width = p.length;
+                continue;
+            }
+            if (p.length < width) continue;
+            String nm = p[name].trim(), up = nm.toUpperCase(Locale.ROOT);
             if (!(up.contains("ETF") || up.contains("BEES") || up.contains("EXCHANGE TRADED"))) continue;
             try {
-                double nav = Double.parseDouble(p[4].trim());
-                LocalDate d = LocalDate.parse(p[5].trim(), f);
-                out.add(new Object[]{Date.valueOf(d), p[0].trim(), p[1].trim(), name, nav});
+                double v = Double.parseDouble(p[nav].trim());
+                LocalDate d = LocalDate.parse(p[date].trim(), f);
+                out.add(new Object[]{Date.valueOf(d), p[code].trim(), p[isin].trim(), nm, v});
             } catch (Exception ignored) {
-                // header lines, "N.A." NAVs
+                // section headings, "N.A." NAVs
             }
         }
         return out;
