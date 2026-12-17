@@ -652,6 +652,12 @@ def report(days=60):
                 try:
                     r_ = call("GET", path_, timeout=120)
                     for k_, v_ in r_.items():
+                        if k_ == "permissions" and isinstance(v_, list):
+                            sells_ = {p_["symbol"]: p_ for p_ in v_ if p_.get("side") == "SELL"}
+                            print(f"   {label_} permissions (MIS short allowed / margin per unit or lot / leverage):")
+                            for sym_, p_ in sells_.items():
+                                print(f"      {sym_:26s} {'YES' if p_.get('ok') else 'NO ':3s} {p_.get('margin') or 0:>10.1f} {p_.get('leverage') or 0}")
+                            continue
                         print(f"   {label_} {k_}: {json.dumps(v_, default=str)[:1800]}")
                 except Exception as e24:
                     print(f"   {label_} report unavailable", e24)
