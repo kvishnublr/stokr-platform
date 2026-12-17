@@ -484,7 +484,121 @@ def e6():
                f"[{len(xs)} trades on {len(byd)} days]", [(d, st.mean(v)) for d, v in sorted(byd.items())], cost)
 
 
-for f in (e0, e1, e2, e3, e4, e5, e6):
+# ------------------------------------------------------------------------------------------------ E7
+def e7():
+    section("E7. POST-DROP: SURVIVORSHIP CHECK (nse_delivery_data 2025-2026, which still holds stocks that later shrank)\n"
+            "  The forward paper test uses the F&O list as it stands each day. Here: the same fixed rule (drop >= 5% below\n"
+            "  NIFTYBEES, volume 2-4x its 20-day mean, buy next open, sell 3rd day close) on (a) today's F&O names only and\n"
+            "  (b) a point-in-time universe: every stock whose median traded value over the previous 60 days was >= Rs 25 cr.\n"
+            "  If (b) is clearly worse than (a), the 2016-2026 backtest was flattered by survivorship. Investigation, not tuning.")
+    load_delivery()
+    today_fo = {r[0][4:] for r in rows("select distinct symbol from market_bars where timeframe='day' and symbol like 'NSE:%'")}
+    nb = {d: (c, pc) for d, c, pc, *_ in DELIV.get("NIFTYBEES", [])}
+    opens = defaultdict(dict)
+    for r in rows("select symbol, trade_date, open_price from nse_delivery_data where open_price > 0"):
+        opens[r[0]][dt.date.fromisoformat(r[1])] = float(r[2])
+    res = defaultdict(list)
+    for s, L in DELIV.items():
+        if s == "NIFTYBEES" or len(L) < 80:
+            continue
+        for i in range(60, len(L) - 3):
+            d, c, pc, q, *_ = L[i]
+            if d not in nb:
+                continue
+            r1 = math.log(c / pc)
+            if abs(r1) > 0.25:
+                continue
+            ex = r1 - math.log(nb[d][0] / nb[d][1])
+            if ex > -0.05:
+                continue
+            avg = st.mean(x[3] for x in L[i - 20:i])
+            vr = q / avg if avg > 0 else 0
+            if not (2 <= vr < 4):
+                continue
+            pit = st.median(x[1] * x[3] for x in L[i - 60:i]) >= 2.5e8
+            d1, d3 = L[i + 1][0], L[i + 3][0]
+            o = opens[s].get(d1)
+            if not o:
+                continue
+            g = math.log(L[i + 3][1] / o)
+            # market over the same hold: NIFTYBEES open of d1 is not in this table, so use close(d) -> close(d3)
+            m = sum(math.log(nb[x][0] / nb[x][1]) for x in (L[i + 1][0], L[i + 2][0], d3) if x in nb)
+            if s in today_fo:
+                res["a: today's F&O names"].append((d, g - m))
+            if pit:
+                res["b: point-in-time liquid universe"].append((d, g - m))
+                if s not in today_fo:
+                    res["c: in (b) but NOT on today's list (what survivorship hides)"].append((d, g - m))
+    cost = EQ_DELIVERY_ROUND + 2 * 0.0005
+    for k in sorted(res):
+        byd = defaultdict(list)
+        for d, g in res[k]:
+            byd[d].append(g)
+        report(f"{k} [{len(res[k])} trades on {len(byd)} days]", [(d, st.mean(v)) for d, v in sorted(byd.items())], cost)
+        xs = [g for _, g in res[k]]
+        print(f"     single trades: p5 {pct(xs, 0.05)*100:+.1f}% worst {min(xs)*100:+.1f}%" if xs else "")
+
+
+# ------------------------------------------------------------------------------------------------ E8
+def e8():
+    section("E8. POST-DROP IN MARKET CRASHES (daily bars 2016-2026, same fixed rule, market-adjusted and RAW)\n"
+            "  stress = NIFTYBEES more than 8% below its 60-day high on the signal day; also named crash windows.")
+    mb = dayb("NSE:NIFTYBEES")
+    mkt = {d: c for d, _, _, _, c, _ in mb}
+    mop = {d: o for d, o, _, _, _, _ in mb}
+    md = sorted(mkt)
+    dd = {}
+    for i, d in enumerate(md):
+        hi = max(mkt[x] for x in md[max(0, i - 60):i + 1])
+        dd[d] = mkt[d] / hi - 1
+    mret = {q: math.log(mkt[q] / mkt[p]) for p, q in zip(md, md[1:])}
+    data = defaultdict(list)
+    for r in rows("select symbol, ts::date, open, close, volume from market_bars where timeframe='day' and symbol like 'NSE:%' "
+                  "and symbol <> 'NSE:NIFTYBEES' order by symbol, ts"):
+        data[r[0]].append((dt.date.fromisoformat(r[1]), float(r[2]), float(r[3]), float(r[4])))
+    windows = {"covid 2020-02-20..2020-04-30": (dt.date(2020, 2, 20), dt.date(2020, 4, 30)),
+               "2022-01-15..2022-06-30": (dt.date(2022, 1, 15), dt.date(2022, 6, 30)),
+               "2024-09-27..2025-03-31": (dt.date(2024, 9, 27), dt.date(2025, 3, 31))}
+    out = defaultdict(list)
+    for s, B in data.items():
+        for i in range(21, len(B) - 3):
+            d, o, c, v = B[i]
+            pc = B[i - 1][2]
+            if pc <= 0 or c <= 0 or d not in mret:
+                continue
+            r1 = math.log(c / pc)
+            if abs(r1) > 0.25 or r1 - mret[d] > -0.05:
+                continue
+            av = st.mean(x[3] for x in B[i - 20:i])
+            if not av or not (2 <= v / av < 4):
+                continue
+            en = B[i + 1][1]
+            d1, d3 = B[i + 1][0], B[i + 3][0]
+            if en <= 0 or d1 not in mop or d3 not in mkt:
+                continue
+            raw = math.log(B[i + 3][2] / en)
+            adj = raw - math.log(mkt[d3] / mop[d1])
+            tags = ["all"]
+            if dd.get(d, 0) <= -0.08:
+                tags.append("stress (market >8% off 60d high)")
+            for w, (a, b) in windows.items():
+                if a <= d <= b:
+                    tags.append(w)
+            for t in tags:
+                out[(t, "raw")].append((d, raw))
+                out[(t, "adj")].append((d, adj))
+    cost = EQ_DELIVERY_ROUND + 2 * 0.0005
+    for t in ["all", "stress (market >8% off 60d high)"] + list(windows):
+        for kind in ("raw", "adj"):
+            xs = out[(t, kind)]
+            if not xs:
+                print(f"  {t} {kind}: no trades")
+                continue
+            net = [x - cost for _, x in xs]
+            print(f"  {t:<36} {kind}: {summ(net)} | p5 {pct(net, 0.05)*100:+.1f}% -> on Rs 40k {pct(net, 0.05)*4e4:+,.0f}")
+
+
+for f in (e7, e8):
     run(f)
 print("\nTESTS: count every 'PASS/REJECT' line above; with ~40 tests, one PASS at t ~2 is expected by chance alone.")
 print("DONE")

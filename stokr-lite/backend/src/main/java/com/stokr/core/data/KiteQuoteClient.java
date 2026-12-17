@@ -60,6 +60,23 @@ public class KiteQuoteClient {
         return out;
     }
 
+    /** The raw full-quote JSON per instrument (depth, timestamps, ...), for recorders that need more than {@link Raw}. */
+    public Map<String, JsonNode> full(Collection<String> instruments) {
+        Map<String, JsonNode> out = new HashMap<>();
+        List<String> all = new ArrayList<>(instruments);
+        for (int i = 0; i < all.size(); i += BATCH) {
+            List<String> batch = all.subList(i, Math.min(all.size(), i + BATCH));
+            StringBuilder url = new StringBuilder(KiteHistoricalClient.BASE + "/quote?");
+            for (String inst : batch) url.append("i=").append(URLEncoder.encode(inst, StandardCharsets.UTF_8)).append('&');
+            try {
+                mapper.readTree(get(url.toString())).path("data").fields().forEachRemaining(e -> out.put(e.getKey(), e.getValue()));
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("Unreadable Kite quote response: " + e.getMessage(), e);
+            }
+        }
+        return out;
+    }
+
     private String get(String url) {
         String token = zerodha.accessToken();
         if (token == null) throw new IllegalStateException("Zerodha is not connected");

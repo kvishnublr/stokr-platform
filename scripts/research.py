@@ -641,6 +641,20 @@ def report(days=60):
                 print(f"   SL missing {sl_.get('missing')}")
             except Exception as e22:
                 print("   SESSION LEDGER unavailable", e22)
+            for path_, label_ in (("/api/admin/research/etf-gaps/check-permissions", "ETF PERMISSIONS"),
+                                  ("/api/admin/research/etf-gaps/fetch-nav", "ETF NAV"),
+                                  ("/api/admin/research/post-drop/run", "POST-DROP RUN")):
+                try:
+                    print(f"   {label_} {json.dumps(call('POST', path_, timeout=400), default=str)[:1500]}")
+                except Exception as e23:
+                    print(f"   {label_} unavailable", e23)
+            for path_, label_ in (("/api/research/etf-gaps", "ETF"), ("/api/research/post-drop", "PD")):
+                try:
+                    r_ = call("GET", path_, timeout=120)
+                    for k_, v_ in r_.items():
+                        print(f"   {label_} {k_}: {json.dumps(v_, default=str)[:1800]}")
+                except Exception as e24:
+                    print(f"   {label_} report unavailable", e24)
             try:
                 sb_ = call("GET", "/api/scoreboard", timeout=60)
                 rows_ = sb_.get("strategies") or []
