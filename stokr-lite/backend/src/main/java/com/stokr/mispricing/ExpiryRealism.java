@@ -58,13 +58,24 @@ final class ExpiryRealism {
 
     /** Expected payoff at settlement given its projection and the uncertainty left ({@code fractionDone} of the window). */
     /** Standard deviation of the settlement still to come, with {@code fractionDone} of the window fixed (0.04%/min index vol). */
+    /** Per-minute index volatility assumed when none was measured. */
+    static final double DEFAULT_VOL_PER_MIN = 0.0004;
+
     static double sdLeft(double projected, double fractionDone) {
+        return sdLeft(projected, fractionDone, DEFAULT_VOL_PER_MIN);
+    }
+
+    static double sdLeft(double projected, double fractionDone, double volPerMin) {
         double f = Math.max(0, Math.min(1, fractionDone));
-        return (1 - f) * projected * 0.0004 * Math.sqrt(30 * (1 - f) / 3);
+        return (1 - f) * projected * volPerMin * Math.sqrt(30 * (1 - f) / 3);
     }
 
     static double fair(int strike, String type, double projected, double fractionDone) {
-        double sd = sdLeft(projected, fractionDone);
+        return fair(strike, type, projected, fractionDone, DEFAULT_VOL_PER_MIN);
+    }
+
+    static double fair(int strike, String type, double projected, double fractionDone, double volPerMin) {
+        double sd = sdLeft(projected, fractionDone, volPerMin);
         return Detectors.expectedPayoff(projected, sd, strike, "CE".equals(type) ? OptionType.CE : OptionType.PE);
     }
 

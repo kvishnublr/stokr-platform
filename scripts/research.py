@@ -611,24 +611,15 @@ def report(days=60):
                 for t_ in a_.get("trades") or []:
                     print(f"       {t_}")
                 print(f"       reasons {a_.get('skipReasons')}"[:900])
-            for u_, d_ in (("NIFTY", "2026-12-08"), ("SENSEX", "2026-12-10"), ("NIFTY", "2026-12-15")):
-                for ep_ in (2, 1, 0.5):
-                    try:
-                        rr_ = call("GET", f"/api/mispricing/expiry-book/rerun?underlying={u_}&day={d_}&minEdgePct={ep_}", timeout=180)
-                        a_ = rr_.get("after") or {}
-                        print(f"   EDGE-PCT {ep_}% {u_} {d_} settle {rr_.get('settlement')} positions {a_.get('positions')} capital {a_.get('capital')} net {a_.get('net')} worst {a_.get('worstWithinRange')}")
-                    except Exception as e17:
-                        print("   EDGE-PCT unavailable", u_, d_, ep_, e17)
-            for u_, d_ in (("NIFTY", "2026-12-08"), ("SENSEX", "2026-12-10"), ("NIFTY", "2026-12-15")):
-                for wl_ in (2000, 3500, 5000):
-                    try:
-                        rr_ = call("GET", f"/api/mispricing/expiry-book/rerun?underlying={u_}&day={d_}&plausibleRange=true&worstCaseLimit={wl_}", timeout=180)
-                        a_ = rr_.get("after") or {}
-                        print(f"   GUARD-LIMIT {wl_} {u_} {d_} positions {a_.get('positions')} capital {a_.get('capital')} net {a_.get('net')} worst {a_.get('worstWithinRange')} guard-skips {(a_.get('skipReasons') or {}).get('worst-case guard')}")
-                        for t_ in a_.get("trades") or []:
-                            print(f"       {t_}"[:300])
-                    except Exception as e19:
-                        print("   GUARD-LIMIT unavailable", u_, d_, wl_, e19)
+            try:
+                bt_ = call("GET", "/api/mispricing/expiry-book/backtest", timeout=900)
+                print(f"   BACKTEST {bt_.get('note')}")
+                for v_ in bt_.get("variants") or []:
+                    print(f"   BT [{v_.get('variant')}] days {v_.get('days')} up {v_.get('upDays')} trades {v_.get('trades')} wins {v_.get('wins')} net {v_.get('net')} worstDay {v_.get('worstDay')} worstWithinRange {v_.get('worstWithinRange')}")
+                    for pd_ in v_.get("perDay") or []:
+                        print(f"       {pd_}")
+            except Exception as e21:
+                print("   BACKTEST unavailable", e21)
             try:
                 sb_ = call("GET", "/api/scoreboard", timeout=60)
                 rows_ = sb_.get("strategies") or []

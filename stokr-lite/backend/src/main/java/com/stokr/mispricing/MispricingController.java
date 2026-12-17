@@ -311,6 +311,12 @@ public class MispricingController {
                 worstCaseLimit);
     }
 
+    /** Every recorded expiry day replayed under several rule sets (nothing written). */
+    @GetMapping("/api/mispricing/expiry-book/backtest")
+    public Map<String, Object> expiryBacktest() {
+        return expiryBook.backtest();
+    }
+
     /** The real Zerodha account's positions, read-only (admin only: it is the owner's account). */
     @GetMapping("/api/admin/broker/positions")
     public Map<String, Object> brokerPositions() {

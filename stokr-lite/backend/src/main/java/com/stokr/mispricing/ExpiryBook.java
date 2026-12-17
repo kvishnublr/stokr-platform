@@ -54,6 +54,16 @@ public class ExpiryBook {
         double exposure;
         boolean stopped;
         final Set<String> seen = new HashSet<>();
+        /** Options skipped by a screen, and when: looked at again once {@code relookSeconds} have passed. */
+        final Map<String, LocalDateTime> skippedAt = new HashMap<>();
+
+        /** Already bought (or a sell signal), or skipped less than {@code relookSec} ago (0 = never looked at again). */
+        boolean waiting(Candidate c, int relookSec) {
+            String key = key(c);
+            if (seen.contains(key)) return true;
+            LocalDateTime last = skippedAt.get(key);
+            return last != null && (relookSec <= 0 || c.at().isBefore(last.plusSeconds(relookSec)));
+        }
     }
 
     /** What to do with a candidate; null = not recorded (outside the window, or the option was already decided today). */
@@ -130,6 +140,13 @@ public class ExpiryBook {
     @Value("${stokr.mispricing.expiry-book.plausible-range:true}")
     boolean plausibleRange = true;
     /** Options must be in the money at the projected settlement by at least this share of the index (0.1% ~ 26 NIFTY points). */
+    /**
+     * A skipped option is looked at again after this many seconds. Was "first sighting only": an option skipped at 15:10:00
+     * (say for a wide spread) was never reconsidered, so most were judged only when the settlement was least certain.
+     */
+    @Value("${stokr.mispricing.expiry-book.relook-seconds:60}")
+    int relookSeconds = 60;
+
     @Value("${stokr.mispricing.expiry-book.min-itm-pct:0.001}")
     double minItmPct = 0.001;
     /** The book may not lose more than this share of the capital it uses at any settlement within 3 standard deviations. */
@@ -153,8 +170,11 @@ public class ExpiryBook {
     private DayState state(String u, LocalDate d) {
         return days.computeIfAbsent(u + "|" + d, x -> {
             DayState st = new DayState();
-            jdbc.query("SELECT strike, option_type, side, status, capital, exposure_per_point, note FROM expiry_positions WHERE day = ? AND underlying = ?", rs -> {
-                st.seen.add(("BUY".equals(rs.getString("side")) ? "B " : "S ") + rs.getInt("strike") + rs.getString("option_type"));
+            jdbc.query("SELECT strike, option_type, side, status, capital, exposure_per_point, note, entered_at FROM expiry_positions WHERE day = ? AND underlying = ?", rs -> {
+                String key = ("BUY".equals(rs.getString("side")) ? "B " : "S ") + rs.getInt("strike") + rs.getString("option_type");
+                if ("SKIPPED".equals(rs.getString("status")) && "BUY".equals(rs.getString("side")) && rs.getTimestamp("entered_at") != null)
+                    st.skippedAt.merge(key, rs.getTimestamp("entered_at").toLocalDateTime(), (a, b) -> a.isAfter(b) ? a : b);
+                else st.seen.add(key);
                 if (!"SKIPPED".equals(rs.getString("status"))) {
                     st.used += rs.getDouble("capital");
                     st.exposure += rs.getDouble("exposure_per_point");
@@ -213,7 +233,7 @@ public class ExpiryBook {
         double scale = "NIFTY".equals(u) || c.projected() == null || c.projected() <= 0 ? 1 : 26_000.0 / c.projected();
         if (scale != 1) r = new Rules(r.from(), r.to(), r.capital(), r.maxPerPoint() * scale, r.lossLimit());
         LocalTime t = c.at().toLocalTime();
-        if (t.isBefore(r.from()) || !t.isBefore(r.to()) || st.seen.contains(key(c))) return;
+        if (t.isBefore(r.from()) || !t.isBefore(r.to()) || st.waiting(c, relookSeconds)) return;
         if (live && !st.stopped && lossLimit > 0 && openMtm(u, d, k) <= -lossLimit) {
             st.stopped = true;
             log.warn("expiry book: open positions down {} at the bid, no new entries today", lossLimit);
@@ -240,7 +260,8 @@ public class ExpiryBook {
         }
         Decision dec;
         if (why != null) {
-            st.seen.add(key(c));
+            if (c.buy()) st.skippedAt.put(key(c), c.at());
+            else st.seen.add(key(c));
             dec = new Decision("SKIPPED", 0, 0, 0, why);
         } else {
             dec = decide(r, st, use, k);
@@ -602,6 +623,17 @@ public class ExpiryBook {
 
     /** As above with the worst-case rupee limit set to {@code limit} (null = the live setting). */
     public Map<String, Object> rerun(String u, LocalDate d, boolean plausibleRange, Double edgePct, Double limit) {
+        return rerun(u, d, plausibleRange, edgePct, limit, null, relookSeconds, true);
+    }
+
+    /**
+     * @param fromOverride start of the buying window instead of the configured one (null = configured)
+     * @param relookSec    a skipped option is looked at again after this many seconds (0 = first sighting only)
+     * @param measuredVol  value options with the index's own per-minute volatility over the 20 minutes before entry
+     *                     (from stored minute closes) instead of a fixed 0.04%
+     */
+    public Map<String, Object> rerun(String u, LocalDate d, boolean plausibleRange, Double edgePct, Double limit,
+                                     LocalTime fromOverride, int relookSec, boolean measuredVol) {
         double guardLimit = limit != null ? limit : worstCaseLimit;
         MispricingMonitor m = monitor.getIfAvailable();
         OptionCosts k = m != null ? m.costs() : OptionCosts.defaults();
@@ -613,6 +645,13 @@ public class ExpiryBook {
         out.put("day", d.toString());
         out.put("settlement", s);
         if (s == null || rows.isEmpty()) return out;
+        List<com.stokr.core.model.Bar> idx = List.of();
+        try {
+            idx = bars.minuteBars("NIFTY".equals(u) ? "NIFTY_50" : u, d.atTime(14, 30), d.atTime(15, 31));
+        } catch (Exception e) {
+            out.put("barsError", e.getMessage());
+        }
+        int measured = 0;
         java.util.regex.Pattern askP = java.util.regex.Pattern.compile("ask ([\\d.]+)"), sprP = java.util.regex.Pattern.compile("spread ([\\d.]+)");
         // what the book actually did
         double oldNet = 0, oldCap = 0;
@@ -629,12 +668,30 @@ public class ExpiryBook {
         if ("NIFTY".equals(u)) {
             try {
                 sigs = loadDay(d, bars.minuteBars("NIFTY_50", d.atTime(14, 50), d.atTime(15, 31)), new int[]{0});
+                if (measuredVol) {
+                    List<Signal> re = new ArrayList<>();
+                    for (Signal g : sigs) {
+                        double v = minuteVol(idx, g.c().at());
+                        if (Double.isNaN(v)) {
+                            re.add(g);
+                            continue;
+                        }
+                        measured++;
+                        Candidate c0 = g.c();
+                        double fd = Math.max(0, java.time.Duration.between(LocalTime.of(15, 0), c0.at().toLocalTime()).toSeconds() / 1800.0);
+                        ExpiryRealism.Market m0 = g.m();
+                        re.add(new Signal(c0, new ExpiryRealism.Market(m0.bid(), m0.ask(), m0.quoteAgeMs(), m0.lotsShown(),
+                                ExpiryRealism.fair(c0.strike(), c0.type(), c0.projected(), fd, v), ExpiryRealism.sdLeft(c0.projected(), fd, v))));
+                    }
+                    sigs = re;
+                }
             } catch (Exception e) {
                 out.put("error", e.getMessage());
             }
         }
         DayState st = new DayState();
         Rules r = rules();
+        if (fromOverride != null) r = new Rules(fromOverride, r.to(), r.capital(), r.maxPerPoint(), r.lossLimit());
         ExpiryRealism.Strict strict = strict(edgePct);
         List<double[]> held = new ArrayList<>();
         List<Map<String, Object>> taken = new ArrayList<>();
@@ -658,8 +715,11 @@ public class ExpiryBook {
             double fd = Math.max(0, java.time.Duration.between(LocalTime.of(15, 0), at0.toLocalTime()).toSeconds() / 1800.0);
             int strike0 = ((Number) x.get("strike")).intValue(), lot0 = ((Number) x.get("lot")).intValue();
             String type0 = (String) x.get("option_type");
+            double v = measuredVol ? minuteVol(idx, at0) : Double.NaN;
+            if (!Double.isNaN(v)) measured++;
+            else v = ExpiryRealism.DEFAULT_VOL_PER_MIN;
             sigs.add(new Signal(new Candidate(null, at0, (String) x.get("symbol"), "BUY".equals(x.get("side")), strike0, type0, ask, 10, lot0, proj0),
-                    new ExpiryRealism.Market(ask - spread, ask, null, 10, ExpiryRealism.fair(strike0, type0, proj0, fd), ExpiryRealism.sdLeft(proj0, fd))));
+                    new ExpiryRealism.Market(ask - spread, ask, null, 10, ExpiryRealism.fair(strike0, type0, proj0, fd, v), ExpiryRealism.sdLeft(proj0, fd, v))));
         }
         for (Signal g : sigs) {
             Candidate c0 = g.c();
@@ -673,8 +733,9 @@ public class ExpiryBook {
             boolean buy = c0.buy();
             double ask = mk.ask(), spread = mk.spread();
             Candidate c = new Candidate(null, at, c0.symbol(), buy, strike, type, ask, Math.min(10, c0.lotsAvailable()), lot, proj);
-            if (st.seen.contains(key(c))) continue;
-            st.seen.add(key(c));
+            if (st.waiting(c, relookSec)) continue;
+            if (buy) st.skippedAt.put(key(c), at);
+            else st.seen.add(key(c));
             double scale = "NIFTY".equals(u) ? 1 : 26_000.0 / proj;
             Rules rr = scale == 1 ? r : new Rules(r.from(), r.to(), r.capital(), r.maxPerPoint() * scale, r.lossLimit());
             if (!buy) {
@@ -694,7 +755,7 @@ public class ExpiryBook {
                 continue;
             }
             use = new Candidate(null, at, c.symbol(), true, strike, type, scr.fill(), Math.min(use.lotsAvailable(), fit), lot, proj);
-            st.seen.remove(key(use));
+            st.skippedAt.remove(key(use));
             Decision dec = decide(rr, st, use, k);
             if (dec == null || dec.lots() < 1) {
                 reasons.merge(dec == null ? "outside window / repeat" : dec.note(), 1, Integer::sum);
@@ -727,12 +788,88 @@ public class ExpiryBook {
         after.put("trades", taken);
         after.put("skipReasons", reasons);
         after.put("spreadAssumed", assumed);
+        after.put("from", r.from().toString());
+        after.put("relookSeconds", relookSec);
+        after.put("volMeasured", measured + " of " + sigs.size() + " signals");
         after.put("minEdgePct", strict.minEdgePct() * 100);
         after.put("worstCaseLimit", guardLimit);
         after.put("guardRange", plausibleRange ? "±3 sd of the remaining average" : "±" + worstCaseRange + " pts (scaled)");
         after.put("note", "NIFTY from recorded fills and minute quotes; others from stored decisions (quantity shown not stored: up to 10 lots assumed, halved by the depth rule)");
         out.put("after", after);
         return out;
+    }
+
+    /** Per-minute volatility of the index (log returns of minute closes) over the 20 minutes before {@code at}; NaN if under 5 returns. */
+    static double minuteVol(List<com.stokr.core.model.Bar> bs, LocalDateTime at) {
+        List<Double> c = bs.stream().filter(b -> b.time().isBefore(at) && !b.time().isBefore(at.minusMinutes(21)) && b.close() > 0)
+                .map(com.stokr.core.model.Bar::close).toList();
+        if (c.size() < 6) return Double.NaN;
+        double sumSq = 0;
+        for (int i = 1; i < c.size(); i++) sumSq += Math.pow(Math.log(c.get(i) / c.get(i - 1)), 2);
+        return Math.max(0.0002, Math.sqrt(sumSq / (c.size() - 1)));
+    }
+
+    /**
+     * Every expiry day with stored decisions, replayed under several rule sets: the rules as they stood (first sighting,
+     * fixed volatility, from 15:10), each fix alone, both, and both with the window opened at 15:00. Nothing is written.
+     */
+    public Map<String, Object> backtest() {
+        List<Map<String, Object>> days = jdbc.queryForList("SELECT DISTINCT underlying, day FROM expiry_positions ORDER BY day, underlying");
+        record V(String name, LocalTime from, int relook, boolean vol) {
+        }
+        List<V> vs = List.of(new V("old: first sighting, fixed vol, 15:10", null, 0, false),
+                new V("relook 60s", null, 60, false),
+                new V("measured vol", null, 0, true),
+                new V("relook + measured vol (new default)", null, 60, true),
+                new V("new default, window from 15:00", LocalTime.of(15, 0), 60, true),
+                new V("new default, window from 15:05", LocalTime.of(15, 5), 60, true));
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (V v : vs) {
+            double net = 0, worstDay = 0, worstRisk = 0;
+            int trades = 0, wins = 0, played = 0, upDays = 0;
+            List<String> perDay = new ArrayList<>();
+            for (Map<String, Object> dr : days) {
+                String u = (String) dr.get("underlying");
+                LocalDate d = ((Date) dr.get("day")).toLocalDate();
+                Map<String, Object> rr;
+                try {
+                    rr = rerun(u, d, plausibleRange, null, null, v.from(), v.relook(), v.vol());
+                } catch (Exception e) {
+                    perDay.add(u + " " + d + ": error " + e.getMessage());
+                    continue;
+                }
+                @SuppressWarnings("unchecked") Map<String, Object> after = (Map<String, Object>) rr.get("after");
+                if (after == null) {
+                    perDay.add(u + " " + d + ": no settlement or no data");
+                    continue;
+                }
+                played++;
+                double n = ((Number) after.get("net")).doubleValue();
+                net += n;
+                if (n > 0) upDays++;
+                worstDay = Math.min(worstDay, n);
+                if (after.get("worstWithinRange") != null) worstRisk = Math.min(worstRisk, ((Number) after.get("worstWithinRange")).doubleValue());
+                @SuppressWarnings("unchecked") List<Map<String, Object>> tr = (List<Map<String, Object>>) after.get("trades");
+                for (Map<String, Object> t : tr) {
+                    trades++;
+                    if (((Number) t.get("net")).doubleValue() > 0) wins++;
+                }
+                perDay.add(String.format("%s %s: %d trades, net %.0f, worst within range %s", u, d, tr.size(), n, after.get("worstWithinRange")));
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("variant", v.name());
+            m.put("days", played);
+            m.put("upDays", upDays);
+            m.put("trades", trades);
+            m.put("wins", wins);
+            m.put("net", PaperBook.round(net));
+            m.put("worstDay", PaperBook.round(worstDay));
+            m.put("worstWithinRange", PaperBook.round(worstRisk));
+            m.put("perDay", perDay);
+            out.add(m);
+        }
+        return Map.of("variants", out, "note", "NIFTY days from recorded paper fills and minute quotes; other indices from stored decisions. "
+                + "Capital per day " + Math.round(capital) + ".");
     }
 
     // ------------------------------------------------------------------ view
