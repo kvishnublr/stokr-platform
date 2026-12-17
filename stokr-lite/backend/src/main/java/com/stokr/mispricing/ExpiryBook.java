@@ -196,7 +196,7 @@ public class ExpiryBook {
 
     /** As {@link #offer} for another index's book (same rules, its own capital). */
     public synchronized void offerFor(String underlying, Candidate c, ExpiryRealism.Market market, OptionCosts k) {
-        if (!enabled) return;
+        // switched off: still record what it would have done (as SKIPPED rows, nothing bought) so later expiries can be rerun on real quotes
         try {
             process(underlying, c, market, k, "", true);
         } catch (Exception e) {
@@ -245,6 +245,10 @@ public class ExpiryBook {
         } else {
             dec = decide(r, st, use, k);
             if (dec == null) return;
+        }
+        if (!enabled && live) {
+            String would = dec.lots() > 0 ? "would buy " + dec.lots() + " lots: " + dec.note() : dec.note();
+            dec = new Decision("SKIPPED", 0, 0, 0, String.format("book off · ask %.2f, spread %.2f · ", market.ask(), market.spread()) + would);
         }
         int units = dec.lots() * c.lot();
         String note = notePrefix + dec.note() + (dec.lots() > 0
