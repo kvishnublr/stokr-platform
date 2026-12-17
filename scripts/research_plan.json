@@ -1,41 +1,77 @@
 {
-  "_comment": "Strangle on the recorded-quote days: real vs model, Rs 10L so the naked margin fits.",
-  "monthly": false,
+  "_comment": "Stress: 3 years incl. Jun-2024 election crash/rebound, Aug-2024, Apr-2025 tariff shock. Worst trades by date.",
+  "monthly": true,
   "printTrades": true,
   "printNotes": false,
   "runs": [
     {
-      "label": "REAL Dec 10L",
+      "label": "MCS 3y default",
       "req": {
-        "strategyId": "DELTA_STRANGLE",
-        "from": "2026-12-01",
+        "from": "2023-12-17",
         "to": "today",
         "mode": "SINGLE",
-        "params": {},
         "useRecordedQuotes": true,
-        "capital": 1000000,
-        "riskPerTradePct": 3,
-        "maxDailyLossPct": 3,
+        "capital": 500000,
+        "riskPerTradePct": 1.5,
+        "maxDailyLossPct": 1.5,
         "maxWeeklyLossPct": 100,
         "maxMonthlyLossPct": 100,
-        "correctedPricing": false
+        "correctedPricing": false,
+        "strategyId": "MONTHLY_CREDIT_SPREAD",
+        "params": {}
       }
     },
     {
-      "label": "MODEL Dec 10L",
+      "label": "MCS 3y no-stop",
       "req": {
-        "strategyId": "DELTA_STRANGLE",
-        "from": "2026-12-01",
+        "from": "2023-12-17",
         "to": "today",
         "mode": "SINGLE",
-        "params": {},
-        "useRecordedQuotes": false,
-        "capital": 1000000,
-        "riskPerTradePct": 3,
-        "maxDailyLossPct": 3,
+        "useRecordedQuotes": true,
+        "capital": 500000,
+        "riskPerTradePct": 1.5,
+        "maxDailyLossPct": 1.5,
         "maxWeeklyLossPct": 100,
         "maxMonthlyLossPct": 100,
-        "correctedPricing": false
+        "correctedPricing": false,
+        "strategyId": "MONTHLY_CREDIT_SPREAD",
+        "params": {
+          "stopCreditMultiple": 20
+        }
+      }
+    },
+    {
+      "label": "REC 3y",
+      "req": {
+        "from": "2023-12-17",
+        "to": "today",
+        "mode": "SINGLE",
+        "useRecordedQuotes": true,
+        "capital": 500000,
+        "riskPerTradePct": 1.5,
+        "maxDailyLossPct": 1.5,
+        "maxWeeklyLossPct": 100,
+        "maxMonthlyLossPct": 100,
+        "correctedPricing": false,
+        "strategyId": "RANGE_EXPIRY_CONDOR",
+        "params": {}
+      }
+    },
+    {
+      "label": "STR 3y",
+      "req": {
+        "from": "2023-12-17",
+        "to": "today",
+        "mode": "SINGLE",
+        "useRecordedQuotes": true,
+        "capital": 500000,
+        "riskPerTradePct": 1.5,
+        "maxDailyLossPct": 1.5,
+        "maxWeeklyLossPct": 100,
+        "maxMonthlyLossPct": 100,
+        "correctedPricing": false,
+        "strategyId": "DELTA_STRANGLE",
+        "params": {}
       }
     }
   ]
