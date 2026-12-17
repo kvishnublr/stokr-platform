@@ -104,10 +104,34 @@ public final class EtfGapMath {
         return brokerage + stt + exch + sebi + gst + stamp;
     }
 
+    /**
+     * Where a leg trades, for its charges. MCX_FUT (Zerodha commodity futures): brokerage min(Rs 20, 0.03%), CTT 0.01% on
+     * the sell side (non-agricultural), MCX exchange 0.0021%, SEBI Rs 10/crore, stamp 0.002% on the buy side, GST 18% on
+     * brokerage + exchange + SEBI. Added 17 Dec 2026, before any MCX data was recorded.
+     */
+    public enum Venue {
+        EQUITY_ETF, COMMODITY_ETF, MCX_FUT;
+
+        public double charges(double value, boolean buy) {
+            if (this != MCX_FUT) return EtfGapMath.charges(value, buy, this == EQUITY_ETF);
+            double brokerage = Math.min(20, 0.0003 * value);
+            double ctt = buy ? 0 : 0.0001 * value;
+            double exch = 0.000021 * value, sebi = 0.000001 * value;
+            double gst = 0.18 * (brokerage + exch + sebi);
+            double stamp = buy ? 0.00002 * value : 0;
+            return brokerage + ctt + exch + sebi + gst + stamp;
+        }
+    }
+
     /** Round-trip charges (4 orders) in bps of one leg's value. */
     public static double roundTripBps(boolean equityEtf) {
+        Venue v = equityEtf ? Venue.EQUITY_ETF : Venue.COMMODITY_ETF;
+        return roundTripBps(v, v);
+    }
+
+    public static double roundTripBps(Venue a, Venue b) {
         double v = LEG_RUPEES;
-        return (charges(v, true, equityEtf) * 2 + charges(v, false, equityEtf) * 2) / v * 1e4;
+        return (a.charges(v, true) + a.charges(v, false) + b.charges(v, true) + b.charges(v, false)) / v * 1e4;
     }
 
     /** Median mid ratio B/A over clean synchronous minutes, or NaN if fewer than MIN_BASE_MINUTES. */
@@ -139,9 +163,18 @@ public final class EtfGapMath {
      * null when not recorded).
      */
     public static List<Event> day(List<Book[]> minutes, double beta, boolean equityEtf) {
+        Venue v = equityEtf ? Venue.EQUITY_ETF : Venue.COMMODITY_ETF;
+        return day(minutes, beta, v, v);
+    }
+
+    /**
+     * Leg A's quantity is floor(Rs LEG_RUPEES / price), at least 1 (an MCX micro lot can exceed the target); leg B's is
+     * matched to A's value so the pair carries no net exposure to the asset.
+     */
+    public static List<Event> day(List<Book[]> minutes, double beta, Venue va, Venue vb) {
         List<Event> out = new ArrayList<>();
         if (Double.isNaN(beta) || minutes.size() < 2) return out;
-        double need = roundTripBps(equityEtf) + BUFFER_BPS;
+        double need = roundTripBps(va, vb) + BUFFER_BPS;
         int trades = 0;
         int i = 0;
         while (i < minutes.size() - 1 && trades < MAX_TRADES_PER_DAY) {
@@ -173,7 +206,8 @@ public final class EtfGapMath {
                 continue;
             }
             boolean longB = side.equals("LONG_B");
-            long qa = (long) Math.floor(LEG_RUPEES / n[0].mid()), qb = (long) Math.floor(LEG_RUPEES / n[1].mid());
+            long qa = Math.max(1, (long) Math.floor(LEG_RUPEES / n[0].mid()));
+            long qb = Math.max(1, Math.round(qa * n[0].mid() / n[1].mid()));
             Fill fa = longB ? walk(n[0].bidPx, n[0].bidQty, qa) : walk(n[0].askPx, n[0].askQty, qa);
             Fill fb = longB ? walk(n[1].askPx, n[1].askQty, qb) : walk(n[1].bidPx, n[1].bidQty, qb);
             if (qa <= 0 || qb <= 0 || !fa.complete || !fb.complete) {
@@ -235,8 +269,8 @@ public final class EtfGapMath {
                     ? qb * (exB - fb.avg) + qa * (fa.avg - exA)
                     : qb * (fb.avg - exB) + qa * (exA - fa.avg);
             double ch = longB
-                    ? charges(qb * fb.avg, true, equityEtf) + charges(qa * fa.avg, false, equityEtf) + charges(qb * exB, false, equityEtf) + charges(qa * exA, true, equityEtf)
-                    : charges(qb * fb.avg, false, equityEtf) + charges(qa * fa.avg, true, equityEtf) + charges(qb * exB, true, equityEtf) + charges(qa * exA, false, equityEtf);
+                    ? vb.charges(qb * fb.avg, true) + va.charges(qa * fa.avg, false) + vb.charges(qb * exB, false) + va.charges(qa * exA, true)
+                    : vb.charges(qb * fb.avg, false) + va.charges(qa * fa.avg, true) + vb.charges(qb * exB, true) + va.charges(qa * exA, false);
             out.add(new Event(m[0].minute, side, edge, "TRADED", null, n[0].minute, x[0].minute, qa, qb,
                     fa.avg, fb.avg, exA, exB, gross, ch, gross - ch, legMove, why, String.join("; ", flags)));
             trades++;

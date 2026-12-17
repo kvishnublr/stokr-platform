@@ -129,4 +129,23 @@ class EtfGapMathTest {
         assertEquals("Example ETF Nifty 50 BeES", rows.get(0)[3]);
         assertEquals(296.1234, (double) rows.get(0)[4], 1e-9);
     }
+
+    @Test
+    void mcxContractsAndCharges() {
+        String csv = "instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n"
+                + "1,1,GOLDPETAL26DECFUT,\"GOLDPETAL\",0,2026-12-31,0,1,1,FUT,MCX-FUT,MCX\n"
+                + "2,2,GOLDPETAL27JANFUT,\"GOLDPETAL\",0,2027-01-29,0,1,1,FUT,MCX-FUT,MCX\n"
+                + "3,3,GOLDPETAL27FEBFUT,\"GOLDPETAL\",0,2027-02-26,0,1,1,FUT,MCX-FUT,MCX\n"
+                + "4,4,GOLDM27JANFUT,\"GOLDM\",0,2027-01-05,0,1,1,FUT,MCX-FUT,MCX\n";
+        java.time.LocalDate d = java.time.LocalDate.of(2026, 12, 24);
+        assertEquals(List.of("MCX:GOLDPETAL26DECFUT", "MCX:GOLDPETAL27JANFUT"), EtfGapRecorder.nearestFutures(csv, d, java.util.Set.of("GOLDPETAL"), 2));
+        assertEquals(java.time.LocalDate.of(2026, 12, 31), EtfGapRecorder.contractMonthEnd("MCX:GOLDPETAL26DECFUT"));
+        java.util.Set<String> both = java.util.Set.of("MCX:GOLDPETAL26DECFUT", "MCX:GOLDPETAL27JANFUT", "GOLDBEES");
+        // 24 Dec: December ends in 7 days (< 10) -> roll to January
+        assertEquals("MCX:GOLDPETAL27JANFUT", EtfGapRecorder.mcxContractFor("GOLDPETAL", d, both, both));
+        assertEquals("MCX:GOLDPETAL26DECFUT", EtfGapRecorder.mcxContractFor("GOLDPETAL", java.time.LocalDate.of(2026, 12, 18), both, both));
+        // Rs 1L MCX sell: brokerage 20, CTT 10, exchange 2.1, SEBI 0.1, GST 18% of 22.2
+        assertEquals(20 + 10 + 2.1 + 0.1 + 0.18 * 22.2, EtfGapMath.Venue.MCX_FUT.charges(100_000, false), 1e-9);
+        assertTrue(EtfGapMath.roundTripBps(EtfGapMath.Venue.MCX_FUT, EtfGapMath.Venue.COMMODITY_ETF) > 0);
+    }
 }

@@ -60,6 +60,16 @@ public class EtfGapRecorder {
     }
 
     static final String INDEX = "NIFTY 50";
+
+    /**
+     * MCX basis pairs (added 17 Dec 2026, before any MCX data): the smallest gold and silver futures against the most
+     * liquid ETF of the same metal. Contract used on day d: the nearest whose month ends at least {@link #ROLL_DAYS} days
+     * after d (GOLDPETAL and SILVERMIC expire near month end), and it must also have been recorded on the baseline day.
+     */
+    public static final Map<String, String> MCX_PAIRS = new LinkedHashMap<>(Map.of("GOLDPETAL", "GOLDBEES", "SILVERMIC", "SILVERBEES"));
+    static final int ROLL_DAYS = 10;
+    private LocalDate mcxOn;
+    private List<String> mcxSymbols = List.of();
     static final DateTimeFormatter KITE_TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     static final List<String> NAV_URLS = List.of("https://portal.amfiindia.com/spages/NAVAll.txt", "https://www.amfiindia.com/spages/NAVAll.txt");
 
@@ -109,13 +119,14 @@ public class EtfGapRecorder {
         try {
             List<String> ask = new ArrayList<>(symbols().stream().map(s -> "NSE:" + s).toList());
             ask.add("NSE:" + INDEX);
+            ask.addAll(mcxContracts(minute.toLocalDate()));
             Map<String, JsonNode> got = quotes.full(ask);
             LocalDateTime fetched = LocalDateTime.now(MarketCalendar.IST);
             List<Object[]> rows = new ArrayList<>();
             for (String inst : ask) {
                 JsonNode q = got.get(inst);
                 if (q == null) continue;
-                rows.add(row(minute, inst.substring(4), fetched, q));
+                rows.add(row(minute, inst.startsWith("NSE:") ? inst.substring(4) : inst, fetched, q));
             }
             jdbc.batchUpdate("""
                     INSERT INTO etf_quotes (ts, symbol, fetched_at, exch_ts, last_trade_ts, ltp, volume, bid_px, bid_qty, ask_px, ask_qty,
@@ -125,6 +136,59 @@ public class EtfGapRecorder {
         } catch (Exception e) {
             health(minute, "etf_quotes", false, (int) (System.currentTimeMillis() - t0), 0, symbols().size() + 1, e.getMessage());
         }
+    }
+
+    /** "MCX:GOLDPETAL26DECFUT"-style symbols of the two nearest unexpired futures of each MCX_PAIRS base, cached per day. */
+    List<String> mcxContracts(LocalDate day) {
+        if (day.equals(mcxOn)) return mcxSymbols;
+        try {
+            String t = zerodha.accessToken();
+            if (t == null) return List.of();
+            HttpResponse<String> r = web.send(HttpRequest.newBuilder(URI.create("https://api.kite.trade/instruments/MCX"))
+                    .header("X-Kite-Version", "3").header("Authorization", "token " + zerodha.apiKey() + ":" + t)
+                    .timeout(Duration.ofSeconds(60)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            if (r.statusCode() != 200) throw new IllegalStateException("MCX instruments HTTP " + r.statusCode());
+            mcxSymbols = nearestFutures(r.body(), day, MCX_PAIRS.keySet(), 2);
+        } catch (Exception e) {
+            log.warn("MCX contracts unavailable: {}", e.getMessage());
+            mcxSymbols = List.of();
+        }
+        mcxOn = day;
+        return mcxSymbols;
+    }
+
+    static List<String> nearestFutures(String csv, LocalDate day, Set<String> names, int per) {
+        String[] lines = csv.split("\n");
+        Map<String, Integer> col = new HashMap<>();
+        String[] h = lines[0].trim().split(",");
+        for (int i = 0; i < h.length; i++) col.put(h[i].trim(), i);
+        Map<String, TreeMap<String, String>> byName = new HashMap<>();
+        for (int n = 1; n < lines.length; n++) {
+            String[] f = lines[n].trim().split(",", -1);
+            if (f.length < h.length || !"FUT".equals(f[col.get("instrument_type")])) continue;
+            String name = f[col.get("name")].replace("\"", "");
+            String exp = f[col.get("expiry")];
+            if (!names.contains(name) || exp.isBlank() || LocalDate.parse(exp).isBefore(day)) continue;
+            byName.computeIfAbsent(name, k -> new TreeMap<>()).put(exp, "MCX:" + f[col.get("tradingsymbol")]);
+        }
+        List<String> out = new ArrayList<>();
+        byName.values().forEach(m -> m.values().stream().limit(per).forEach(out::add));
+        return out;
+    }
+
+    /** Month end of an MCX contract symbol like GOLDPETAL26DECFUT (YY + MON), or null. */
+    static LocalDate contractMonthEnd(String symbol) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)FUT$").matcher(symbol);
+        if (!m.find()) return null;
+        int mon = List.of("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC").indexOf(m.group(2)) + 1;
+        return java.time.YearMonth.of(2000 + Integer.parseInt(m.group(1)), mon).atEndOfMonth();
+    }
+
+    /** The MCX contract to pair on {@code day}: nearest month ending >= ROLL_DAYS later, recorded on both days. */
+    static String mcxContractFor(String base, LocalDate day, Set<String> today, Set<String> before) {
+        return today.stream().filter(s -> s.startsWith("MCX:" + base) && before.contains(s))
+                .filter(s -> contractMonthEnd(s) != null && !contractMonthEnd(s).isBefore(day.plusDays(ROLL_DAYS)))
+                .min(Comparator.comparing(EtfGapRecorder::contractMonthEnd)).orElse(null);
     }
 
     static Object[] row(LocalDateTime minute, String symbol, LocalDateTime fetched, JsonNode q) {
@@ -328,14 +392,21 @@ public class EtfGapRecorder {
                 String.class, Date.valueOf(day)));
         boolean checked = Boolean.TRUE.equals(jdbc.queryForObject("SELECT count(*) > 0 FROM etf_checks WHERE day=?", Boolean.class, Date.valueOf(day)));
         int events = 0, traded = 0;
-        for (String[] p : pairs()) {
+        List<String[]> all = new ArrayList<>(pairs());
+        MCX_PAIRS.forEach((base, etf) -> {
+            String c = mcxContractFor(base, day, today.keySet(), before.keySet());
+            if (c != null) all.add(new String[]{"MCX_" + base, c, etf});
+        });
+        for (String[] p : all) {
             String pair = p[0] + ":" + p[1] + "/" + p[2];
             double beta = EtfGapMath.baseline(aligned(before, p[1], p[2]));
-            List<Event> ev = EtfGapMath.day(aligned(today, p[1], p[2]), beta, "NIFTY50".equals(p[0]));
+            EtfGapMath.Venue vb = "NIFTY50".equals(p[0]) ? EtfGapMath.Venue.EQUITY_ETF : EtfGapMath.Venue.COMMODITY_ETF;
+            EtfGapMath.Venue va = p[1].startsWith("MCX:") ? EtfGapMath.Venue.MCX_FUT : vb;
+            List<Event> ev = EtfGapMath.day(aligned(today, p[1], p[2]), beta, va, vb);
             jdbc.update("DELETE FROM etf_gap_events WHERE day=? AND pair=?", Date.valueOf(day), pair);
             for (Event e : ev) {
                 String shortLeg = "LONG_B".equals(e.side()) ? p[1] : p[2];
-                Boolean sh = checked ? shortable.contains(shortLeg) : null;
+                Boolean sh = shortLeg.startsWith("MCX:") ? Boolean.TRUE : checked ? shortable.contains(shortLeg) : null;
                 jdbc.update("""
                         INSERT INTO etf_gap_events (day, pair, signal_ts, side, edge_bps, status, reason, entry_ts, exit_ts, qty_a, qty_b,
                           entry_a, entry_b, exit_a, exit_b, gross, charges, net, leg_move_bps, exit_reason, shortable, flags)
@@ -409,6 +480,8 @@ public class EtfGapRecorder {
         List<Map<String, Object>> ev = jdbc.queryForList("SELECT * FROM etf_gap_events ORDER BY day, pair, signal_ts");
         Map<String, Object> groups = new LinkedHashMap<>();
         List<String> names = new ArrayList<>(GROUPS.keySet());
+        names.add("MCX_GOLDPETAL");
+        names.add("MCX_SILVERMIC");
         names.add("ALL");
         for (String g : names) {
             List<Map<String, Object>> e = ev.stream().filter(r -> g.equals("ALL") || ((String) r.get("pair")).startsWith(g + ":")).toList();

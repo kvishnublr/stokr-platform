@@ -96,6 +96,22 @@ def logs():
         key = (m.group(1), m.group(2).split(".")[-1])
         counts[key] = counts.get(key, 0) + 1
         sample.setdefault(key, mask(m.group(3))[:160])
+    if not counts:
+        f = subprocess.run("ls -t $(find /opt /var/log -maxdepth 3 -name '*.log' -mmin -1440 2>/dev/null) 2>/dev/null | head -1",
+                           shell=True, capture_output=True, text=True).stdout.strip()
+        if f:
+            print(f"  journal has no app output; reading the most recent log file instead: {f.split('/')[-1]}")
+            out = subprocess.run(["tail", "-n", "200000", f], capture_output=True, text=True).stdout
+            cutoff = (dt.datetime.now() - dt.timedelta(hours=24)).strftime("%Y-%m-%d %H:%M")
+            for line in out.splitlines():
+                if line[:16] < cutoff and line[:2] == "20":
+                    continue
+                m = re.search(r"\b(WARN|ERROR)\b.*?\]\s+([\w.$]+)\s*:\s*(.*)", line)
+                if not m:
+                    continue
+                key = (m.group(1), m.group(2).split(".")[-1])
+                counts[key] = counts.get(key, 0) + 1
+                sample.setdefault(key, mask(m.group(3))[:160])
     for (lvl, src), n in sorted(counts.items(), key=lambda x: -x[1])[:25]:
         print(f"  {lvl:<5} {src:<32} x{n:<5} e.g. {sample[(lvl, src)]}")
     if not counts:
