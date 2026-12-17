@@ -9,7 +9,7 @@ SSH="ssh -i $SSH_KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChec
 REMOTE_DIR=/tmp/stokr-research
 $SSH "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p $REMOTE_DIR"
 scp -i "$SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
-  scripts/research.py scripts/research_plan.json scripts/edge_study.py scripts/settlement_study.py scripts/mispricing_study.py scripts/quant_lab.py scripts/reversal_lab.py scripts/edge_lab.py "${DEPLOY_USER}@${DEPLOY_HOST}:$REMOTE_DIR/"
+  scripts/research.py scripts/research_plan.json scripts/edge_study.py scripts/settlement_study.py scripts/mispricing_study.py scripts/quant_lab.py scripts/reversal_lab.py scripts/edge_lab.py scripts/ops_check.py "${DEPLOY_USER}@${DEPLOY_HOST}:$REMOTE_DIR/"
 ARGS="$REMOTE_DIR/research_plan.json"
 if [ "${RESEARCH_MODE:-research}" = "report" ]; then
   ARGS="--report 90"
@@ -51,5 +51,6 @@ ROW=$(psql -X -At -F '|' -c "select id, email from users where role='ADMIN' and 
 export ADMIN_ID=${ROW%%|*} ADMIN_EMAIL=${ROW#*|}
 export JWT_SECRET=$(get JWT_SECRET)
 [ -n "$JWT_SECRET" ] && [ -n "$ADMIN_ID" ] || { echo "missing JWT secret or admin user"; exit 1; }
+if [ "$MODE" = "opscheck" ]; then SVC_ENV="$ENV" python3 -u "$REMOTE_DIR/ops_check.py" 2>&1 | sed -u -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g'; exit 0; fi
 python3 -u "$REMOTE_DIR/research.py" $ARGS 2>&1 | sed -u -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g'
 REMOTE
