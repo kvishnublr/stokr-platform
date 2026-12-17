@@ -7,7 +7,7 @@ import csv, datetime as dt, io, json, os, re, subprocess, sys, urllib.request, u
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 API = "http://localhost:8081"
-SECRETISH = re.compile(r"(TOKEN|SECRET|PASS|KEY|TOTP|PIN|SESSION|AUTH|CRED|JWT|PRIVATE|EMAIL|USER)", re.I)
+SECRETISH = re.compile(r"(TOKEN|SECRET|PASS|KEY|TOTP|PIN|SESSION|AUTH|CRED|JWT|PRIVATE|EMAIL|USER|CLIENT|ACCOUNT|ID$|NAME|PHONE|PAN)", re.I)
 
 
 def mask(s):
@@ -99,7 +99,12 @@ def logs():
     for (lvl, src), n in sorted(counts.items(), key=lambda x: -x[1])[:25]:
         print(f"  {lvl:<5} {src:<32} x{n:<5} e.g. {sample[(lvl, src)]}")
     if not counts:
-        print("  no WARN/ERROR lines (or journal not readable)")
+        print(f"  no WARN/ERROR lines in the journal ({len(out.splitlines())} journal lines in 24 h)")
+        print("  " + subprocess.run(["systemctl", "show", "stokr-lite", "-p", "StandardOutput", "-p", "StandardError", "-p", "ActiveEnterTimestamp"],
+                                    capture_output=True, text=True).stdout.replace("\n", " | "))
+        found = subprocess.run("ls -la --time-style=+%F_%T /var/log/stokr* /opt/stokr*/logs /opt/stokr*/*.log /root/stokr*/logs 2>/dev/null | head -20",
+                               shell=True, capture_output=True, text=True).stdout
+        print("  log files: " + (found.strip().replace("\n", " | ") or "none found in the usual places"))
     starts = [l for l in out.splitlines() if "Started StokrLiteApplication" in l]
     print(f"  application starts in 24 h: {len(starts)}")
 
@@ -115,15 +120,23 @@ def token():
     return msg + "." + b64(hmac.new(os.environ["JWT_SECRET"].encode(), msg.encode(), hashlib.sha256).digest())
 
 
-def api(path, method="GET"):
-    req = urllib.request.Request(API + path, method=method, headers={"Authorization": "Bearer " + token()})
+def api(path, method="GET", data=None):
+    req = urllib.request.Request(API + path, method=method, data=None if data is None else json.dumps(data).encode(),
+                                 headers={"Authorization": "Bearer " + token(), "Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=120) as r:
         return json.loads(r.read() or b"null")
 
 
 def mcx():
     section("4. MCX through our Zerodha connection (read-only: profile exchanges, instrument list, quotes)")
-    print("  " + mask(json.dumps(api("/api/admin/research/mcx-check"), default=str))[:3000])
+    d = api("/api/admin/research/mcx-check")
+    for k, v in (d or {}).items():
+        if isinstance(v, list):
+            print(f"  {k}:")
+            for x in v:
+                print("     " + mask(json.dumps(x, default=str))[:300])
+        else:
+            print(f"  {k}: {mask(json.dumps(v, default=str))[:300]}")
 
 
 def zerodha_status():
@@ -131,7 +144,7 @@ def zerodha_status():
     for p in ("/api/zerodha/status",):
         try:
             d = api(p)
-            keep = {k: v for k, v in (d or {}).items() if not SECRETISH.search(k)}
+            keep = {k: (d or {}).get(k) for k in ("connected", "calendarWarning", "autoLoginReady", "lastAutoLogin")}
             print("  " + mask(json.dumps(keep, default=str))[:1500])
         except Exception as e:
             print("  ", p, "unavailable", mask(e)[:200])
@@ -149,7 +162,8 @@ def holidays():
             with urllib.request.urlopen(req, timeout=30) as r:
                 body = r.read().decode("utf-8", "replace")
             dates = sorted(set(re.findall(r"\b\d{1,2}[- ](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[- ,]+2027\b", body)))
-            print(f"  {name}: HTTP 200, {len(body)} chars, 2027 dates found: {len(dates)}")
+            n26 = len(set(re.findall(r"\b\d{1,2}[- ](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[- ,]+2026\b", body)))
+            print(f"  {name}: HTTP 200, {len(body)} chars, 2027 dates found: {len(dates)} (2026 dates found: {n26}, to show the source is readable)")
             for d in dates[:40]:
                 i = body.find(d)
                 ctx = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body[max(0, i - 160):i + 40]))
@@ -168,6 +182,34 @@ def holidays():
         except Exception as e:
             print(f"  {name}: {mask(e)[:160]}")
 
+
+def pause_condor():
+    section("PAUSE RANGE_EXPIRY_CONDOR (owner's instruction 17 Dec 2026: keep paused until evidence supports reconsidering)")
+    st = api("/api/core/settings")
+    print(f"  engine mode: {st.get('mode')}")
+    cur = next((x for x in st.get("strategies") or [] if x.get("strategyId") == "RANGE_EXPIRY_CONDOR"), None)
+    if not cur:
+        print("  RANGE_EXPIRY_CONDOR not found; nothing changed")
+        return
+    print(f"  before: enabled={cur.get('enabled')} params={cur.get('params')}")
+    params = dict(cur.get("params") or {})
+    params["pausedUntil"] = "2099-12-31"
+    after = api("/api/admin/core/strategies/RANGE_EXPIRY_CONDOR", "PUT", {"enabled": bool(cur.get("enabled")), "params": params})
+    print(f"  after:  enabled={after.get('enabled')} params={after.get('params')}")
+    try:
+        pos = api("/api/core/positions")
+        items = pos if isinstance(pos, list) else (pos or {}).get("positions") or []
+        print(f"  open paper positions now: {len(items)}")
+        for x in items[:10]:
+            print("     " + mask(json.dumps({k: x.get(k) for k in ('strategyId', 'status', 'enteredAt', 'legs')}, default=str))[:300])
+    except Exception as e:
+        print("  positions unavailable", mask(e)[:200])
+
+
+if "--pause-condor" in sys.argv:
+    safe(pause_condor)
+    print("\nDONE")
+    sys.exit(0)
 
 for f in (freshness, switches, logs, mcx, zerodha_status, holidays):
     safe(f)
