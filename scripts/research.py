@@ -621,6 +621,27 @@ def report(days=60):
             except Exception as e21:
                 print("   BACKTEST unavailable", e21)
             try:
+                # session-asymmetry experiment (record only): recompute since recording began, then the report
+                ev_ = call("POST", "/api/admin/research/session-ledger/evaluate?from=2026-12-01", timeout=900)
+                print(f"   SESSION LEDGER recomputed {len(ev_ or [])} days: " + ", ".join(f"{x.get('day')}:{x.get('rows', x.get('error'))}" for x in ev_ or [])[:600])
+                sl_ = call("GET", "/api/research/session-ledger", timeout=120)
+                print(f"   SL mode {sl_.get('mode')}")
+                print(f"   SL verdict {sl_.get('verdict')}")
+                print(f"   SL mechanism {sl_.get('mechanism')}")
+                print(f"   SL vix terciles {sl_.get('vixTerciles')}")
+                for k_, v_ in (sl_.get("variants") or {}).items():
+                    if not v_.get("sessions"):
+                        print(f"   SL {k_}: no sessions (missing {v_.get('missing')})")
+                        continue
+                    print(f"   SL {k_}: n {v_.get('sessions')} net {v_.get('net')} mean {v_.get('mean')} t {v_.get('t')} win {v_.get('win')}% "
+                          f"worst {v_.get('worstDay')} best {v_.get('bestDay')} dd {v_.get('maxDrawdown')} worstMark {v_.get('worstMark')} "
+                          f"mid {v_.get('meanAtMid')} charges {v_.get('meanCharges')} margin {v_.get('maxMargin')} futMargin {v_.get('maxFuturesMargin')} "
+                          f"futDays {v_.get('sessionsWithFutures')} | vix {v_.get('byVix')} | dte {v_.get('byDaysToExpiry')} | months {v_.get('byMonth')}")
+                print(f"   SL flags {sl_.get('flags')}")
+                print(f"   SL missing {sl_.get('missing')}")
+            except Exception as e22:
+                print("   SESSION LEDGER unavailable", e22)
+            try:
                 sb_ = call("GET", "/api/scoreboard", timeout=60)
                 rows_ = sb_.get("strategies") or []
                 for r_ in rows_ or []:
