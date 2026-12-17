@@ -25,7 +25,7 @@ subprocess.run(["systemctl", "daemon-reload"])
 subprocess.run(["systemctl", "restart", "stokr-lite"])
 for _ in range(60):
     time.sleep(3)
-    code = subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:8080/api/zerodha/status"],
+    code = subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:8081/api/zerodha/status"],
                           capture_output=True, text=True).stdout
     if code in ("200", "401", "403"):
         print("app is back up (HTTP " + code + ")"); break

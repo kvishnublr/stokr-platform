@@ -9,7 +9,7 @@ SSH="ssh -i $SSH_KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChec
 REMOTE_DIR=/tmp/stokr-research
 $SSH "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p $REMOTE_DIR"
 scp -i "$SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
-  scripts/research.py scripts/research_plan.json scripts/edge_study.py scripts/settlement_study.py scripts/mispricing_study.py scripts/quant_lab.py scripts/reversal_lab.py scripts/edge_lab.py scripts/ops_check.py scripts/sec_audit.py scripts/sec_leaked.json scripts/sec_fix.sh "${DEPLOY_USER}@${DEPLOY_HOST}:$REMOTE_DIR/"
+  scripts/research.py scripts/research_plan.json scripts/edge_study.py scripts/settlement_study.py scripts/mispricing_study.py scripts/quant_lab.py scripts/reversal_lab.py scripts/edge_lab.py scripts/ops_check.py scripts/sec_audit.py scripts/sec_leaked.json scripts/sec_fix.sh scripts/sec_harden.sh "${DEPLOY_USER}@${DEPLOY_HOST}:$REMOTE_DIR/"
 ARGS="$REMOTE_DIR/research_plan.json"
 if [ "${RESEARCH_MODE:-research}" = "report" ]; then
   ARGS="--report 90"
@@ -48,6 +48,7 @@ if [ "$MODE" = "rlab" ]; then python3 -u "$REMOTE_DIR/reversal_lab.py"; exit $?;
 if [ "$MODE" = "elab" ]; then python3 -u "$REMOTE_DIR/edge_lab.py"; exit $?; fi
 if [ "$MODE" = "secaudit" ]; then SVC_ENV="$ENV" python3 -u "$REMOTE_DIR/sec_audit.py" 2>&1 | sed -u -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g; s/\b([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\b/\1.x.x.x/g'; exit 0; fi
 if [ "$MODE" = "secfix" ]; then bash "$REMOTE_DIR/sec_fix.sh" 2>&1 | sed -u -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g; s/\b([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\b/\1.x.x.x/g'; exit 0; fi
+if [ "$MODE" = "secharden" ]; then bash "$REMOTE_DIR/sec_harden.sh" 2>&1 | sed -u -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g'; exit 0; fi
 ROW=$(psql -X -At -F '|' -c "select id, email from users where role='ADMIN' and coalesce(enabled, true) order by id limit 1" 2>/dev/null \
    || psql -X -At -F '|' -c "select id, email from users where role='ADMIN' order by id limit 1")
 export ADMIN_ID=${ROW%%|*} ADMIN_EMAIL=${ROW#*|}
