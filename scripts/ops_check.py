@@ -97,7 +97,7 @@ def logs():
         counts[key] = counts.get(key, 0) + 1
         sample.setdefault(key, mask(m.group(3))[:160])
     if not counts:
-        f = subprocess.run("ls -t $(find /opt /var/log -maxdepth 3 -name '*.log' -mmin -1440 2>/dev/null) 2>/dev/null | head -1",
+        f = subprocess.run("systemctl cat stokr-lite 2>/dev/null | sed -n 's/^StandardOutput=append://p' | head -1",
                            shell=True, capture_output=True, text=True).stdout.strip()
         if f:
             print(f"  journal has no app output; reading the most recent log file instead: {f.split('/')[-1]}")
