@@ -35,7 +35,7 @@ class DeltaStrangleTest {
         BacktestResult r = run(FakeMarket.Shape.RANGE, Map.of());
         assertTrue(r.trades().size() > 20, "trades " + r.trades().size() + " notes " + r.notes());
         for (ClosedTrade t : r.trades()) {
-            assertEquals(2, t.legs().size());
+            assertEquals(4, t.legs().size(), "protective wings are mandatory");
             assertTrue(Math.abs(((Number) t.meta().get("callDelta")).doubleValue()) <= 0.15 + 1e-9);
             assertTrue(Math.abs(((Number) t.meta().get("putDelta")).doubleValue()) <= 0.15 + 1e-9);
             assertTrue(Math.abs(((Number) t.meta().get("callDelta")).doubleValue()) > 0.05, "near, not far: " + t.meta());
@@ -59,5 +59,12 @@ class DeltaStrangleTest {
         for (ClosedTrade t : r.trades()) {
             assertEquals(4, t.legs().size());
         }
+    }
+
+    @Test
+    void wingsCannotBeSwitchedOff() {
+        BacktestResult r = run(FakeMarket.Shape.RANGE, Map.of("wingSteps", 0));
+        assertFalse(r.trades().isEmpty());
+        for (ClosedTrade t : r.trades()) assertEquals(4, t.legs().size(), "wingSteps 0 must still trade with wings");
     }
 }

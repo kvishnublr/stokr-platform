@@ -29,6 +29,8 @@ import java.util.Map;
 public final class DeltaStrangleStrategy implements Strategy {
 
     public static final String ID = "DELTA_STRANGLE";
+    /** Fewest strikes between a short leg and its protective wing; 0 (naked) is not allowed. */
+    static final int MIN_WING_STEPS = 2;
 
     private final List<String> underlyings;
     private final LocalTime entryTime;
@@ -64,7 +66,8 @@ public final class DeltaStrangleStrategy implements Strategy {
         stopCreditMultiple = r.num("stopCreditMultiple", 1.5);
         targetCreditFraction = r.num("targetCreditFraction", 0);
         minCreditPoints = r.num("minCreditPoints", 5);
-        wingSteps = Math.max(0, r.integer("wingSteps", 0));
+        // protective wings are mandatory: a naked strangle's loss on a spike has no floor
+        wingSteps = Math.max(MIN_WING_STEPS, r.integer("wingSteps", 8));
         maxLots = r.integer("maxLots", 1);
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("underlyings", underlyings);
@@ -158,10 +161,9 @@ public final class DeltaStrangleStrategy implements Strategy {
         }
         int lot = m.lotSize(u);
         double stopPerLot = credit * stopCreditMultiple * lot;
-        if (wingSteps > 0) {
-            stopPerLot = Math.min(stopPerLot, Math.max(1, wingSteps * step - credit) * lot);
-        }
-        int lots = ctx.risk().sizeFor(stopPerLot, maxLots);
+        double worstPerLot = Math.max(1, wingSteps * step - credit) * lot;   // stop jumped: the loss runs to the wing
+        stopPerLot = Math.min(stopPerLot, worstPerLot);
+        int lots = ctx.risk().sizeFor(stopPerLot, worstPerLot, maxLots);
         if (lots < 1) {
             ctx.note(ID, u + ": one lot risks " + Math.round(stopPerLot) + ", above the trade budget");
             doneToday = true;

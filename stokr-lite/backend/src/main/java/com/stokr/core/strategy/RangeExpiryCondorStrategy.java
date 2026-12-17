@@ -224,7 +224,7 @@ public final class RangeExpiryCondorStrategy implements Strategy, Explainable {
         double width = wingSteps * step;
         int lot = m.lotSize(u);
         double stopPerLot = credit * stopCreditMultiple * lot;
-        int lots = ctx.risk().sizeFor(stopPerLot, maxLots);
+        int lots = ctx.risk().sizeFor(stopPerLot, Math.max(1, width - credit) * lot, maxLots);   // worst case capped too
         double tol = strikeStopTolerancePct / 100;
         Map<String, Object> cand = new LinkedHashMap<>();
         cand.put("longPut", longPut);

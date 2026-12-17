@@ -182,7 +182,8 @@ public final class MonthlyCreditSpreadStrategy implements Strategy {
 
             int lot = m.lotSize(u);
             double maxLossPerLot = Math.min(credit * stopCreditMultiple, Math.max(1, width - credit)) * lot;
-            int lots = ctx.risk().sizeFor(maxLossPerLot, maxLots);
+            // held overnight for weeks: a gap can jump the stop, so the loss to the wing must fit the worst-case cap too
+        int lots = ctx.risk().sizeFor(maxLossPerLot, Math.max(1, width - credit) * lot, maxLots);
             if (lots < 1) continue;
             int qty = lots * lot;
             List<Leg> sized = legs.stream().map(l -> Leg.option(l.contract(), l.side(), qty)).toList();

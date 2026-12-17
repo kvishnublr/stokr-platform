@@ -131,6 +131,19 @@ public final class RiskManager {
         return null;
     }
 
+    /** The most a single trade may lose if a gap or a spike jumps its stop (e.g. straight through to the protective wing). */
+    public static final double WORST_CASE_CAP_PCT = 0.05;
+
+    /**
+     * Units that fit the trade budget at the stop AND keep the worst case (stop skipped, loss to the wing) within
+     * {@link #WORST_CASE_CAP_PCT} of capital; at most {@code max}, 0 if none.
+     */
+    public int sizeFor(double stopPerUnit, double worstPerUnit, int max) {
+        int n = sizeFor(stopPerUnit, max);
+        if (worstPerUnit > 0) n = Math.min(n, (int) Math.floor(WORST_CASE_CAP_PCT * config.capital() / worstPerUnit));
+        return Math.max(0, n);
+    }
+
     /** Units that fit the trade budget, at most {@code max}; 0 if none. */
     public int sizeFor(double riskPerUnit, int max) {
         if (riskPerUnit <= 0) return 0;
