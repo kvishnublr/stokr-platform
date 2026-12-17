@@ -52,11 +52,11 @@ for extra in ("ind_prs17082023.pdf", "ind_prs23082024.pdf", "ind_prs21022025.pdf
 want = []
 for n in sorted(names):
     m = re.match(r"ind_prs(\d{2})(\d{2})(\d{4})\.pdf", n)
-    if m and int(m.group(3)) >= 2019 and int(m.group(2)) in (1, 2, 3, 7, 8, 9):
+    if m and int(m.group(3)) >= 2019 and int(m.group(2)) in (2, 3, 8, 9):
         want.append((m.group(3) + m.group(2) + m.group(1), n))
 print(f"candidate review releases: {len(want)}")
 for key, n in sorted(want):
-    time.sleep(2)
+    time.sleep(1)
     b = fetch(BASE + "/Press_Release/" + n)
     if not b and n == "ind_prs23082024.pdf":
         b = fetch("https://nsearchives.nseindia.com/web/sites/default/files/2024-08/" + n)
@@ -64,7 +64,8 @@ for key, n in sorted(want):
         continue
     t = pdf_text(b)
     if not re.search(r"NIFTY\s*50|NIFTY\s*Next\s*50", t, re.I):
-        print(f"\n##### {n}: no NIFTY 50 / Next 50 section ({len(t)} chars)")
+        if not t.strip():
+            print(f"##### {n}: no text extracted")
         continue
     print(f"\n##### {n} ({len(t)} chars)")
     print(re.sub(r"[ \t]+", " ", t)[:9000])

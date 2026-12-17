@@ -41,7 +41,7 @@ jobs:
         run: bash scripts/ci_server_diagnose.sh
 
       - name: Research / enable (server API)
-        if: inputs.mode == 'research' || inputs.mode == 'enable' || inputs.mode == 'report' || inputs.mode == 'study' || inputs.mode == 'rotation' || inputs.mode == 'zerodha-login' || inputs.mode == 'settle' || inputs.mode == 'mstudy' || inputs.mode == 'qlab' || inputs.mode == 'rlab' || inputs.mode == 'elab' || inputs.mode == 'opscheck' || inputs.mode == 'pausecondor' || inputs.mode == 'gaplab' || inputs.mode == 'circuitlab' || inputs.mode == 'idxfetch' || inputs.mode == 'secaudit' || inputs.mode == 'secfix' || inputs.mode == 'secharden'
+        if: inputs.mode == 'research' || inputs.mode == 'enable' || inputs.mode == 'report' || inputs.mode == 'study' || inputs.mode == 'rotation' || inputs.mode == 'zerodha-login' || inputs.mode == 'settle' || inputs.mode == 'mstudy' || inputs.mode == 'qlab' || inputs.mode == 'rlab' || inputs.mode == 'elab' || inputs.mode == 'opscheck' || inputs.mode == 'pausecondor' || inputs.mode == 'gaplab' || inputs.mode == 'circuitlab' || inputs.mode == 'secaudit' || inputs.mode == 'secfix' || inputs.mode == 'secharden'
         timeout-minutes: 330
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -57,6 +57,10 @@ jobs:
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           NEW_ZERODHA_API_SECRET: ${{ secrets.NEW_ZERODHA_API_SECRET }}
         run: bash scripts/ci_set_zerodha_secret.sh
+
+      - name: Index review press releases (runs on the GitHub runner; public PDFs)
+        if: inputs.mode == 'idxfetch'
+        run: pip install -q pypdf && python3 -u scripts/index_changes_fetch.py
 
       - name: UI audit (live site, headless browser)
         if: inputs.mode == 'uiaudit'
