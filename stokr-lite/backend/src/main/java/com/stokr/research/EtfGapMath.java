@@ -143,6 +143,27 @@ public final class EtfGapMath {
         return r.get(r.size() / 2);
     }
 
+    /**
+     * Futures basis (added 17 Dec 2026, before any MCX data): a future trades at about spot * e^(r*T), so the ETF/future
+     * ratio rises by e^(r*days/365) as the contract ages, even with no mispricing. The previous day's baseline is
+     * rolled forward by the calendar days elapsed so ordinary basis decay is not counted as a gap.
+     */
+    public static final double DEFAULT_CARRY = 0.065;
+
+    public static double carryAdjust(double beta, double annualRate, long calendarDays) {
+        return beta * Math.exp(annualRate * calendarDays / 365.0);
+    }
+
+    /**
+     * Carry rate implied by two futures of the same metal: ln(farPrice / nearPrice) / years between their expiries.
+     * Falls back to DEFAULT_CARRY when it cannot be measured or is outside 0-15% a year.
+     */
+    public static double impliedCarry(double farOverNear, long daysBetweenExpiries) {
+        if (Double.isNaN(farOverNear) || farOverNear <= 0 || daysBetweenExpiries < 15) return DEFAULT_CARRY;
+        double r = Math.log(farOverNear) / (daysBetweenExpiries / 365.0);
+        return r >= 0 && r <= 0.15 ? r : DEFAULT_CARRY;
+    }
+
     public static double edgeLongB(Book a, Book b, double beta) {
         return Math.log(beta * a.bid() / b.ask()) * 1e4;
     }

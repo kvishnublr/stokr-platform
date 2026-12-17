@@ -148,4 +148,18 @@ class EtfGapMathTest {
         assertEquals(20 + 10 + 2.1 + 0.1 + 0.18 * 22.2, EtfGapMath.Venue.MCX_FUT.charges(100_000, false), 1e-9);
         assertTrue(EtfGapMath.roundTripBps(EtfGapMath.Venue.MCX_FUT, EtfGapMath.Venue.COMMODITY_ETF) > 0);
     }
+
+    @Test
+    void futuresBasisIsNotAGap() {
+        // far/near 1.0107 over 61 days -> ~6.4% a year
+        double r = EtfGapMath.impliedCarry(1.0107, 61);
+        assertEquals(Math.log(1.0107) / (61 / 365.0), r, 1e-12);
+        assertEquals(EtfGapMath.DEFAULT_CARRY, EtfGapMath.impliedCarry(Double.NaN, 61), 0);
+        assertEquals(EtfGapMath.DEFAULT_CARRY, EtfGapMath.impliedCarry(0.98, 61), 0);   // backwardation outside 0-15%: fallback
+        assertEquals(EtfGapMath.DEFAULT_CARRY, EtfGapMath.impliedCarry(1.01, 5), 0);    // expiries too close to measure
+        // over a weekend (3 days) at 6.5% the ETF/future ratio drifts up ~5.3 bps; the baseline must move with it
+        double b = EtfGapMath.carryAdjust(0.01, 0.065, 3);
+        assertEquals(0.065 * 3 / 365 * 1e4, Math.log(b / 0.01) * 1e4, 1e-9);
+        assertEquals(0.01, EtfGapMath.carryAdjust(0.01, 0.065, 0), 0);
+    }
 }

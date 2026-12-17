@@ -230,11 +230,16 @@ public class EtfGapRecorder {
         if (enabled && MarketCalendar.isTradingDay(LocalDate.now(MarketCalendar.IST)) && zerodha.ready()) checkPermissions();
     }
 
-    /** POST /margins/orders (computes margin, places nothing) for an MIS sell and buy of 1 unit of each ETF. */
+    /**
+     * POST /margins/orders (computes margin, places nothing) for an MIS sell and buy of 1 unit of each ETF and 1 lot of
+     * each recorded MCX contract. A pair counts as tradable only if its short leg passed this check that day.
+     */
     public List<Map<String, Object>> checkPermissions() {
         LocalDate day = LocalDate.now(MarketCalendar.IST);
         List<Map<String, Object>> out = new ArrayList<>();
-        for (String s : symbols()) {
+        List<String> check = new ArrayList<>(symbols());
+        check.addAll(mcxContracts(day));   // "MCX:..." — 1 lot, MIS (intraday, like the forced 15:19 exit)
+        for (String s : check) {
             for (String side : List.of("SELL", "BUY")) {
                 Map<String, Object> r = new LinkedHashMap<>();
                 r.put("symbol", s);
@@ -273,8 +278,9 @@ public class EtfGapRecorder {
         String token = zerodha.accessToken();
         if (token == null) throw new IllegalStateException("Zerodha is not connected");
         Map<String, Object> o = new LinkedHashMap<>();
-        o.put("exchange", "NSE");
-        o.put("tradingsymbol", symbol);
+        boolean mcx = symbol.startsWith("MCX:");
+        o.put("exchange", mcx ? "MCX" : "NSE");
+        o.put("tradingsymbol", mcx ? symbol.substring(4) : symbol);
         o.put("transaction_type", side);
         o.put("variety", "regular");
         o.put("product", product);
@@ -392,6 +398,7 @@ public class EtfGapRecorder {
                 String.class, Date.valueOf(day)));
         boolean checked = Boolean.TRUE.equals(jdbc.queryForObject("SELECT count(*) > 0 FROM etf_checks WHERE day=?", Boolean.class, Date.valueOf(day)));
         int events = 0, traded = 0;
+        Map<String, Object> carry = new LinkedHashMap<>();
         List<String[]> all = new ArrayList<>(pairs());
         MCX_PAIRS.forEach((base, etf) -> {
             String c = mcxContractFor(base, day, today.keySet(), before.keySet());
@@ -400,13 +407,24 @@ public class EtfGapRecorder {
         for (String[] p : all) {
             String pair = p[0] + ":" + p[1] + "/" + p[2];
             double beta = EtfGapMath.baseline(aligned(before, p[1], p[2]));
+            if (p[1].startsWith("MCX:") && prev != null && !Double.isNaN(beta)) {
+                // roll the ETF/future baseline forward by ordinary basis decay (carry implied by the next contract)
+                String near = p[1], base = p[0].substring(4);
+                String far = before.keySet().stream().filter(s -> s.startsWith("MCX:" + base) && contractMonthEnd(s) != null
+                        && contractMonthEnd(s).isAfter(contractMonthEnd(near))).min(Comparator.comparing(EtfGapRecorder::contractMonthEnd)).orElse(null);
+                double rate = far == null ? EtfGapMath.DEFAULT_CARRY : EtfGapMath.impliedCarry(EtfGapMath.baseline(aligned(before, near, far)),
+                        java.time.temporal.ChronoUnit.DAYS.between(contractMonthEnd(near), contractMonthEnd(far)));
+                long days = java.time.temporal.ChronoUnit.DAYS.between(prev, day);
+                beta = EtfGapMath.carryAdjust(beta, rate, days);
+                carry.put(p[0], Map.of("contract", near, "annualCarry", Math.round(rate * 1e4) / 1e4, "days", days));
+            }
             EtfGapMath.Venue vb = "NIFTY50".equals(p[0]) ? EtfGapMath.Venue.EQUITY_ETF : EtfGapMath.Venue.COMMODITY_ETF;
             EtfGapMath.Venue va = p[1].startsWith("MCX:") ? EtfGapMath.Venue.MCX_FUT : vb;
             List<Event> ev = EtfGapMath.day(aligned(today, p[1], p[2]), beta, va, vb);
             jdbc.update("DELETE FROM etf_gap_events WHERE day=? AND pair=?", Date.valueOf(day), pair);
             for (Event e : ev) {
                 String shortLeg = "LONG_B".equals(e.side()) ? p[1] : p[2];
-                Boolean sh = shortLeg.startsWith("MCX:") ? Boolean.TRUE : checked ? shortable.contains(shortLeg) : null;
+                Boolean sh = checked ? shortable.contains(shortLeg) : null;
                 jdbc.update("""
                         INSERT INTO etf_gap_events (day, pair, signal_ts, side, edge_bps, status, reason, entry_ts, exit_ts, qty_a, qty_b,
                           entry_a, entry_b, exit_a, exit_b, gross, charges, net, leg_move_bps, exit_reason, shortable, flags)
@@ -420,6 +438,7 @@ public class EtfGapRecorder {
             }
         }
         res.put("baselineDay", prev == null ? null : prev.toString());
+        res.put("mcxCarry", carry);
         res.put("signals", events);
         res.put("traded", traded);
         return res;
@@ -503,6 +522,20 @@ public class EtfGapRecorder {
                        count(*) FILTER (WHERE status IN ('STALE','ASYNC')) AS stale, count(*) FILTER (WHERE status='NOT_FILLABLE') AS not_fillable,
                        bool_and(shortable) AS short_ok
                 FROM etf_gap_events GROUP BY pair ORDER BY pair"""));
+        // broker margin of both legs of each simulated trade (MIS, that day's read-only margin check), against the Rs 2 lakh limit
+        out.put("capitalByPair", jdbc.queryForList("""
+                SELECT pair, count(*) AS trades, round(avg(cap)::numeric, 0) AS avg_margin, round(max(cap)::numeric, 0) AS max_margin,
+                       bool_and(cap <= 200000) AS fits_2_lakh, count(*) FILTER (WHERE cap IS NULL) AS margin_unknown
+                FROM (SELECT e.pair, e.qty_a * ca.margin + e.qty_b * cb.margin AS cap
+                      FROM etf_gap_events e
+                      LEFT JOIN etf_checks ca ON ca.day = e.day AND ca.product = 'MIS' AND ca.ok
+                           AND ca.symbol = split_part(substr(e.pair, strpos(e.pair, ':') + 1), '/', 1)
+                           AND ca.side = CASE WHEN e.side = 'LONG_B' THEN 'SELL' ELSE 'BUY' END
+                      LEFT JOIN etf_checks cb ON cb.day = e.day AND cb.product = 'MIS' AND cb.ok
+                           AND cb.symbol = split_part(substr(e.pair, strpos(e.pair, ':') + 1), '/', 2)
+                           AND cb.side = CASE WHEN e.side = 'LONG_B' THEN 'BUY' ELSE 'SELL' END
+                      WHERE e.status = 'TRADED') x
+                GROUP BY pair ORDER BY pair"""));
         out.put("permissions", jdbc.queryForList("""
                 SELECT symbol, side, ok, margin, leverage FROM etf_checks WHERE day = (SELECT max(day) FROM etf_checks) ORDER BY symbol, side"""));
         out.put("minutesPerDay", jdbc.queryForList("""
