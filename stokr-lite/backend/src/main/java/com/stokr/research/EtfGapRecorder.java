@@ -80,8 +80,9 @@ public class EtfGapRecorder {
     private final RestTemplate http = new RestTemplate();
     private final HttpClient web = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).followRedirects(HttpClient.Redirect.NORMAL).build();
 
-    @Value("${stokr.research.etf-gap.enabled:true}")
-    boolean enabled = true;
+    // Off since 17 Dec 2026: the 2-year candle backtest (scripts/gap_backtest.py) lost money on every pair; code and data kept.
+    @Value("${stokr.research.etf-gap.enabled:false}")
+    boolean enabled = false;
 
     public EtfGapRecorder(JdbcTemplate jdbc, KiteQuoteClient quotes, ZerodhaSession zerodha) {
         this.jdbc = jdbc;
