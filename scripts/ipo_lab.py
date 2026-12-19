@@ -33,9 +33,16 @@ def get(url, raw=False):
         try:
             r = urllib.request.urlopen(urllib.request.Request(url, headers=HDR), timeout=60).read()
             return r.decode() if raw else json.loads(r)
-        except Exception:
+        except Exception as e:
+            global LAST_ERR
+            LAST_ERR = f"{type(e).__name__} {getattr(e, 'code', '')} {str(e)[:80]}"
+            if getattr(e, "code", None) in (400, 403):
+                return None
             time.sleep(1 + i)
     return None
+
+
+LAST_ERR = ""
 
 
 def day_candles(token, frm, to):
@@ -67,7 +74,7 @@ to = date.today() - timedelta(days=1)
 frm = date(2021, 1, 1)
 data = {"NIFTYBEES": day_candles(tok["NIFTYBEES"], frm, to)}
 if len(data["NIFTYBEES"]) < 100:
-    print("Zerodha data not available (session expired?) - stopping instead of retrying every symbol"); raise SystemExit(0)
+    print("Zerodha data not available - stopping instead of retrying every symbol; last error:", LAST_ERR); raise SystemExit(0)
 print(f"NSE EQ symbols {len(eq)}; scanning 2021-01-01 .. {to}, keeping only new listings. RESEARCH ONLY.", flush=True)
 for i, s in enumerate(eq):
     b = day_candles(tok[s], frm, to)
