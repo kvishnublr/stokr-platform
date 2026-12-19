@@ -66,6 +66,8 @@ eq = [r["tradingsymbol"] for r in inst if r["segment"] == "NSE" and r["instrumen
 to = date.today() - timedelta(days=1)
 frm = date(2021, 1, 1)
 data = {"NIFTYBEES": day_candles(tok["NIFTYBEES"], frm, to)}
+if len(data["NIFTYBEES"]) < 100:
+    print("Zerodha data not available (session expired?) - stopping instead of retrying every symbol"); raise SystemExit(0)
 print(f"NSE EQ symbols {len(eq)}; scanning 2021-01-01 .. {to}, keeping only new listings. RESEARCH ONLY.", flush=True)
 for i, s in enumerate(eq):
     b = day_candles(tok[s], frm, to)
