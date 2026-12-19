@@ -70,8 +70,11 @@ public class PostDropLedger {
         int missing = 0, stored = 0;
         try {
             if (!zerodha.ready()) throw new IllegalStateException("Zerodha not connected");
+            // a manual run on a weekend/holiday must not record a universe for a day with no market (it showed as 219 missing bars)
+            for (LocalDate d : jdbc.queryForList("SELECT DISTINCT day FROM postdrop_universe WHERE day >= ?::date - 30", LocalDate.class, Date.valueOf(day)))
+                if (!MarketCalendar.isTradingDay(d)) jdbc.update("DELETE FROM postdrop_universe WHERE day = ?", Date.valueOf(d));
             // eligibility can only be recorded on the day itself (the list changes); never back-filled
-            if (day.equals(LocalDate.now(MarketCalendar.IST))) {
+            if (day.equals(LocalDate.now(MarketCalendar.IST)) && MarketCalendar.isTradingDay(day)) {
                 Set<String> names = instruments.stockFutures(day).stream().map(FuturesInstrument::name).collect(Collectors.toCollection(TreeSet::new));
                 jdbc.batchUpdate("INSERT INTO postdrop_universe (day, symbol) VALUES (?,?) ON CONFLICT DO NOTHING",
                         names.stream().map(s -> new Object[]{Date.valueOf(day), s}).toList());
