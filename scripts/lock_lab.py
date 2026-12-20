@@ -238,4 +238,53 @@ for r in q("select id, kind, strike, expiry, lots, entry_at, round(entry_net::nu
     print("  position " + " | ".join(r))
 for r in q("select description, detected_at, status, coalesce(seq_status,'-'), round(seq_net::numeric), lots_filled from mispricing_trades where detector='CONVERSION' order by detected_at desc limit 8"):
     print("  recent " + " | ".join(r)[:200])
+
+# ------------------------------------------------------------------ F reversal backtest with capital
+section("F. REVERSAL BACKTEST: every recorded live signal, filled LEG BY LEG, through a Rs 10 lakh paper account")
+print("  rules (same as the live paper book): one position per kind/strike/expiry, net after all charges >= Rs 800,")
+print("  capital per lot = Zerodha margin Rs 75,111 / 0.9 (liquid-ETF haircut) + 5% of notional as futures MTM cash,")
+print("  held to expiry (payoff locked at entry), capital freed after expiry. Only fills on recorded days 3-18 Dec 2026.")
+CAPR, MARGIN = 1_000_000, 75_111
+rows = q("""select detected_at, description, seq_status, coalesce(seq_lots, 0), coalesce(seq_net, 0), lots_filled, realized_net, status
+            from mispricing_trades where detector='CONVERSION' order by detected_at""")
+for label, use_seq in (("LEG-BY-LEG fills (realistic)", True), ("simultaneous fills after the delay (optimistic)", False)):
+    held, taken, skipped = {}, [], defaultdict(int)
+    for at, desc, sst, slots, snet, lf, rnet, stt in rows:
+        t = datetime.fromisoformat(at[:19]); p_ = desc.split()
+        if len(p_) < 3:
+            skipped["unreadable"] += 1; continue
+        kind, k, e = p_[0], int(float(p_[1])), date.fromisoformat(p_[2])
+        lots, net = (int(slots), float(snet)) if use_seq else (int(lf or 0), float(rnet or 0))
+        ok = (sst if use_seq else stt) in ("FILLED", "PARTIAL")
+        for key in [x for x, v in held.items() if t.date() > v[0]]:
+            del held[key]
+        if not ok or lots < 1:
+            skipped["not filled"] += 1; continue
+        if net < 800:
+            skipped["below Rs 800"] += 1; continue
+        key = (kind, k, e)
+        if key in held:
+            skipped["already held"] += 1; continue
+        per = MARGIN / 0.9 + 0.05 * k * LOT
+        free = CAPR - sum(v[1] for v in held.values())
+        fit = min(lots, int(free // per))
+        if fit < 1:
+            skipped["no capital"] += 1; continue
+        held[key] = (e, fit * per)
+        taken.append((t, kind, k, e, fit, net * fit / lots, fit * per))
+    if not taken:
+        print(f"  {label}: nothing taken {dict(skipped)}"); continue
+    tot = sum(x[5] for x in taken)
+    capdays = sum(x[6] * max(1, (x[3] - x[0].date()).days) for x in taken)
+    span = max(1, (max(x[3] for x in taken) - min(x[0].date() for x in taken)).days)
+    print(f"\n  {label}: positions {len(taken)} | locked Rs {tot:,.0f} | per position mean Rs {tot / len(taken):,.0f}"
+          f" min Rs {min(x[5] for x in taken):,.0f} | on capital actually tied {tot / capdays * 365 * 100:.1f}%/yr"
+          f" | on the whole Rs 10L over {span} days {tot / CAPR / span * 365 * 100:.1f}%/yr (+ ~6.5% if the Rs 10L sits in liquid ETF)")
+    print(f"     skipped: {dict(skipped)}")
+    byd = defaultdict(lambda: [0, 0.0])
+    for x in taken:
+        byd[x[0].date()][0] += 1; byd[x[0].date()][1] += x[5]
+    print("     by day: " + "  ".join(f"{d} n={v[0]} Rs {v[1]:,.0f}" for d, v in sorted(byd.items())))
+    for x in taken[:12]:
+        print(f"     {x[0]:%m-%d %H:%M} {x[1]} {x[2]} exp {x[3]} lots {x[4]} locked Rs {x[5]:,.0f} capital Rs {x[6]:,.0f}")
 print("\ndone")
