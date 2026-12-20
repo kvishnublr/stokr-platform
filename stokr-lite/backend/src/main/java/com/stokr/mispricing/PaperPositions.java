@@ -52,11 +52,11 @@ public class PaperPositions {
     double swapMinGain;
 
     /**
-     * Capital the reversal book may tie up (its slice of the plan), never more than the risk capital. Counted per position as
+     * Capital the reversal book may tie up (its own paper slice, independent of the core risk capital). Counted per position as
      * margin after the liquid-ETF haircut plus a 5% cash buffer for the futures' daily MTM ({@link PositionBook#capitalTied}).
      */
-    @Value("${stokr.mispricing.reversal-capital:500000}")
-    double reversalCapital = 500000;
+    @Value("${stokr.mispricing.reversal-capital:1000000}")
+    double reversalCapital = 1000000;
     /** A new reversal must lock at least this return a year on the capital it blocks (liquid funds pay about 6.5%). */
     @Value("${stokr.mispricing.min-annual-return:0.10}")
     double minAnnualReturn = 0.10;
@@ -89,9 +89,13 @@ public class PaperPositions {
         return open;
     }
 
+    /**
+     * The reversal book's own paper capital (Rs 10 lakh since 20 Dec 2026, user-approved). Was capped at the core risk
+     * capital (Rs 5 lakh), which one 2-lot position (~Rs 3.35 lakh tied with the ETF haircut and MTM buffer) nearly filled,
+     * so every later reversal was turned away. Kept separate so the option strategies' risk capital is unchanged.
+     */
     double capital() {
-        double risk = coreSettings.risk().capital();
-        return reversalCapital > 0 ? Math.min(risk, reversalCapital) : risk;
+        return reversalCapital > 0 ? reversalCapital : coreSettings.risk().capital();
     }
 
     /** Yearly return of locking {@code cashPerLot} on {@code marginPerLot} from {@code at} until 15:30 on expiry. */
