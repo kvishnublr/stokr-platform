@@ -222,11 +222,24 @@ def pause_condor():
         print("  positions unavailable", mask(e)[:200])
 
 
+def expiry_pairs():
+    section("7. EXPIRY-DAY CALL+PUT PAIR PAPER RECORDER (NIFTY Tue / SENSEX Thu)")
+    d = api("/api/research/expiry-pairs/status")
+    for k, v in (d or {}).items():
+        print(f"  {k}: {mask(json.dumps(v, default=str))[:300]}")
+    for r in rows("select ts, recorder, ok, items, missing, coalesce(error,'') from research_health where recorder like 'pairs-%' order by ts desc limit 6"):
+        print("  health " + " | ".join(r)[:300])
+    rep = api("/api/research/expiry-pairs")
+    for u in ("NIFTY", "SENSEX"):
+        m = (rep or {}).get(u) or {}
+        print(f"  {u}: expiry days {m.get('expiryDays')} pairs {m.get('pairs')} net Rs {m.get('totalNet')} worst {m.get('worstPair')} -> {m.get('verdict')}")
+
+
 if "--pause-condor" in sys.argv:
     safe(pause_condor)
     print("\nDONE")
     sys.exit(0)
 
-for f in (freshness, switches, logs, mcx, zerodha_status, holidays):
+for f in (freshness, switches, logs, mcx, zerodha_status, holidays, expiry_pairs):
     safe(f)
 print("\nDONE")

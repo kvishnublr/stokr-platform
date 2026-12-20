@@ -134,6 +134,11 @@ public class ExpiryWatchers {
         return r.body();
     }
 
+    /** Kite's instrument list of one exchange (fetched once a day and shared), for other expiry-day recorders. */
+    public String instruments(String exchange) throws Exception {
+        return csv(exchange);
+    }
+
     /** Options of {@code name} on {@code exchange} (NFO/BFO) expiring on {@code expiry}. */
     static List<Opt> parse(String csv, String name, String exchange, LocalDate expiry) {
         List<Opt> out = new ArrayList<>();

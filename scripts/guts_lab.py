@@ -111,3 +111,25 @@ else:
          and min(x["net"] for x in all_trades) >= -500 and len(traded) >= n / 2
     print(f"   VERDICT: {'PASS (paper only next; real money needs your approval)' if ok else 'REJECT'}")
 print("\ndone")
+
+# ---------------------------------------------------------------- live paper record (NIFTY Tuesdays + SENSEX Thursdays)
+print("\nLIVE PAPER RECORD (expiry_pair_trades, real ask depth, from 21 Dec 2026):")
+for u in ("NIFTY", "SENSEX"):
+    days = q(f"""select x.d, x.ok, x.bad, x.best, x.qual,
+                   (select count(*) from expiry_pair_trades t where t.underlying='{u}' and t.day=x.d),
+                   (select coalesce(sum(net),0) from expiry_pair_trades t where t.underlying='{u}' and t.day=x.d),
+                   (select count(*) from expiry_pair_trades t where t.underlying='{u}' and t.day=x.d and status='OPEN')
+                 from (select ts::date d, count(*) filter (where error is null) ok, count(*) filter (where error is not null) bad,
+                              max(best_edge) best, count(*) filter (where qualifying > 0) qual
+                       from expiry_pair_scans where underlying='{u}' group by 1) x order by 1""")
+    if not days:
+        print(f"   {u}: no expiry day scanned yet"); continue
+    tot = 0.0
+    for d, ok, bad, best, qual, n, net, op in days:
+        tot += float(net)
+        flag = "" if int(ok) >= 54 else f"  <-- ONLY {ok}/60 MINUTES SCANNED ({bad} errors)"
+        print(f"   {u} {d}: minutes {ok}/60, best edge {best} pts, minutes with a qualifying pair {qual}, pairs {n}, net Rs {float(net):,.0f}"
+              f"{' (' + str(op) + ' not settled yet)' if int(op) else ''}{flag}")
+    print(f"   {u}: {len(days)} expiry days, running total Rs {tot:,.0f} (verdict at 15 expiry days)")
+    for e in q(f"select ts, error from expiry_pair_scans where underlying='{u}' and error is not null order by ts desc limit 3"):
+        print(f"      last error {e[0]}: {e[1][:150]}")
