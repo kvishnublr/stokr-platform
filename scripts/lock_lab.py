@@ -227,4 +227,15 @@ for det, kind, st_, n, entry, ex, margin in q("""
     print(f"  positions {det:10s} {kind:12s} {st_:9s} n={n:>4} locked at entry Rs {entry:>9} realized Rs {ex:>9} max margin Rs {margin}")
 for det, ok in okD.items():
     print(f"  VERDICT {det}: {'CAPTURABLE on paper' if ok else 'NOT CAPTURABLE (edge disappears when legs are filled for real)'}")
+
+# ------------------------------------------------------------------ E diagnostic: why so few reversal positions
+section("E. REVERSAL PAPER BOOK DIAGNOSTIC (why only a few positions)")
+for r in q("""select day, status, coalesce(seq_status,'-'), count(*), round(sum(realized_net)::numeric), round(coalesce(sum(seq_net),0)::numeric),
+                     count(*) filter (where seq_net >= 800), count(distinct split_part(description, ' ', 2))
+              from mispricing_trades where detector='CONVERSION' group by 1,2,3 order by 1,2,3"""):
+    print("  " + " | ".join(r))
+for r in q("select id, kind, strike, expiry, lots, entry_at, round(entry_net::numeric), round(hold_cash::numeric), round(margin::numeric), status, source from mispricing_positions order by id"):
+    print("  position " + " | ".join(r))
+for r in q("select description, detected_at, status, coalesce(seq_status,'-'), round(seq_net::numeric), lots_filled from mispricing_trades where detector='CONVERSION' order by detected_at desc limit 8"):
+    print("  recent " + " | ".join(r)[:200])
 print("\ndone")
