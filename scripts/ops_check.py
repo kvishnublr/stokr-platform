@@ -237,6 +237,12 @@ def expiry_pairs():
                 print(f"     {k}: {mask(json.dumps(v, default=str))[:400]}")
         except Exception as e:
             print(f"  DRY RUN {u} failed: {mask(e)[:200]}")
+    try:
+        b = (api("/api/mispricing/positions") or {}).get("book") or {}
+        print(f"  REVERSAL paper book: capital Rs {b.get('capital')} used Rs {b.get('capitalUsed')} margin/lot Rs {b.get('marginPerLot')}"
+              f" ({b.get('marginSource')}), open positions {len(b.get('positions') or [])}")
+    except Exception as e:
+        print(f"  REVERSAL paper book unavailable: {mask(e)[:150]}")
     rep = api("/api/research/expiry-pairs")
     for u in ("NIFTY", "SENSEX", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"):
         m = (rep or {}).get(u) or {}
