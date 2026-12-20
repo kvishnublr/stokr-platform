@@ -114,7 +114,7 @@ print("\ndone")
 
 # ---------------------------------------------------------------- live paper record (NIFTY Tuesdays + SENSEX Thursdays)
 print("\nLIVE PAPER RECORD (expiry_pair_trades, real ask depth, from 21 Dec 2026):")
-for u in ("NIFTY", "SENSEX"):
+for u in ("NIFTY", "SENSEX", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"):
     days = q(f"""select x.d, x.ok, x.bad, x.best, x.qual,
                    (select count(*) from expiry_pair_trades t where t.underlying='{u}' and t.day=x.d),
                    (select coalesce(sum(net),0) from expiry_pair_trades t where t.underlying='{u}' and t.day=x.d),

@@ -44,12 +44,20 @@ import java.util.concurrent.TimeUnit;
 public class ExpiryPairBook {
 
     /** An index whose weekly options are watched: where they trade and how its own quote/close is read. */
-    record Spec(String name, String optionExchange, String indexInstrument, String indexToken, double minItm) {
+    record Spec(String name, String optionExchange, String indexInstrument, String indexToken, double minItmPoints, double minItmPct) {
+        /** How far in the money each leg must be: fixed points (NIFTY 100, SENSEX 300) or 0.4% of the index (monthly-only indices). */
+        double minItm(double spot) {
+            return Math.max(minItmPoints, minItmPct * spot);
+        }
     }
 
+    /** NIFTY weekly (Tue), SENSEX weekly (Thu); BANKNIFTY, FINNIFTY and MIDCPNIFTY expire monthly (added 20 Dec 2026). */
     static final List<Spec> SPECS = List.of(
-            new Spec("NIFTY", "NFO", "NSE:NIFTY 50", "256265", 100),
-            new Spec("SENSEX", "BFO", "BSE:SENSEX", "265", 300));
+            new Spec("NIFTY", "NFO", "NSE:NIFTY 50", "256265", 100, 0),
+            new Spec("SENSEX", "BFO", "BSE:SENSEX", "265", 300, 0),
+            new Spec("BANKNIFTY", "NFO", "NSE:NIFTY BANK", "260105", 0, 0.004),
+            new Spec("FINNIFTY", "NFO", "NSE:NIFTY FIN SERVICE", "257801", 0, 0.004),
+            new Spec("MIDCPNIFTY", "NFO", "NSE:NIFTY MID SELECT", "288009", 0, 0.004));
     static final LocalTime FROM = LocalTime.of(14, 30), TO = LocalTime.of(15, 29);
     static final int EXPECTED_SCANS = 60;
 
@@ -133,7 +141,10 @@ public class ExpiryPairBook {
             int a = attempts.merge(s.name(), 1, Integer::sum);
             try {
                 List<ExpiryWatchers.Opt> opts = options(s, now.toLocalDate());
-                if (!opts.isEmpty()) scan(s, now, opts, true);
+                if (!opts.isEmpty()) {
+                    scan(s, now, opts, true);
+                    Thread.sleep(400);   // several indices can expire the same day (last Tuesday): space the quote requests
+                }
                 lastScanned.put(s.name(), now);
             } catch (Exception e) {
                 log.warn("expiry pairs {} attempt {}: {}", s.name(), a, e.getMessage());
@@ -165,7 +176,7 @@ public class ExpiryPairBook {
         for (ExpiryWatchers.Opt o : opts) {
             boolean call = "CE".equals(o.type());
             double itm = call ? prev - o.strike() : o.strike() - prev;
-            if (itm >= s.minItm() * 0.5 && itm <= prev * 0.035) {
+            if (itm >= s.minItm(prev) * 0.5 && itm <= prev * 0.035) {
                 String k = s.optionExchange() + ":" + o.symbol();
                 inst.add(k);
                 bySym.put(k, o);
@@ -201,9 +212,9 @@ public class ExpiryPairBook {
         String bestPair = null;
         int qualifying = 0;
         for (PairMath.Leg c : calls) {
-            if (c.strike() > spot - s.minItm()) continue;
+            if (c.strike() > spot - s.minItm(spot)) continue;
             for (PairMath.Leg p : puts) {
-                if (p.strike() < spot + s.minItm()) continue;
+                if (p.strike() < spot + s.minItm(spot)) continue;
                 double e = (p.strike() - c.strike()) - c.asks().get(0).price() - p.asks().get(0).price();
                 if (e > best) {
                     best = e;
@@ -213,7 +224,7 @@ public class ExpiryPairBook {
                 if (!Double.isNaN(pc) && !Double.isNaN(pp) && PairMath.floorNet(k, c.strike(), p.strike(), pc, pp, lot) >= minNet) qualifying++;
             }
         }
-        List<PairMath.Pair> take = PairMath.select(spot, calls, puts, lot, s.minItm(), minNet, k, seen, cashPerDay - used[0]);
+        List<PairMath.Pair> take = PairMath.select(spot, calls, puts, lot, s.minItm(spot), minNet, k, seen, cashPerDay - used[0]);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("spot", spot);
         out.put("indexQuoteTime", its);

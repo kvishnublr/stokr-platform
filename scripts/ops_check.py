@@ -223,13 +223,13 @@ def pause_condor():
 
 
 def expiry_pairs():
-    section("7. EXPIRY-DAY CALL+PUT PAIR PAPER RECORDER (NIFTY Tue / SENSEX Thu)")
+    section("7. EXPIRY-DAY CALL+PUT PAIR PAPER RECORDER (NIFTY Tue, SENSEX Thu, BANKNIFTY/FINNIFTY/MIDCPNIFTY monthly)")
     d = api("/api/research/expiry-pairs/status")
     for k, v in (d or {}).items():
         print(f"  {k}: {mask(json.dumps(v, default=str))[:300]}")
     for r in rows("select ts, recorder, ok, items, missing, coalesce(error,'') from research_health where recorder like 'pairs-%' order by ts desc limit 6"):
         print("  health " + " | ".join(r)[:300])
-    for u in ("NIFTY", "SENSEX"):
+    for u in ("NIFTY", "SENSEX", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"):
         try:
             d = api(f"/api/admin/research/expiry-pairs/dry-run?index={u}", "POST")
             print(f"  DRY RUN {u} (read-only, next expiry, nothing stored):")
@@ -238,7 +238,7 @@ def expiry_pairs():
         except Exception as e:
             print(f"  DRY RUN {u} failed: {mask(e)[:200]}")
     rep = api("/api/research/expiry-pairs")
-    for u in ("NIFTY", "SENSEX"):
+    for u in ("NIFTY", "SENSEX", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY"):
         m = (rep or {}).get(u) or {}
         print(f"  {u}: expiry days {m.get('expiryDays')} pairs {m.get('pairs')} net Rs {m.get('totalNet')} worst {m.get('worstPair')} -> {m.get('verdict')}")
 

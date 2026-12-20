@@ -9,7 +9,7 @@ SSH="ssh -i $SSH_KEY -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChec
 REMOTE_DIR=/tmp/stokr-research
 $SSH "${DEPLOY_USER}@${DEPLOY_HOST}" "mkdir -p $REMOTE_DIR"
 scp -i "$SSH_KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
-  scripts/research.py scripts/research_plan.json scripts/edge_study.py scripts/settlement_study.py scripts/mispricing_study.py scripts/quant_lab.py scripts/reversal_lab.py scripts/edge_lab.py scripts/ops_check.py scripts/sec_audit.py scripts/sec_leaked.json scripts/sec_fix.sh scripts/sec_harden.sh scripts/gap_backtest.py scripts/circuit_lab.py scripts/index_changes_fetch.py scripts/index_lab.py scripts/index_events.json scripts/ipo_lab.py scripts/guts_lab.py scripts/batch1_lab.py "${DEPLOY_USER}@${DEPLOY_HOST}:$REMOTE_DIR/"
+  scripts/research.py scripts/research_plan.json scripts/edge_study.py scripts/settlement_study.py scripts/mispricing_study.py scripts/quant_lab.py scripts/reversal_lab.py scripts/edge_lab.py scripts/ops_check.py scripts/sec_audit.py scripts/sec_leaked.json scripts/sec_fix.sh scripts/sec_harden.sh scripts/gap_backtest.py scripts/circuit_lab.py scripts/index_changes_fetch.py scripts/index_lab.py scripts/index_events.json scripts/ipo_lab.py scripts/guts_lab.py scripts/batch1_lab.py scripts/lock_lab.py "${DEPLOY_USER}@${DEPLOY_HOST}:$REMOTE_DIR/"
 ARGS="$REMOTE_DIR/research_plan.json"
 if [ "${RESEARCH_MODE:-research}" = "report" ]; then
   ARGS="--report 90"
@@ -48,6 +48,7 @@ if [ "$MODE" = "rlab" ]; then python3 -u "$REMOTE_DIR/reversal_lab.py"; exit $?;
 if [ "$MODE" = "elab" ]; then python3 -u "$REMOTE_DIR/edge_lab.py"; exit $?; fi
 if [ "$MODE" = "gutslab" ]; then python3 -u "$REMOTE_DIR/guts_lab.py"; exit $?; fi
 if [ "$MODE" = "b1lab" ]; then python3 -u "$REMOTE_DIR/batch1_lab.py"; exit $?; fi
+if [ "$MODE" = "locklab" ]; then python3 -u "$REMOTE_DIR/lock_lab.py"; exit $?; fi
 if [ "$MODE" = "gaplab" ]; then SVC_ENV="$ENV" python3 -u "$REMOTE_DIR/gap_backtest.py" 2>&1 | sed -u -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g'; exit 0; fi
 if [ "$MODE" = "ipolab" ]; then SVC_ENV="$ENV" python3 -u "$REMOTE_DIR/ipo_lab.py" 2>&1 | sed -u -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g'; exit 0; fi
 if [ "$MODE" = "indexlab" ]; then SVC_ENV="$ENV" python3 -u "$REMOTE_DIR/index_lab.py" 2>&1 | sed -u -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g'; exit 0; fi
