@@ -229,6 +229,14 @@ def expiry_pairs():
         print(f"  {k}: {mask(json.dumps(v, default=str))[:300]}")
     for r in rows("select ts, recorder, ok, items, missing, coalesce(error,'') from research_health where recorder like 'pairs-%' order by ts desc limit 6"):
         print("  health " + " | ".join(r)[:300])
+    for u in ("NIFTY", "SENSEX"):
+        try:
+            d = api(f"/api/admin/research/expiry-pairs/dry-run?index={u}", "POST")
+            print(f"  DRY RUN {u} (read-only, next expiry, nothing stored):")
+            for k, v in (d or {}).items():
+                print(f"     {k}: {mask(json.dumps(v, default=str))[:400]}")
+        except Exception as e:
+            print(f"  DRY RUN {u} failed: {mask(e)[:200]}")
     rep = api("/api/research/expiry-pairs")
     for u in ("NIFTY", "SENSEX"):
         m = (rep or {}).get(u) or {}

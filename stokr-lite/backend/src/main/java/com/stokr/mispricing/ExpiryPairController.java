@@ -27,6 +27,11 @@ public class ExpiryPairController {
         return book.status();
     }
 
+    @PostMapping("/api/admin/research/expiry-pairs/dry-run")
+    public Map<String, Object> dryRun(@RequestParam String index) {
+        return book.dryRun(index);
+    }
+
     @PostMapping("/api/admin/research/expiry-pairs/settle")
     public Map<String, Object> settle(@RequestParam(required = false) String day) {
         return book.settle(day == null ? LocalDate.now(MarketCalendar.IST) : LocalDate.parse(day));

@@ -80,10 +80,15 @@ public final class PairMath {
         return k.option(true, callPrice, lot) + k.option(true, putPrice, lot);
     }
 
-    /** Net rupees at settlement {@code s}, after entry charges and exercise STT on each leg that ends in the money. */
+    /**
+     * Net rupees at settlement {@code s}, after entry charges, exercise STT on each leg that ends in the money, and (to stay
+     * conservative) one brokerage order plus GST per exercised leg.
+     */
     public static double settledNet(OptionCosts k, double s, int k1, int k2, double callPrice, double putPrice, int lot) {
         double ic = Math.max(0, s - k1), ip = Math.max(0, k2 - s);
-        return (ic + ip - callPrice - putPrice) * lot - entryCosts(k, callPrice, putPrice, lot) - k.exercise(ic, lot) - k.exercise(ip, lot);
+        double exerciseOrders = ((ic > 0 ? 1 : 0) + (ip > 0 ? 1 : 0)) * k.brokeragePerOrder() * (1 + k.gst());
+        return (ic + ip - callPrice - putPrice) * lot - entryCosts(k, callPrice, putPrice, lot) - k.exercise(ic, lot) - k.exercise(ip, lot)
+                - exerciseOrders;
     }
 
     /** Net if the index settles anywhere between the strikes (the pair's floor). */

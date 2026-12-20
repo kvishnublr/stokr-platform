@@ -69,4 +69,36 @@ class PairMathTest {
         // 7 points of edge on a 20-unit lot (Rs 140 before charges) is below the Rs 100 floor after charges
         assertTrue(PairMath.select(spot, calls, List.of(leg(85400, "PE", 392, 100)), 20, 300, 100, K, new HashSet<>(), 200000).isEmpty());
     }
+
+    @Test
+    void parsesKiteDepthAndDropsLegsWithoutBidOrAsk() throws Exception {
+        com.fasterxml.jackson.databind.ObjectMapper om = new com.fasterxml.jackson.databind.ObjectMapper();
+        ExpiryWatchers.Opt o = new ExpiryWatchers.Opt("NIFTY26D2225750CE", 25750, "CE", 65, 1L);
+        String q = "{\"last_price\":151,\"depth\":{\"buy\":[{\"price\":149.5,\"quantity\":65,\"orders\":1}],"
+                + "\"sell\":[{\"price\":150,\"quantity\":30,\"orders\":1},{\"price\":150.5,\"quantity\":75,\"orders\":2},"
+                + "{\"price\":0,\"quantity\":0,\"orders\":0}]}}";
+        PairMath.Leg l = ExpiryPairBook.leg(o, om.readTree(q));
+        assertNotNull(l);
+        assertEquals(2, l.asks().size());
+        assertEquals((150 * 30 + 150.5 * 35) / 65.0, PairMath.fill(l.asks(), 65), 1e-9);
+        String noBid = "{\"depth\":{\"buy\":[{\"price\":0,\"quantity\":0}],\"sell\":[{\"price\":150,\"quantity\":65}]}}";
+        assertNull(ExpiryPairBook.leg(o, om.readTree(noBid)));
+        assertNull(ExpiryPairBook.leg(o, om.readTree("{\"depth\":{}}")));
+    }
+
+    @Test
+    void exercisedLegsPayBrokerageToo() {
+        // both legs in the money at settlement: two exercise orders (Rs 20 + GST each) are charged
+        double between = PairMath.settledNet(K, 25900, 25750, 26050, 150, 143.25, 65);
+        double viaParts = (300 - 293.25) * 65 - PairMath.entryCosts(K, 150, 143.25, 65) - K.exercise(300, 65) - 2 * 23.6;
+        assertEquals(viaParts, between, 1e-6);
+    }
+
+    @Test
+    void readsKiteQuoteTimestamps() {
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 22, 14, 31, 2), ExpiryPairBook.quoteTime("2026-12-22 14:31:02"));
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 22, 14, 31, 2), ExpiryPairBook.quoteTime("2026-12-22T14:31:02+05:30"));
+        assertNull(ExpiryPairBook.quoteTime(""));
+        assertNull(ExpiryPairBook.quoteTime("garbage-garbage-garbage"));
+    }
 }

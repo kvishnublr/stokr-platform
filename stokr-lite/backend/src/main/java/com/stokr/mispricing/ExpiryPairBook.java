@@ -61,6 +61,9 @@ public class ExpiryPairBook {
     private final Map<String, List<ExpiryWatchers.Opt>> optionsToday = new HashMap<>();
     private LocalDate optionsDay;
     private final Map<String, LocalDateTime> lastScanned = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, LocalDateTime> attemptMinute = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Integer> attempts = new java.util.concurrent.ConcurrentHashMap<>();
+    static final java.time.format.DateTimeFormatter KITE_TS = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread th = new Thread(r, "expiry-pairs");
         th.setDaemon(true);
@@ -123,20 +126,32 @@ public class ExpiryPairBook {
         if (t.isBefore(FROM) || t.isAfter(TO) || !MarketCalendar.isTradingDay(now.toLocalDate())) return;
         for (Spec s : SPECS) {
             if (now.equals(lastScanned.get(s.name()))) continue;
-            lastScanned.put(s.name(), now);
+            if (!now.equals(attemptMinute.get(s.name()))) {
+                attemptMinute.put(s.name(), now);
+                attempts.put(s.name(), 0);
+            }
+            int a = attempts.merge(s.name(), 1, Integer::sum);
             try {
-                if (!options(s, now.toLocalDate()).isEmpty()) scan(s, now);
+                List<ExpiryWatchers.Opt> opts = options(s, now.toLocalDate());
+                if (!opts.isEmpty()) scan(s, now, opts, true);
+                lastScanned.put(s.name(), now);
             } catch (Exception e) {
-                log.warn("expiry pairs {}: {}", s.name(), e.getMessage());
-                scanRow(now, s.name(), null, 0, 0, null, null, 0, 0, String.valueOf(e.getMessage()));
+                log.warn("expiry pairs {} attempt {}: {}", s.name(), a, e.getMessage());
+                // retried on the next 10-second tick; recorded as a failed minute only after the last try of the minute
+                if (a >= 4 || LocalDateTime.now(MarketCalendar.IST).getSecond() >= 45) {
+                    scanRow(now, s.name(), null, 0, 0, null, null, 0, 0, String.valueOf(e.getMessage()));
+                    lastScanned.put(s.name(), now);
+                }
             }
         }
     }
 
-    /** One minute for one index: quote, record the minute, record any pairs the rules buy. */
-    Map<String, Object> scan(Spec s, LocalDateTime now) throws Exception {
+    /**
+     * One minute for one index: quote, record the minute, record any pairs the rules buy. With {@code write} false (the
+     * admin dry run) nothing is stored and the pairs it would buy are returned instead.
+     */
+    Map<String, Object> scan(Spec s, LocalDateTime now, List<ExpiryWatchers.Opt> opts, boolean write) throws Exception {
         LocalDate today = now.toLocalDate();
-        List<ExpiryWatchers.Opt> opts = options(s, today);
         Double prev = lastSpot.get(s.name());
         if (prev == null) {
             JsonNode iq = quote(List.of(s.indexInstrument())).get(s.indexInstrument());
@@ -160,22 +175,19 @@ public class ExpiryPairBook {
         JsonNode iq = q.get(s.indexInstrument());
         double spot = iq == null ? 0 : iq.path("last_price").asDouble();
         if (spot <= 0) throw new IllegalStateException("no index quote");
-        lastSpot.put(s.name(), spot);
+        String its = iq.path("timestamp").asText("");
+        LocalDateTime quoteAt = quoteTime(its);
+        if (write) {
+            // a frozen feed must not produce pairs: the index quote must be from the last 3 minutes
+            if (quoteAt == null || quoteAt.isBefore(now.minusMinutes(3))) throw new IllegalStateException("stale index quote (" + its + ")");
+            lastSpot.put(s.name(), spot);
+        }
         List<PairMath.Leg> calls = new ArrayList<>(), puts = new ArrayList<>();
         int lot = opts.get(0).lot();
         q.forEach((k, v) -> {
             ExpiryWatchers.Opt o = bySym.get(k);
-            if (o == null) return;
-            List<PairMath.Level> asks = new ArrayList<>();
-            for (JsonNode l : v.path("depth").path("sell")) {
-                double p = l.path("price").asDouble();
-                long n = l.path("quantity").asLong();
-                if (p > 0 && n > 0) asks.add(new PairMath.Level(p, n));
-            }
-            JsonNode buy = v.path("depth").path("buy");
-            boolean hasBid = buy.isArray() && buy.size() > 0 && buy.get(0).path("price").asDouble() > 0;
-            if (asks.isEmpty() || !hasBid) return;
-            (("CE".equals(o.type())) ? calls : puts).add(new PairMath.Leg(o.symbol(), o.strike(), o.type(), asks));
+            PairMath.Leg l = o == null ? null : leg(o, v);
+            if (l != null) (("CE".equals(o.type())) ? calls : puts).add(l);
         });
         Set<String> seen = new HashSet<>();
         double[] used = {0};
@@ -202,6 +214,26 @@ public class ExpiryPairBook {
             }
         }
         List<PairMath.Pair> take = PairMath.select(spot, calls, puts, lot, s.minItm(), minNet, k, seen, cashPerDay - used[0]);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("spot", spot);
+        out.put("indexQuoteTime", its);
+        out.put("indexQuoteTimeParsed", String.valueOf(quoteAt));
+        out.put("optionsQuoted", bySym.size());
+        out.put("quotesReturned", q.size() - (iq == null ? 0 : 1));
+        out.put("calls", calls.size());
+        out.put("puts", puts.size());
+        out.put("bestEdgePoints", Double.isInfinite(best) ? null : best);
+        out.put("bestPair", bestPair);
+        out.put("qualifying", qualifying);
+        out.put("taken", take.size());
+        if (!write) {
+            List<String> would = new ArrayList<>();
+            for (PairMath.Pair x : take)
+                would.add(String.format("C%d @%.2f + P%d @%.2f gap %d edge %.2f pts floor net Rs %.0f cash Rs %.0f", x.call().strike(), x.callPrice(),
+                        x.put().strike(), x.putPrice(), x.gap(), x.edgePoints(), x.expectedNet(), x.cash()));
+            out.put("wouldBuy", would);
+            return out;
+        }
         for (PairMath.Pair x : take) {
             jdbc.update("""
                     INSERT INTO expiry_pair_trades (day, underlying, entered_at, call_symbol, put_symbol, call_strike, put_strike, lot, spot,
@@ -213,13 +245,59 @@ public class ExpiryPairBook {
         }
         scanRow(now, s.name(), spot, calls.size(), puts.size(), Double.isInfinite(best) ? null : best, bestPair, qualifying, take.size(), null);
         if (!take.isEmpty()) log.info("expiry pairs {}: {} paper pair(s) at {}", s.name(), take.size(), now.toLocalTime());
+        return out;
+    }
+
+    /** Kite's quote timestamp ("2026-12-22 14:31:02", or ISO with a T); null when missing or unreadable. */
+    static LocalDateTime quoteTime(String ts) {
+        try {
+            return ts == null || ts.length() < 19 ? null : LocalDateTime.parse(ts.substring(0, 19).replace('T', ' '), KITE_TS);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** A leg from one Kite full quote: its sell-side depth (best first); null without an ask or without a bid. */
+    static PairMath.Leg leg(ExpiryWatchers.Opt o, JsonNode quote) {
+        List<PairMath.Level> asks = new ArrayList<>();
+        for (JsonNode l : quote.path("depth").path("sell")) {
+            double p = l.path("price").asDouble();
+            long n = l.path("quantity").asLong();
+            if (p > 0 && n > 0) asks.add(new PairMath.Level(p, n));
+        }
+        JsonNode buy = quote.path("depth").path("buy");
+        boolean hasBid = buy.isArray() && buy.size() > 0 && buy.get(0).path("price").asDouble() > 0;
+        return asks.isEmpty() || !hasBid ? null : new PairMath.Leg(o.symbol(), o.strike(), o.type(), asks);
+    }
+
+    /**
+     * Admin dry run, read-only: the whole live path for the index's NEXT expiry (instrument list, quotes, depth, pair
+     * rules) without storing anything, plus a settlement-close fetch for the last trading day.
+     */
+    public Map<String, Object> dryRun(String index) {
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("spot", spot);
-        out.put("calls", calls.size());
-        out.put("puts", puts.size());
-        out.put("bestEdgePoints", Double.isInfinite(best) ? null : best);
-        out.put("qualifying", qualifying);
-        out.put("taken", take.size());
+        Spec s = SPECS.stream().filter(x -> x.name().equalsIgnoreCase(index)).findFirst().orElse(null);
+        if (s == null) return Map.of("error", "unknown index " + index);
+        LocalDate today = LocalDate.now(MarketCalendar.IST);
+        try {
+            String csv = watchers.instruments(s.optionExchange());
+            List<ExpiryWatchers.Opt> opts = List.of();
+            LocalDate exp = null;
+            for (int i = 0; i < 15 && opts.isEmpty(); i++) {
+                exp = today.plusDays(i);
+                opts = ExpiryWatchers.parse(csv, s.name(), s.optionExchange(), exp);
+            }
+            if (opts.isEmpty()) return Map.of("error", "no expiry in the next 15 days in Kite's list");
+            out.put("expiry", exp + " " + exp.getDayOfWeek());
+            out.put("optionsListed", opts.size());
+            out.put("lot", opts.get(0).lot());
+            out.putAll(scan(s, LocalDateTime.now(MarketCalendar.IST).truncatedTo(ChronoUnit.MINUTES), opts, false));
+        } catch (Exception e) {
+            out.put("error", String.valueOf(e.getMessage()));
+        }
+        LocalDate last = today.minusDays(1);
+        while (!MarketCalendar.isTradingDay(last)) last = last.minusDays(1);
+        out.put("settlementCloseCheck", last + " official close " + officialClose(s, last));
         return out;
     }
 
