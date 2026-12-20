@@ -204,4 +204,27 @@ if g:
     print("  reversal gap (points, executable before charges; ~15 points covers a reversal's charges):")
     print("     " + "  ".join(f"{d} max {mx} min>=15:{n15}" for d, n, avg, mx, n15 in g))
 print(f"  VERDICT conversions/reversals/live boxes: {'PASS for paper' if okC else 'REJECT'}")
+
+# ------------------------------------------------------------------ D realistic fills
+section("D. CAN THEY ACTUALLY BE CAUGHT? The monitor's own paper executions (rule fixed 20 Dec before looking)")
+print("  rule: realistic only if the LEG-BY-LEG fill (each leg at its own live price and size, a delay apart) nets > 0 in total,")
+print("        is positive on >= 5 different days, and its median per trade is > 0; otherwise the signal is not capturable.")
+okD = {}
+for det, n, days, st_, exp_, real, seqn, seqpos, seqdays, seqmed, leg in q("""
+        select detector, count(*), count(distinct day), string_agg(distinct status, ','),
+               round(sum(expected_net)::numeric), round(sum(realized_net)::numeric),
+               round(coalesce(sum(seq_net), 0)::numeric), count(*) filter (where seq_net > 0),
+               count(distinct day) filter (where seq_net > 0),
+               round(coalesce(percentile_cont(0.5) within group (order by seq_net), 0)::numeric),
+               round(coalesce(sum(seq_legging), 0)::numeric)
+        from mispricing_trades group by 1 order by 2 desc"""):
+    print(f"  {det:12s} executions {n:>6} on {days:>3} days | expected at detection Rs {exp_:>10} | after the delay Rs {real:>10}"
+          f" | LEG-BY-LEG Rs {seqn:>10} (positive {seqpos}, on {seqdays} days, median Rs {seqmed}, legging loss Rs {leg})")
+    okD[det] = float(seqn) > 0 and int(seqdays) >= 5 and float(seqmed) > 0
+for det, kind, st_, n, entry, ex, margin in q("""
+        select detector, kind, status, count(*), round(sum(entry_net)::numeric), round(coalesce(sum(exit_net), 0)::numeric),
+               round(max(margin)::numeric) from mispricing_positions group by 1, 2, 3 order by 1, 2, 3"""):
+    print(f"  positions {det:10s} {kind:12s} {st_:9s} n={n:>4} locked at entry Rs {entry:>9} realized Rs {ex:>9} max margin Rs {margin}")
+for det, ok in okD.items():
+    print(f"  VERDICT {det}: {'CAPTURABLE on paper' if ok else 'NOT CAPTURABLE (edge disappears when legs are filled for real)'}")
 print("\ndone")
