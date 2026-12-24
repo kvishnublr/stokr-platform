@@ -120,6 +120,17 @@ public class ExpiryBook {
     /** Off since 15 Dec 2026: the edge after the realism filters was a few hundred rupees a day against ~9k at risk per trade. */
     @Value("${stokr.mispricing.expiry-book.enabled:false}")
     boolean enabled = false;
+    /** Indices whose book trades on paper even while the global switch is off (24 Dec 2026: SENSEX back on, strict rules). */
+    @Value("${stokr.mispricing.expiry-book.on-for:SENSEX}")
+    String onFor = "SENSEX";
+
+    /** Whether the book for {@code u} trades (on paper); otherwise it only records what it would have done. */
+    boolean on(String u) {
+        if (enabled) return true;
+        if (u == null || onFor == null) return false;
+        for (String x : onFor.split(",")) if (x.trim().equalsIgnoreCase(u)) return true;
+        return false;
+    }
     @Value("${stokr.mispricing.expiry-book.capital:200000}")
     double capital = 200000;
     @Value("${stokr.mispricing.expiry-book.from:15:10}")
@@ -137,8 +148,8 @@ public class ExpiryBook {
     @Value("${stokr.mispricing.expiry-book.worst-case-range:200}")
     double worstCaseRange = 200;
     /** When true the rupee cap applies over ±3 sd of the remaining settlement average (the realistic range) instead of the fixed ±worstCaseRange. */
-    @Value("${stokr.mispricing.expiry-book.plausible-range:true}")
-    boolean plausibleRange = true;
+    @Value("${stokr.mispricing.expiry-book.plausible-range:false}")
+    boolean plausibleRange = false;   // strict (the user's option A): the fixed ±worstCaseRange
     /** Options must be in the money at the projected settlement by at least this share of the index (0.1% ~ 26 NIFTY points). */
     /**
      * A skipped option is looked at again after this many seconds. Was "first sighting only": an option skipped at 15:10:00
@@ -190,8 +201,8 @@ public class ExpiryBook {
      * 18 options of which 12 won (+2.5k per lot in total), mostly expensive deep in-the-money ones where 2% of the price is
      * several points; the 3x-spread rule, which did block losers, stays.
      */
-    @Value("${stokr.mispricing.expiry-book.min-edge-pct:0.01}")
-    double minEdgePct = 0.01;
+    @Value("${stokr.mispricing.expiry-book.min-edge-pct:0.02}")
+    double minEdgePct = 0.02;         // strict (the user's option A), back from 1% on 24 Dec 2026
 
     /** The realistic screen (version F): spread and quote-age filters, edge 3x the spread and {@code minEdgePct} of the price, half the depth. */
     ExpiryRealism.Strict strict() {
@@ -206,7 +217,7 @@ public class ExpiryBook {
 
     /** Called by the monitor for every filled settlement-window paper trade, with the book it was bought from. */
     public synchronized void offer(Candidate c, ExpiryRealism.Market market, OptionCosts k) {
-        if (!enabled) return;
+        if (!on("NIFTY")) return;
         try {
             process("NIFTY", c, market, k, "", true);
         } catch (Exception e) {
@@ -267,7 +278,7 @@ public class ExpiryBook {
             dec = decide(r, st, use, k);
             if (dec == null) return;
         }
-        if (!enabled && live) {
+        if (!on(u) && live) {
             String would = dec.lots() > 0 ? "would buy " + dec.lots() + " lots: " + dec.note() : dec.note();
             dec = new Decision("SKIPPED", 0, 0, 0, String.format("book off · ask %.2f, spread %.2f · ", market.ask(), market.spread()) + would);
         }
@@ -890,7 +901,7 @@ public class ExpiryBook {
         Map<String, Object> out = new LinkedHashMap<>();
         Rules r = rules();
         Map<String, Object> rules = new LinkedHashMap<>();
-        rules.put("enabled", enabled);
+        rules.put("enabled", on(u));
         rules.put("window", r.from() + "-" + r.to());
         rules.put("capital", r.capital());
         rules.put("maxPerPoint", r.maxPerPoint());

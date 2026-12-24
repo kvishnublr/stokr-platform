@@ -41,6 +41,8 @@ public class Scoreboard {
 
     @org.springframework.beans.factory.annotation.Value("${stokr.mispricing.expiry-book.enabled:false}")
     boolean expiryBookEnabled = false;
+    @org.springframework.beans.factory.annotation.Value("${stokr.mispricing.expiry-book.on-for:SENSEX}")
+    String expiryBookOnFor = "SENSEX";
 
     /** The evidence and the verdict for one strategy. */
     public record Gate(String rule, int have, int need, String unit) {
@@ -168,7 +170,9 @@ public class Scoreboard {
         boolean pass = net > 0 && winDays * 3 >= traded * 2;
         boolean stuck = observed >= 2 && traded == 0;
         judge(m, observed > 0, stuck, g, pass, stuck ? observed + " expiry days watched, nothing passed the live filters (the replay did trade): see the filter audit." : null);
-        if (!expiryBookEnabled) {
+        boolean onForU = expiryBookOnFor != null && java.util.Arrays.stream(expiryBookOnFor.split(",")).anyMatch(x -> x.trim().equalsIgnoreCase(u));
+        if (onForU) m.put("why", "Back on for " + u + " from 24 Dec 2026 on paper with the strict rules (fixed ±200-point worst-case guard, 2% minimum edge, in-the-money only).");
+        if (!expiryBookEnabled && !onForU) {
             m.put("verdict", "RETIRED");
             m.put("why", "Switched off 15 Dec 2026: replays of 8, 10 and 15 Dec made +1,229 in total while risking about 9,000 per trade. "
                     + "Not worth the risk. The settlement monitor still records the window, so it can be re-checked later.");

@@ -63,4 +63,17 @@ class ExpiryBookTest {
         var call = new ExpiryBook.Candidate(1L, LocalDateTime.of(2026, 12, 15, 15, 12), "X", true, 26000, "CE", 38, 2, 65, 26050.0);
         assertEquals(2, ExpiryBook.guardLots(held, call, 26050, K, 2000, 200));
     }
+
+    @Test
+    void onlySensexTradesWhileGlobalSwitchIsOff() {
+        ExpiryBook b = new ExpiryBook(null, null, null, null);
+        org.junit.jupiter.api.Assertions.assertTrue(b.on("SENSEX"));
+        org.junit.jupiter.api.Assertions.assertTrue(b.on("sensex"));
+        org.junit.jupiter.api.Assertions.assertFalse(b.on("NIFTY"));
+        org.junit.jupiter.api.Assertions.assertFalse(b.on("BANKEX"));
+        org.junit.jupiter.api.Assertions.assertFalse(b.plausibleRange, "strict: fixed range guard");
+        org.junit.jupiter.api.Assertions.assertEquals(0.02, b.minEdgePct, 1e-9);
+        b.onFor = "";
+        org.junit.jupiter.api.Assertions.assertFalse(b.on("SENSEX"));
+    }
 }
