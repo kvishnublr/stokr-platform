@@ -12,6 +12,7 @@ import com.stokr.core.model.Leg;
 import com.stokr.core.model.OptionType;
 import com.stokr.core.model.Quote;
 import com.stokr.core.model.Side;
+import com.stokr.core.risk.RiskManager;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -165,7 +166,11 @@ public final class DeltaStrangleStrategy implements Strategy {
         stopPerLot = Math.min(stopPerLot, worstPerLot);
         int lots = ctx.risk().sizeFor(stopPerLot, worstPerLot, maxLots);
         if (lots < 1) {
-            ctx.note(ID, u + ": one lot risks " + Math.round(stopPerLot) + ", above the trade budget");
+            double worstCap = RiskManager.WORST_CASE_CAP_PCT * ctx.risk().config().capital();
+            String whyRisk = stopPerLot > ctx.risk().tradeBudget()
+                    ? u + ": one lot risks " + Math.round(stopPerLot) + ", above the trade budget"
+                    : u + ": worst-case wing loss " + Math.round(worstPerLot) + " exceeds 5% cap (" + Math.round(worstCap) + ")";
+            ctx.note(ID, whyRisk);
             doneToday = true;
             return;
         }

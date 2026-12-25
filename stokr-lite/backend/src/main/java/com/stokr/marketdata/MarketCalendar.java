@@ -53,13 +53,21 @@ public class MarketCalendar {
         LocalDate.parse("2026-11-10"), // Diwali Balipratipada
         LocalDate.parse("2026-11-24"), // Guru Nanak Jayanti
         LocalDate.parse("2026-12-25"), // Christmas
-        // 2027: only the fixed-date holiday that falls on a weekday is certain; the rest follow the lunar calendar and must
-        // be added from NSE's holiday circular (or STOKR_MARKET_HOLIDAYS) - see holidaysKnownFor()
-        LocalDate.parse("2027-01-26")  // Republic Day
+        // 2027 NSE Equity/F&O weekday holidays
+        LocalDate.parse("2027-01-26"), // Republic Day
+        LocalDate.parse("2027-03-10"), // Id-Ul-Fitr (Ramadan Eid)
+        LocalDate.parse("2027-03-22"), // Holi
+        LocalDate.parse("2027-03-26"), // Good Friday
+        LocalDate.parse("2027-04-14"), // Dr. Baba Saheb Ambedkar Jayanti
+        LocalDate.parse("2027-04-15"), // Shri Ram Navami
+        LocalDate.parse("2027-04-19"), // Shri Mahavir Jayanti
+        LocalDate.parse("2027-05-17"), // Bakri Id
+        LocalDate.parse("2027-06-16"), // Muharram
+        LocalDate.parse("2027-10-29")  // Diwali Laxmi Pujan
     );
 
     /** Years whose full NSE holiday list is in this calendar. */
-    private static final Set<Integer> FULL_YEARS = Set.of(2026);
+    private static final Set<Integer> FULL_YEARS = Set.of(2026, 2027);
 
     /** Whether the full holiday list for {@code year} is loaded (built in, or at least 5 dates in that year from config). */
     public static boolean holidaysKnownFor(int year) {

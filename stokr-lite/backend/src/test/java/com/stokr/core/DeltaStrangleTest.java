@@ -67,4 +67,12 @@ class DeltaStrangleTest {
         assertFalse(r.trades().isEmpty());
         for (ClosedTrade t : r.trades()) assertEquals(4, t.legs().size(), "wingSteps 0 must still trade with wings");
     }
+
+    @Test
+    void wideWingExceedingWorstCaseCapExplainsCapInNote() {
+        BacktestResult r = run(FakeMarket.Shape.RANGE, Map.of("wingSteps", 12));
+        assertEquals(0, r.trades().size());
+        assertTrue(r.notes().stream().anyMatch(n -> n.contains("worst-case wing loss")),
+                "expected worst-case cap note, got: " + r.notes());
+    }
 }

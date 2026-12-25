@@ -62,5 +62,9 @@ class MarketCalendarTest {
         assertFalse(MarketCalendar.isTradingDay(LocalDate.parse("2026-10-20"))); // Dussehra
         assertFalse(MarketCalendar.isMarketOpen(ist("2026-11-10", 11, 0)));     // Balipratipada
         assertTrue(MarketCalendar.isTradingDay(LocalDate.parse("2026-10-19")));
+        assertTrue(MarketCalendar.holidaysKnownFor(2027));
+        assertFalse(MarketCalendar.isTradingDay(LocalDate.parse("2027-03-22"))); // Holi 2027
+        assertFalse(MarketCalendar.isTradingDay(LocalDate.parse("2027-10-29"))); // Diwali 2027
+        assertTrue(MarketCalendar.isTradingDay(LocalDate.parse("2027-03-23")));
     }
 }
