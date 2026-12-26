@@ -32,6 +32,15 @@ public final class FlowBacktest {
     }
 
     public static Map<String, Object> run(List<Series> series, FlowStrategy.Rules r, OptionCosts k) {
+        Result res = simulate(series, r, k);
+        return summary(res.trades(), res.reasons(), res.setups(), res.daysTested(), r);
+    }
+
+    /** Raw replay output, for callers that split the trades (e.g. design vs check periods). */
+    public record Result(List<Trade> trades, Map<String, Integer> reasons, int setups, int daysTested) {
+    }
+
+    public static Result simulate(List<Series> series, FlowStrategy.Rules r, OptionCosts k) {
         List<Trade> trades = new ArrayList<>();
         Map<String, Integer> reasons = new TreeMap<>();
         int setups = 0, daysTested = 0;
@@ -48,11 +57,12 @@ public final class FlowBacktest {
                 if (bars.size() > 60) prev = bars;
             }
         }
-        return summary(trades, reasons, setups, daysTested, r);
+        return new Result(trades, reasons, setups, daysTested);
     }
 
-    private static int day(Series s, LocalDate d, List<FlowMath.Bar> bars, List<FlowStrategy.Level> levels, FlowStrategy.Rules r,
+    private static int day(Series s, LocalDate d, List<FlowMath.Bar> minuteBars, List<FlowStrategy.Level> levels, FlowStrategy.Rules r,
                            OptionCosts k, List<Trade> out, Map<String, Integer> reasons) {
+        List<FlowMath.Bar> bars = FlowMath.resample(minuteBars, r.barMinutes());
         int trades = 0, losses = 0, setups = 0;
         LocalDateTime lastExit = null;
         Open open = null;

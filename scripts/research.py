@@ -582,6 +582,18 @@ def report(days=60):
         except Exception as e15:
             print("   order flow: unavailable", e15)
         try:
+            lb_ = call("GET", "/api/flow/lab?days=90", timeout=900)
+            print(f"   FLOW LAB split {lb_.get('split')} contracts {lb_.get('contracts')}"[:500])
+            print(f"     pass rule: {lb_.get('passRule')}; PASSED: {lb_.get('passed')}")
+            for k_, v_ in (lb_.get("variants") or {}).items():
+                for p_ in ("design", "check"):
+                    print(f"     {k_:16} {p_:6} {v_.get(p_)}"[:600])
+            for k_, v_ in (lb_.get("variants") or {}).items():
+                for t_ in (v_.get("checkTrades") or [])[:30]:
+                    print(f"       {k_} {t_.get('day')} {t_.get('symbol')} {'L' if t_.get('side', 0) > 0 else 'S'} {t_.get('level')} {str(t_.get('entryAt'))[11:16]} @ {t_.get('entry')} stop {t_.get('stop')} tgt {t_.get('target')} -> {t_.get('exit')} {t_.get('exitReason')} net {t_.get('net')}"[:300])
+        except Exception as e16:
+            print("   flow lab: unavailable", e16)
+        try:
             cp_ = call("GET", "/api/mispricing/capital-plan?weeks=4", timeout=180)
             print(f"   CAPITAL PLAN now {cp_.get('now')} totals {cp_.get('totals')}")
             for w_ in cp_.get("weeks") or []:

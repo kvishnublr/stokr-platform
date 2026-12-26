@@ -205,4 +205,26 @@ public final class FlowMath {
     static double round(double x) {
         return Math.round(x * 100) / 100.0;
     }
+
+    /** Groups one-minute bars into {@code minutes}-minute bars counted from 09:15 (bar time = its first minute). */
+    public static List<Bar> resample(List<Bar> bars, int minutes) {
+        if (minutes <= 1) return bars;
+        List<Bar> out = new java.util.ArrayList<>();
+        Bar cur = null;
+        java.time.LocalDateTime start = null;
+        for (Bar b : bars) {
+            int m = b.ts().getHour() * 60 + b.ts().getMinute() - (9 * 60 + 15);
+            java.time.LocalDateTime bucket = b.ts().withSecond(0).withNano(0).minusMinutes(Math.floorMod(m, minutes));
+            if (cur != null && bucket.equals(start)) {
+                cur = new Bar(start, cur.open(), Math.max(cur.high(), b.high()), Math.min(cur.low(), b.low()), b.close(),
+                        cur.volume() + b.volume(), cur.buyVol() + b.buyVol(), cur.sellVol() + b.sellVol(), b.oi(), b.vwap());
+            } else {
+                if (cur != null) out.add(cur);
+                start = bucket;
+                cur = new Bar(start, b.open(), b.high(), b.low(), b.close(), b.volume(), b.buyVol(), b.sellVol(), b.oi(), b.vwap());
+            }
+        }
+        if (cur != null) out.add(cur);
+        return out;
+    }
 }

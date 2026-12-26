@@ -36,23 +36,26 @@ public final class FlowStrategy {
                         double minStopPct, double maxStopPct, double maxRiskRupees, double volMult, int volLookback,
                         double minDeltaRatio, int biasBars, double biasMinPricePct, double biasMinOiPct, boolean requireBias,
                         double minRR, double maxRR, double defaultRR, double breakEvenR, int maxTradesPerDay, int maxLossesPerDay,
-                        int cooldownMinutes) {
+                        int cooldownMinutes, int barMinutes, boolean trendOnly, boolean strongLevelsOnly) {
         public static Rules defaults() {
             return new Rules(LocalTime.of(9, 45), LocalTime.of(14, 45), LocalTime.of(15, 15), 0.0003, 0.0005,
                     0.0003, 0.0015, 3000, 1.3, 20, 0.10, 15, 0.0005, 0.001, true,
-                    1.2, 3.0, 2.0, 1.0, 2, 1, 10);
+                    1.2, 3.0, 2.0, 1.0, 2, 1, 10, 1, false, false);
         }
 
         /** The same rules without the open-interest requirement (shown in the backtest for comparison only). */
         public Rules withoutBias() {
             return new Rules(entryFrom, entryTo, exitAt, touchPct, stopBufferPct, minStopPct, maxStopPct, maxRiskRupees, volMult,
                     volLookback, minDeltaRatio, biasBars, biasMinPricePct, biasMinOiPct, false, minRR, maxRR, defaultRR, breakEvenR,
-                    maxTradesPerDay, maxLossesPerDay, cooldownMinutes);
+                    maxTradesPerDay, maxLossesPerDay, cooldownMinutes, barMinutes, trendOnly, strongLevelsOnly);
         }
 
         public Map<String, Object> describe() {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("entries", entryFrom + "-" + entryTo + ", all closed " + exitAt);
+            if (barMinutes > 1 || trendOnly || strongLevelsOnly)
+                m.put("variant", barMinutes + "-min bars" + (trendOnly ? ", with the day's trend only (opening range broken one way)" : "")
+                        + (strongLevelsOnly ? ", previous-day and OI levels only (no VWAP/opening-range bounces)" : ""));
             m.put("where", "1-min bar touches a level (within " + pct(touchPct) + ", may pierce by the stop buffer) and closes back on the right side");
             m.put("levels", "previous day high/low/POC/VAH/VAL, today's VWAP, opening range 09:15-09:45, max put/call OI strikes");
             m.put("trend", "long only at/above VWAP, short only at/below");
@@ -100,12 +103,12 @@ public final class FlowStrategy {
         FlowMath.Bar b = bars.get(bars.size() - 1);
         LocalTime t = b.ts().toLocalTime();
         // the bar labelled t closes at t+1 min: entries are taken on bars that close inside the window
-        LocalTime closesAt = t.plusMinutes(1);
+        LocalTime closesAt = t.plusMinutes(r.barMinutes());
         if (closesAt.isBefore(r.entryFrom()) || closesAt.isAfter(r.entryTo())) return new Decision(null, "outside entry window");
         if (st.inPosition()) return new Decision(null, "position open");
         if (st.trades() >= r.maxTradesPerDay()) return new Decision(null, "max trades for the day");
         if (st.losses() >= r.maxLossesPerDay()) return new Decision(null, "stopped for the day after a loss");
-        if (st.lastExit() != null && b.ts().plusMinutes(1).isBefore(st.lastExit().plusMinutes(r.cooldownMinutes())))
+        if (st.lastExit() != null && b.ts().plusMinutes(r.barMinutes()).isBefore(st.lastExit().plusMinutes(r.cooldownMinutes())))
             return new Decision(null, "pause after the last exit");
 
         List<Level> all = allLevels(bars, levels, r);
@@ -135,6 +138,10 @@ public final class FlowStrategy {
         String tag = (side > 0 ? "long at " : "short at ") + lv.name() + ": ";
         if (side > 0 && b.close() < b.vwap()) return new Decision(null, tag + "below VWAP");
         if (side < 0 && b.close() > b.vwap()) return new Decision(null, tag + "above VWAP");
+        if (r.trendOnly()) {
+            int trend = trend(bars, r);
+            if (trend != side) return new Decision(null, tag + (trend == 0 ? "no one-way break of the opening range" : "against the day's trend"));
+        }
 
         String bias = bias(bars, r);
         why.put("bias", bias);
@@ -190,6 +197,7 @@ public final class FlowStrategy {
     /** Static levels plus VWAP and, once formed, the opening range. */
     static List<Level> allLevels(List<FlowMath.Bar> bars, List<Level> levels, Rules r) {
         List<Level> all = new ArrayList<>(levels);
+        if (r.strongLevelsOnly()) return all;
         FlowMath.Bar last = bars.get(bars.size() - 1);
         all.add(new Level("VWAP", last.vwap()));
         double orh = Double.NEGATIVE_INFINITY, orl = Double.POSITIVE_INFINITY;
@@ -205,6 +213,25 @@ public final class FlowStrategy {
             all.add(new Level("OR_LOW", orl));
         }
         return all;
+    }
+
+    /**
+     * The day's direction from the opening range: +1 when a bar after it closed above its high and none closed below its
+     * low, -1 for the mirror, 0 when neither or both happened.
+     */
+    static int trend(List<FlowMath.Bar> bars, Rules r) {
+        double orh = Double.NEGATIVE_INFINITY, orl = Double.POSITIVE_INFINITY;
+        boolean up = false, down = false;
+        for (FlowMath.Bar x : bars) {
+            if (x.ts().toLocalTime().isBefore(r.entryFrom())) {
+                orh = Math.max(orh, x.high());
+                orl = Math.min(orl, x.low());
+            } else if (orh > Double.NEGATIVE_INFINITY) {
+                if (x.close() > orh) up = true;
+                if (x.close() < orl) down = true;
+            }
+        }
+        return up == down ? 0 : up ? 1 : -1;
     }
 
     static String bias(List<FlowMath.Bar> bars, Rules r) {

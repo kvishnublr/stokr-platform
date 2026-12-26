@@ -62,9 +62,51 @@ public class FlowController {
     public synchronized Map<String, Object> backtest(@RequestParam(defaultValue = "45") int days) throws Exception {
         int d = Math.max(10, Math.min(120, days));
         if (backtestCache != null && d == backtestDays && System.currentTimeMillis() - backtestAt < 30 * 60_000) return backtestCache;
+        Map<String, Object> contracts = new LinkedHashMap<>();
+        List<FlowBacktest.Series> series = series(d, contracts);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("calendarDays", d);
+        m.put("contracts", contracts);
+        m.put("note", "Kite candles: buy/sell split estimated (bulk volume), entry next bar open + slippage, stop first when a bar hits both, "
+                + "charges included. The live paper book uses streamed bid/ask instead. Past results do not guarantee future ones.");
+        m.put("rules", FlowBacktest.run(series, engine.rules(), OptionCosts.defaults()));
+        m.put("withoutOiRule", strip(FlowBacktest.run(series, engine.rules().withoutBias(), OptionCosts.defaults())));
+        backtestCache = m;
+        backtestAt = System.currentTimeMillis();
+        backtestDays = d;
+        return m;
+    }
+
+    private volatile Map<String, Object> labCache;
+    private volatile long labAt;
+    private volatile int labDays;
+
+    /**
+     * The pre-registered variants of {@link FlowLab} on the near-month futures' minute candles: design period = before
+     * the first day of the latest month in the data, check period = that month. Cached for 30 minutes.
+     */
+    @GetMapping("/api/flow/lab")
+    public synchronized Map<String, Object> lab(@RequestParam(defaultValue = "90") int days) throws Exception {
+        int d = Math.max(20, Math.min(120, days));
+        if (labCache != null && d == labDays && System.currentTimeMillis() - labAt < 30 * 60_000) return labCache;
+        Map<String, Object> contracts = new LinkedHashMap<>();
+        List<FlowBacktest.Series> series = series(d, contracts);
+        LocalDate last = series.stream().filter(x -> !x.days().isEmpty()).map(x -> x.days().lastKey()).max(LocalDate::compareTo)
+                .orElse(LocalDate.now(MarketCalendar.IST));
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("calendarDays", d);
+        m.put("contracts", contracts);
+        m.put("note", "Same replay as the backtest. Before the near-month expiry the contract was the next month's (thinner volume and OI).");
+        m.putAll(FlowLab.run(series, last.withDayOfMonth(1), OptionCosts.defaults()));
+        labCache = m;
+        labAt = System.currentTimeMillis();
+        labDays = d;
+        return m;
+    }
+
+    private List<FlowBacktest.Series> series(int d, Map<String, Object> contracts) throws Exception {
         LocalDate today = LocalDate.now(MarketCalendar.IST);
         List<FlowBacktest.Series> series = new ArrayList<>();
-        Map<String, Object> contracts = new LinkedHashMap<>();
         for (FlowEngine.Spec sp : FlowEngine.SPECS) {
             KiteInstruments.IndexDerivative fut = instruments.indexDerivatives(sp.name(), today).stream()
                     .filter(x -> "FUT".equals(x.type()) && !x.expiry().isBefore(today))
@@ -84,17 +126,7 @@ public class FlowController {
             contracts.put(sp.name(), Map.of("contract", fut.tradingSymbol(), "lot", fut.lotSize(), "days", byDay.size(),
                     "from", byDay.isEmpty() ? "" : byDay.firstKey().toString(), "to", byDay.isEmpty() ? "" : byDay.lastKey().toString()));
         }
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("calendarDays", d);
-        m.put("contracts", contracts);
-        m.put("note", "Kite candles: buy/sell split estimated (bulk volume), entry next bar open + slippage, stop first when a bar hits both, "
-                + "charges included. The live paper book uses streamed bid/ask instead. Past results do not guarantee future ones.");
-        m.put("rules", FlowBacktest.run(series, engine.rules(), OptionCosts.defaults()));
-        m.put("withoutOiRule", strip(FlowBacktest.run(series, engine.rules().withoutBias(), OptionCosts.defaults())));
-        backtestCache = m;
-        backtestAt = System.currentTimeMillis();
-        backtestDays = d;
-        return m;
+        return series;
     }
 
     private static Map<String, Object> strip(Map<String, Object> r) {
