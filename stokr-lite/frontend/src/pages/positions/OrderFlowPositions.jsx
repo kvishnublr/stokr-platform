@@ -132,7 +132,7 @@ function Backtest() {
           : q.isError ? <Empty>Backtest failed (Zerodha must be connected).</Empty> : (
             <div className="space-y-3">
               <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
-                <Tile label="Net after charges" value={r.net} money sub={`${r.trades} trades in ${r.daysTested} days`} />
+                <Tile label="Net after charges" value={r.net} money sub={`${r.trades} trades · ${r.daysTested} index-days (2 indices)`} />
                 <Tile label="Win rate" value={r.winRatePct != null ? `${r.winRatePct}%` : '—'} sub={`${r.wins} won`} />
                 <Tile label="Profit factor" value={r.profitFactor ?? '—'} sub="gross win ÷ gross loss" />
                 <Tile label="Max drawdown" value={inr(r.maxDrawdown)} sub={`worst day ${inr(r.worstDay)}`} />
