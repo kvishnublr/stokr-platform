@@ -37,11 +37,20 @@ public class TickFeed {
     public record Book(double ltp, double bid, double ask, long bidQty, long askQty, long at) {
     }
 
+    /**
+     * Trade statistics from the same full packet (F&O / equity): the day's traded volume, open interest, last trade
+     * size, the exchange's average traded price (the day's VWAP) and the total quantity resting on each side.
+     * {@code at} = epoch millis when received. Used by the order-flow recorder; read-only for everyone else.
+     */
+    public record Stats(long volume, long oi, long lastQty, double avgPrice, long totalBuyQty, long totalSellQty, long at) {
+    }
+
     private final ZerodhaSession zerodha;
     private final ObjectMapper json;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
 
     private final Map<Long, Book> books = new ConcurrentHashMap<>();
+    private final Map<Long, Stats> tradeStats = new ConcurrentHashMap<>();
     private final Set<Long> subscribed = ConcurrentHashMap.newKeySet();
     private final AtomicLong ticks = new AtomicLong();
     private final Map<Long, Long> updates = new ConcurrentHashMap<>();   // per token: packets since connect
@@ -55,6 +64,11 @@ public class TickFeed {
 
     public Book book(long token) {
         return books.get(token);
+    }
+
+    /** Volume / OI / VWAP of the latest full packet for {@code token}, or null (index tokens and quote-only packets have none). */
+    public Stats tradeStats(long token) {
+        return tradeStats.get(token);
     }
 
     public boolean live() {
@@ -106,6 +120,7 @@ public class TickFeed {
         subscribed.addAll(add);
         subscribed.removeAll(drop);
         drop.forEach(books::remove);
+        drop.forEach(tradeStats::remove);
     }
 
     public synchronized void close(String why) {
@@ -175,6 +190,7 @@ public class TickFeed {
                 data = partial;
                 partial = null;
             }
+            ByteBuffer copy = data.duplicate();
             try {
                 Map<Long, Book> parsed = parse(data, lastMessageAt);
                 books.putAll(parsed);
@@ -182,6 +198,11 @@ public class TickFeed {
                 ticks.addAndGet(parsed.size());
             } catch (Exception ex) {
                 lastProblem = "bad packet: " + ex.getMessage();
+            }
+            try {
+                tradeStats.putAll(parseStats(copy, lastMessageAt));
+            } catch (Exception ignored) {
+                // statistics are optional extras: never let them disturb the books above
             }
             w.request(1);
             return null;
@@ -248,6 +269,29 @@ public class TickFeed {
                 out.put(token, new Book(ltp, bid, ask, bidQty, askQty, at));
             } else if (len >= 8) {
                 out.put(token, new Book(ltp, 0, 0, 0, 0, at)); // index or ltp-only packet
+            }
+            b.position(start + len);
+        }
+        return out;
+    }
+
+    /**
+     * Trade statistics of full packets (184 bytes): last traded qty at byte 8, average traded price 12, volume 16, total
+     * buy qty 20, total sell qty 24, open interest 48. Prices in paise. Shorter packets carry none and are skipped.
+     */
+    static Map<Long, Stats> parseStats(ByteBuffer b, long at) {
+        Map<Long, Stats> out = new java.util.HashMap<>();
+        if (b.remaining() < 2) return out;
+        int n = b.getShort() & 0xffff;
+        for (int i = 0; i < n && b.remaining() >= 2; i++) {
+            int len = b.getShort() & 0xffff;
+            if (b.remaining() < len) break;
+            int start = b.position();
+            if (len >= 184) {
+                long token = b.getInt(start) & 0xffffffffL;
+                out.put(token, new Stats(b.getInt(start + 16) & 0xffffffffL, b.getInt(start + 48) & 0xffffffffL,
+                        b.getInt(start + 8) & 0xffffffffL, b.getInt(start + 12) / 100.0,
+                        b.getInt(start + 20) & 0xffffffffL, b.getInt(start + 24) & 0xffffffffL, at));
             }
             b.position(start + len);
         }

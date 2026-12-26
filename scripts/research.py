@@ -558,6 +558,30 @@ def report(days=60):
         except Exception as e13:
             print("   buybacks: unavailable", e13)
         try:
+            fs_ = call("GET", "/api/flow/status", timeout=60)
+            print(f"   ORDER FLOW enabled {fs_.get('enabled')} day {fs_.get('day')} feed {fs_.get('feedLive')} open {fs_.get('marketOpen')} problem {fs_.get('problem')} summary {fs_.get('summary')}"[:500])
+            for x_ in fs_.get("instruments") or []:
+                print(f"     {x_.get('symbol')} {x_.get('contract')} ltp {x_.get('ltp')} vwap {x_.get('vwap')} bars {x_.get('bars')} bias {x_.get('bias')} buy {x_.get('dayBuyVol')} sell {x_.get('daySellVol')} trades {x_.get('tradesToday')} open {x_.get('open')} | {x_.get('levelsNote') or ''}"[:500])
+                print(f"       levels {[(l.get('name'), l.get('price')) for l in x_.get('levels') or []]}"[:500])
+                print(f"       last {x_.get('lastDecision')}"[:300])
+            for t_ in call("GET", "/api/flow/trades?days=30") or []:
+                print(f"     trade {t_.get('entry_at')} {t_.get('symbol')} {'L' if t_.get('side', 0) > 0 else 'S'} {t_.get('level')} @ {t_.get('entry')} stop {t_.get('initial_stop')} tgt {t_.get('target')} exit {t_.get('exit')} {t_.get('exit_reason')} net {t_.get('net')} {t_.get('status')}"[:300])
+            dc_ = call("GET", "/api/flow/decisions") or []
+            print(f"     decisions today {len(dc_)}")
+            for d_ in dc_[:15]:
+                print(f"       {d_.get('ts')} {d_.get('symbol')} {d_.get('status')} {d_.get('reason')}"[:250])
+            fb_ = call("GET", "/api/flow/backtest?days=45", timeout=600)
+            print(f"   FLOW BACKTEST contracts {fb_.get('contracts')} days {fb_.get('calendarDays')}"[:400])
+            for k_ in ("rules", "withoutOiRule"):
+                r_ = dict(fb_.get(k_) or {})
+                tl_ = r_.pop("trades_list", None) or []
+                r_.pop("rules", None)
+                print(f"     {k_}: {r_}"[:1500])
+                for t_ in tl_[-40:]:
+                    print(f"       {t_.get('day')} {t_.get('symbol')} {'L' if t_.get('side', 0) > 0 else 'S'} {t_.get('level')} {str(t_.get('entryAt'))[11:16]} @ {t_.get('entry')} -> {t_.get('exit')} {t_.get('exitReason')} net {t_.get('net')}"[:250])
+        except Exception as e15:
+            print("   order flow: unavailable", e15)
+        try:
             cp_ = call("GET", "/api/mispricing/capital-plan?weeks=4", timeout=180)
             print(f"   CAPITAL PLAN now {cp_.get('now')} totals {cp_.get('totals')}")
             for w_ in cp_.get("weeks") or []:
