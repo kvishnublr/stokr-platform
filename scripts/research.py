@@ -559,7 +559,7 @@ def report(days=60):
             print("   buybacks: unavailable", e13)
         try:
             fs_ = call("GET", "/api/flow/status", timeout=60)
-            print(f"   ORDER FLOW enabled {fs_.get('enabled')} day {fs_.get('day')} feed {fs_.get('feedLive')} open {fs_.get('marketOpen')} problem {fs_.get('problem')} summary {fs_.get('summary')}"[:500])
+            print(f"   ORDER FLOW enabled {fs_.get('enabled')} mode {fs_.get('mode')} paperTrades {fs_.get('paperTrades')} day {fs_.get('day')} feed {fs_.get('feedLive')} open {fs_.get('marketOpen')} problem {fs_.get('problem')} summary {fs_.get('summary')}"[:500])
             for x_ in fs_.get("instruments") or []:
                 print(f"     {x_.get('symbol')} {x_.get('contract')} ltp {x_.get('ltp')} vwap {x_.get('vwap')} bars {x_.get('bars')} bias {x_.get('bias')} buy {x_.get('dayBuyVol')} sell {x_.get('daySellVol')} trades {x_.get('tradesToday')} open {x_.get('open')} | {x_.get('levelsNote') or ''}"[:500])
                 print(f"       levels {[(l.get('name'), l.get('price')) for l in x_.get('levels') or []]}"[:500])
