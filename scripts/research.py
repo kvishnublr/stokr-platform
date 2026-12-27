@@ -622,7 +622,7 @@ def report(days=60):
             print(f"     periods {em_.get('periods')}")
             print(f"     pass rule: {em_.get('passRule')}; PASSED: {em_.get('passed')}")
             for k_, v_ in (em_.get("runs") or {}).items():
-                for p_ in ("design", "check"):
+                for p_ in ("all", "design", "check"):
                     print(f"     {k_:13} {p_:6} {v_.get(p_)}"[:1200])
                 print(f"     {k_:13} trades {v_.get('trades')} charges {v_.get('charges')} held% {v_.get('monthsHeldPct')}"[:500])
             for r_ in ((em_.get("runs") or {}).get("DUAL_TOP2") or {}).get("lastRebalances") or []:

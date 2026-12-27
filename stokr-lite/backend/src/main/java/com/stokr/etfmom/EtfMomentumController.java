@@ -79,6 +79,13 @@ public class EtfMomentumController {
             held.put("ALL_CASH", EtfMomentumLab.r2(100 * r.heldMonths[SYMBOLS.size()] / Math.max(1, r.months)));
             row.put("monthsHeldPct", held);
             row.put("lastRebalances", r.rebalances.subList(Math.max(0, r.rebalances.size() - 13), r.rebalances.size()));
+            row.put("all", EtfMomentumLab.period(data, r, first, end));
+            List<Map<String, Object>> curve = new ArrayList<>();   // month-end values (tax paid so far deducted)
+            for (int i = start; i < data.dates().size(); i++) {
+                boolean monthEnd = i == data.dates().size() - 1 || data.dates().get(i + 1).getMonthValue() != data.dates().get(i).getMonthValue();
+                if (monthEnd && r.equity[i] > 0) curve.add(Map.of("d", data.dates().get(i).toString(), "v", Math.round(r.equity[i])));
+            }
+            row.put("curve", curve);
             rows.put(e.getKey(), row);
         }
         out.put("runs", rows);

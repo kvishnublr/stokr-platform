@@ -1,7 +1,8 @@
 // Positions › ETF portfolios: the two PAPER ETF books that came out of the momentum lab (top-3 momentum and equal weight),
 // each started with a virtual Rs 5 lakh on real closes, compared with simply holding NIFTYBEES. Nothing places orders.
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import client from '../../api/client';
 import { Empty, Panel, Pill } from '../../components/ui';
 import { inr, num, pnlClass } from '../../lib/format';
@@ -103,6 +104,76 @@ function Book({ b, capital }) {
   );
 }
 
+const BT = [['DUAL_TOP3', 'Top-3 momentum', 'var(--accent)'], ['EQUAL_WEIGHT', 'Equal weight', '#16a34a'], ['NIFTY_HOLD', 'NIFTY hold', '#94a3b8']];
+
+function Backtest() {
+  const [on, setOn] = useState(false);
+  const q = useQuery({ queryKey: ['etf-lab'], queryFn: () => client.get('/etfmom/lab', { timeout: 600000 }).then((r) => r.data), enabled: on, staleTime: 3600000 });
+  const runs = q.data?.runs || {};
+  const byDate = {};
+  BT.forEach(([k]) => (runs[k]?.curve || []).forEach((p) => { (byDate[p.d] = byDate[p.d] || { d: p.d })[k] = p.v; }));
+  const series = Object.values(byDate).sort((a, b) => a.d.localeCompare(b.d));
+  const years = Object.keys(runs.NIFTY_HOLD?.all?.yearReturnsPct || {});
+  const row = (k, per) => runs[k]?.[per] || {};
+  return (
+    <Panel title="Backtest of these exact rules (2016 – today)" right={!on && <button className="btn" onClick={() => setOn(true)}>Show backtest</button>}>
+      {!on ? <div className="text-xs t-muted">Replays both books and NIFTY buy-and-hold on Kite daily closes from Jan 2016 with ₹5 lakh each: charges, 0.1% slippage and estimated capital-gains tax included. Takes up to a minute the first time.</div>
+        : q.isLoading ? <Empty>Running… loading 20 years of ETF closes from Kite</Empty>
+          : q.isError ? <Empty>Backtest failed (Zerodha must be connected).</Empty> : (
+            <div className="space-y-4">
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={series} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
+                    <XAxis dataKey="d" tick={{ fontSize: 10 }} minTickGap={40} tickFormatter={(v) => String(v).slice(0, 7)} />
+                    <YAxis tick={{ fontSize: 10 }} width={56} tickFormatter={(v) => `${(v / 100000).toFixed(1)}L`} />
+                    <Tooltip formatter={(v) => inr(v)} />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    {BT.map(([k, name, color]) => <Line key={k} type="monotone" dataKey={k} name={name} stroke={color} dot={false} strokeWidth={k === 'NIFTY_HOLD' ? 1.5 : 2} strokeDasharray={k === 'NIFTY_HOLD' ? '4 3' : undefined} />)}
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="table-crystal text-xs">
+                  <thead><tr><th>Book</th><th>Period</th><th className="text-right">Yearly return after tax</th><th className="text-right">Before tax</th><th className="text-right">Worst fall</th><th className="text-right">Worst month</th><th className="text-right">Up months</th><th className="text-right">₹5L became (after tax if sold)</th></tr></thead>
+                  <tbody>
+                    {BT.flatMap(([k, name]) => [['all', 'Whole period'], ['design', 'Design 2016-18'], ['check', 'Check 2019-today']].map(([per, label]) => {
+                      const r = row(k, per);
+                      return (
+                        <tr key={k + per}>
+                          <td className={per === 'all' ? 'font-bold' : 't-muted'}>{per === 'all' ? name : ''}</td><td>{label}</td>
+                          <td className={`num text-right font-bold ${pnlClass(r.cagrAfterTaxPct)}`}>{pct(r.cagrAfterTaxPct)}</td>
+                          <td className="num text-right">{pct(r.cagrBeforeTaxPct)}</td>
+                          <td className="num text-right text-red-500">{r.maxDrawdownPct != null ? `-${r.maxDrawdownPct}%` : '—'}</td>
+                          <td className="num text-right">{pct(r.worstMonthPct)}</td>
+                          <td className="num text-right">{r.positiveMonthsPct != null ? `${Math.round(r.positiveMonthsPct)}%` : '—'}</td>
+                          <td className="num text-right">{per === 'all' && r.endValueAfterSellingAll ? inr(r.endValueAfterSellingAll) : ''}</td>
+                        </tr>
+                      );
+                    }))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="table-crystal text-xs">
+                  <thead><tr><th>Year</th>{BT.map(([k, name]) => <th key={k} className="text-right">{name}</th>)}</tr></thead>
+                  <tbody>
+                    {years.map((y) => (
+                      <tr key={y}><td>{y}</td>{BT.map(([k]) => { const v = runs[k]?.all?.yearReturnsPct?.[y]; return <td key={k} className={`num text-right ${pnlClass(v)}`}>{pct(v)}</td>; })}</tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="text-[11px] t-muted space-y-0.5">
+                <div>Pass rule (fixed before the test): {q.data.passRule}. Passed: {(q.data.passed || []).join(', ') || 'none'}.</div>
+                {(q.data.caveats || []).map((c) => <div key={c}>• {c}</div>)}
+                <div>• Year returns are before the tax of selling everything; past results do not promise future ones.</div>
+              </div>
+            </div>
+          )}
+    </Panel>
+  );
+}
+
 export default function EtfPortfolios() {
   const q = useQuery({ queryKey: ['etf-paper'], queryFn: () => client.get('/etfmom/paper').then((r) => r.data), refetchInterval: 60000 });
   const d = q.data || {};
@@ -118,6 +189,7 @@ export default function EtfPortfolios() {
         some years were negative. Judge them over years against NIFTY, not over weeks. ETFs: NIFTYBEES, JUNIORBEES, BANKBEES, GOLDBEES, MON100.
       </div>
       {q.isLoading ? <Empty>Loading…</Empty> : (d.books || []).map((b) => <Book key={b.name} b={b} capital={d.capitalEach || 500000} />)}
+      <Backtest />
       {d.rules && (
         <Panel title="Rules">
           <div className="space-y-1 text-xs">
