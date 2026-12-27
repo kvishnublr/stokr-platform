@@ -594,6 +594,29 @@ def report(days=60):
         except Exception as e16:
             print("   flow lab: unavailable", e16)
         try:
+            rl_ = call("GET", "/api/regime/lab", timeout=1500)
+            print(f"   REGIME LAB data {rl_.get('data')} periods {rl_.get('periods')}"[:500])
+            print(f"     pass rule: {rl_.get('passRule')}; PASSED: {rl_.get('passed')}")
+            print(f"     buy and hold: {rl_.get('buyAndHold')}")
+            for k_, v_ in (rl_.get("runs") or {}).items():
+                for p_ in ("design", "check"):
+                    print(f"     {k_:20} {p_:6} {v_.get(p_)}"[:900])
+                print(f"     {k_:20} skips {v_.get('skips')}"[:700])
+            mn_ = rl_.get("main") or {}
+            for y_, v_ in (mn_.get("byYear") or {}).items():
+                print(f"     MAIN {y_} {v_}"[:700])
+            for k_ in ("covidCrash_Feb15_Apr30_2020", "electionResult_May27_Jun14_2024", "regimeDays", "legsPricedFromNse", "legsPricedByModel", "modelCheck"):
+                print(f"     MAIN {k_}: {mn_.get(k_)}"[:700])
+            for t_ in (mn_.get("recentTrades") or [])[-25:]:
+                print(f"       {t_}"[:400])
+            print(f"     WALK-FORWARD {rl_.get('walkForward')}"[:1500])
+            cov_ = (rl_.get("data") or {}).get("bhavcopy") or {}
+            if not cov_.get("first") or cov_.get("first") > "2019-03-01":
+                r_ = call("POST", "/api/admin/core/data/bhavcopy", {"from": "2019-02-01", "to": dt.date.today().isoformat()})
+                print("     bhavcopy backfill from 2019-02-01 started:", r_.get("started") if isinstance(r_, dict) else r_)
+        except Exception as e17:
+            print("   regime lab: unavailable", e17)
+        try:
             cp_ = call("GET", "/api/mispricing/capital-plan?weeks=4", timeout=180)
             print(f"   CAPITAL PLAN now {cp_.get('now')} totals {cp_.get('totals')}")
             for w_ in cp_.get("weeks") or []:
