@@ -612,7 +612,7 @@ def report(days=60):
             print(f"     WALK-FORWARD {rl_.get('walkForward')}"[:1500])
             cov_ = (rl_.get("data") or {}).get("bhavcopy") or {}
             if not cov_.get("first") or cov_.get("first") > "2019-03-01":
-                r_ = call("POST", "/api/admin/core/data/bhavcopy", {"from": "2019-02-01", "to": dt.date.today().isoformat()})
+                r_ = call("POST", "/api/admin/core/data/bhavcopy", {"from": "2019-02-01", "to": (cov_.get("first") or dt.date.today().isoformat())})
                 print("     bhavcopy backfill from 2019-02-01 started:", r_.get("started") if isinstance(r_, dict) else r_)
         except Exception as e17:
             print("   regime lab: unavailable", e17)

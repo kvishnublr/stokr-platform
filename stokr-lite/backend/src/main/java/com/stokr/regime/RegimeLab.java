@@ -30,7 +30,8 @@ import java.util.TreeMap;
  * </ul>
  *
  * <p>Iron condor: short strikes {@code k} expected moves away (EM = spot x VIX x sqrt(days/365)), wings 1% of spot
- * further. Entered once per weekly expiry, on the first close of the cycle, only when (a) no budget or general-election
+ * further, narrowed to the widest 50-point width whose worst case fits the 2% risk budget for one lot (changed after the
+ * first run: at 1% the worst case of one lot was above the budget from about 2017, so no condor could be sized). Entered once per weekly expiry, on the first close of the cycle, only when (a) no budget or general-election
  * result day falls inside the week, (b) in past weeks with a similar VIX level and trend (known at that date only), at
  * least {@code minProb} finished inside the short strikes (30+ samples), and (c) the expected value after charges from
  * those same past weeks is above zero. Managed at each close: take profit at 50% of the credit, stop when the loss reaches
@@ -209,7 +210,7 @@ public final class RegimeLab {
         List<Leg> legs = new ArrayList<>();
         LocalDate entry, expiry;
         int lots, qty;
-        double credit, maxLoss, em0, realized, charges;
+        double credit, maxLoss, em0, realized, charges, w;
         boolean rolled, allReal = true;
         String regime;
     }
@@ -282,7 +283,7 @@ public final class RegimeLab {
                             closeLegs(c, old, chain, day, s, k);
                             c.legs.removeAll(old);
                             double em = s * day.vix() / 100 * Math.sqrt(Math.max(1, ChronoUnit.DAYS.between(day.d(), c.expiry)) / 365.0);
-                            double w = width(s);
+                            double w = c.w;
                             Leg sh = side.equals("CE") ? new Leg(ceil50(s + p.k() * em), "CE", -1) : new Leg(floor50(s - p.k() * em), "PE", -1);
                             Leg lg = new Leg(sh.strike + (side.equals("CE") ? w : -w), side, 1);
                             openLegs(c, List.of(sh, lg), chain, day, s, k, res);
@@ -299,7 +300,7 @@ public final class RegimeLab {
                     momRealized = momDir * (s - momEntry) * momQty;
                     momCharges += k.future(momDir < 0, s, momQty);
                     cash += momRealized - momCharges;
-                    res.trades.add(new Trade("MOMENTUM", momFrom, day.d(), null, momQty, momDir > 0 ? "LONG" : "SHORT", 0, 0, "TREND_END",
+                    res.trades.add(new Trade("MOMENTUM", momFrom, day.d(), null, momQty, (momQty + " units ") + (momDir > 0 ? "LONG" : "SHORT"), 0, 0, "TREND_END",
                             r2(momRealized - momCharges), r2(momCharges), true, momRegime));
                     momDir = 0;
                 }
@@ -358,9 +359,11 @@ public final class RegimeLab {
                 decided.add(exp);
                 String skip = null;
                 double em = s * day.vix() / 100 * Math.sqrt(ChronoUnit.DAYS.between(day.d(), exp) / 365.0);
-                double w = width(s);
+                double base0 = p.fixedRisk() ? CAPITAL : mtm;
+                double w = Math.min(width(s), Math.floor(RISK * base0 * size / LOT / 50) * 50);
                 double sp = floor50(s - p.k() * em), sc = ceil50(s + p.k() * em);
                 if (size == 0) skip = "paused after drawdown";
+                else if (w < 50) skip = "risk budget too small for a 50-point wing";
                 else if (p.regime()) {
                     if (!reg.equals("CALM")) skip = reg.equals("MIXED") ? "mixed: " + why(day, x) : reg.toLowerCase() + " market";
                     else if (EVENTS.stream().anyMatch(e -> !e.isBefore(day.d()) && !e.isAfter(exp))) skip = "event in the week";
@@ -401,6 +404,7 @@ public final class RegimeLab {
                             c.credit = credit;
                             c.maxLoss = maxLossUnit * c.qty;
                             c.em0 = em;
+                            c.w = w;
                             c.allReal = allReal;
                             c.regime = reg;
                             for (Leg l : c.legs) {

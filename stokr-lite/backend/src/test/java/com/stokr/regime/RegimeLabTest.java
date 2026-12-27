@@ -52,6 +52,15 @@ class RegimeLabTest {
     }
 
     @Test
+    void condorsStillFitTheRiskBudgetAtTodaysIndexLevel() {
+        List<RegimeLab.Day> days = series(700, i -> 25000 * (1 + 0.003 * Math.sin(i * 1.7)), 15);
+        RegimeLab.Result r = RegimeLab.run(days, RegimeLab.NONE, MAIN, OptionCosts.defaults());
+        List<RegimeLab.Trade> cs = r.trades.stream().filter(t -> t.kind().equals("CONDOR")).toList();
+        assertTrue(cs.size() > 50, "condors " + cs.size() + " skips " + r.skips);
+        for (RegimeLab.Trade t : cs) assertTrue(t.maxLoss() <= RegimeLab.RISK * RegimeLab.CAPITAL * 1.3, "worst case " + t);
+    }
+
+    @Test
     void trendingMarketUsesMomentumNotCondors() {
         List<RegimeLab.Day> days = series(400, i -> 10000 * Math.pow(1.004, i) * (1 + 0.002 * Math.sin(i)), 15);
         RegimeLab.Result r = RegimeLab.run(days, RegimeLab.NONE, MAIN, OptionCosts.defaults());
