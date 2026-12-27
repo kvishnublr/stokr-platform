@@ -617,6 +617,19 @@ def report(days=60):
         except Exception as e17:
             print("   regime lab: unavailable", e17)
         try:
+            em_ = call("GET", "/api/etfmom/lab", timeout=900)
+            print(f"   ETF MOMENTUM data {em_.get('data')} splits {em_.get('splitsAdjusted')}"[:900])
+            print(f"     periods {em_.get('periods')}")
+            print(f"     pass rule: {em_.get('passRule')}; PASSED: {em_.get('passed')}")
+            for k_, v_ in (em_.get("runs") or {}).items():
+                for p_ in ("design", "check"):
+                    print(f"     {k_:13} {p_:6} {v_.get(p_)}"[:1200])
+                print(f"     {k_:13} trades {v_.get('trades')} charges {v_.get('charges')} held% {v_.get('monthsHeldPct')}"[:500])
+            for r_ in ((em_.get("runs") or {}).get("DUAL_TOP2") or {}).get("lastRebalances") or []:
+                print(f"       DUAL_TOP2 {r_}"[:200])
+        except Exception as e18:
+            print("   etf momentum: unavailable", e18)
+        try:
             cp_ = call("GET", "/api/mispricing/capital-plan?weeks=4", timeout=180)
             print(f"   CAPITAL PLAN now {cp_.get('now')} totals {cp_.get('totals')}")
             for w_ in cp_.get("weeks") or []:
