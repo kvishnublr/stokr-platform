@@ -174,11 +174,18 @@ export default function OrderFlowPositions() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <Pill tone="accent">PAPER</Pill>
+        <Pill tone="accent">{d.paperTrades ? 'PAPER' : 'RECORD ONLY'}</Pill>
         <Pill tone={d.feedLive ? 'green' : 'muted'} live={d.feedLive}>{d.feedLive ? 'Feed live' : 'Feed idle'}</Pill>
         <span className="t-muted">{d.marketOpen ? 'Market open' : 'Market closed'} · one lot each · nothing places orders</span>
         {d.problem && <span className="text-red-500">{d.problem}</span>}
       </div>
+      {d.paperTrades === false && (
+        <div className="rounded-xl p-3 text-xs" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+          <b>Record only.</b> No rule set passed the variant test (profitable in both Oct–Nov and December after charges), so this
+          book takes no paper trades. It keeps recording real tick-by-tick buying and selling, and logs a full setup as a SIGNAL with
+          its entry, stop and target, so a new rule (e.g. absorption) can be tested on real data later.
+        </div>
+      )}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <Tile label="All paper trades" value={s.net} money sub={`${s.trades || 0} closed · ${s.wins || 0} won${s.since ? ` · since ${s.since}` : ''}`} />
         <Tile label="Today (closed)" value={todayNet} money sub="after charges" />
@@ -216,7 +223,7 @@ export default function OrderFlowPositions() {
               <div key={i} className="flex gap-2">
                 <span className="t-muted num w-12">{String(x.ts).slice(11, 16)}</span>
                 <span className="w-20">{x.symbol}</span>
-                <span className={`w-16 font-bold ${x.status === 'TAKEN' ? 'text-green-600' : 't-muted'}`}>{x.status}</span>
+                <span className={`w-16 font-bold ${x.status === 'TAKEN' || x.status === 'SIGNAL' ? 'text-green-600' : 't-muted'}`}>{x.status}</span>
                 <span className="flex-1">{x.reason}</span>
               </div>
             ))}

@@ -53,6 +53,9 @@ public class FlowEngine {
 
     @Value("${stokr.flow.enabled:true}")
     boolean enabled = true;
+    /** Off: record bars and decisions only; a full setup is logged as SIGNAL with no paper position (default since the variant test). */
+    @Value("${stokr.flow.paper-trades:false}")
+    boolean paperTrades = false;
     @Value("${stokr.flow.lots:1}")
     int lots = 1;
 
@@ -286,6 +289,18 @@ public class FlowEngine {
             record(s, bar, "SKIPPED", (d.setup().side() > 0 ? "long at " : "short at ") + d.setup().level().name() + ": " + p, d.setup().why());
             return;
         }
+        if (!paperTrades) {
+            Map<String, Object> why = new LinkedHashMap<>(d.setup().why());
+            why.put("bid", book.bid());
+            why.put("ask", book.ask());
+            why.put("entry", FlowMath.round(plan.entry()));
+            why.put("stop", FlowMath.round(plan.stop()));
+            why.put("target", FlowMath.round(plan.target()));
+            record(s, bar, "SIGNAL", (plan.side() > 0 ? "would go long at " : "would go short at ") + plan.level().name() + " " + FlowMath.round(plan.entry())
+                    + ", stop " + FlowMath.round(plan.stop()) + ", target " + FlowMath.round(plan.target()) + " (record only, no paper trade)", why);
+            s.lastExit = now;   // same pause as after a trade, so one setup is not logged on every bar
+            return;
+        }
         OpenTrade o = new OpenTrade();
         o.side = plan.side();
         o.lot = s.fut.lotSize();
@@ -364,7 +379,8 @@ public class FlowEngine {
         Map<String, Object> m = new LinkedHashMap<>();
         LocalDateTime now = LocalDateTime.now(MarketCalendar.IST);
         m.put("enabled", enabled);
-        m.put("mode", "PAPER");
+        m.put("mode", paperTrades ? "PAPER" : "RECORD_ONLY");
+        m.put("paperTrades", paperTrades);
         m.put("day", day == null ? null : day.toString());
         m.put("feedLive", feed.live());
         m.put("problem", problem);
