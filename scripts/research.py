@@ -630,6 +630,18 @@ def report(days=60):
         except Exception as e18:
             print("   etf momentum: unavailable", e18)
         try:
+            ep_ = call("GET", "/api/etfmom/paper")
+            print(f"   ETF PAPER lastRun {ep_.get('lastRun')} error {ep_.get('lastError')}")
+            for b_ in ep_.get("books") or []:
+                if not b_.get("started"):
+                    print(f"     {b_.get('name')}: not started")
+                    continue
+                print(f"     {b_.get('name')} since {b_.get('startedOn')} last {b_.get('lastDay')} value {b_.get('value')} ret {b_.get('returnPct')}% nifty {b_.get('niftyHoldReturnPct')}% cash {b_.get('cash')} target {b_.get('target')}"[:400])
+                for h_ in b_.get("holdings") or []:
+                    print(f"       {h_.get('symbol')} {h_.get('qty')} @ {h_.get('avgCost')} now {h_.get('price')} w {h_.get('weightPct')}% u {h_.get('unrealized')}")
+        except Exception as e19:
+            print("   etf paper: unavailable", e19)
+        try:
             cp_ = call("GET", "/api/mispricing/capital-plan?weeks=4", timeout=180)
             print(f"   CAPITAL PLAN now {cp_.get('now')} totals {cp_.get('totals')}")
             for w_ in cp_.get("weeks") or []:

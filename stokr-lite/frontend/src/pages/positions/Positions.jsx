@@ -12,6 +12,7 @@ import ExpiryBookView from './ExpiryBookView';
 import { ExpiryTimeline, WeekByWeek } from './WeekPlanVisuals';
 import BuybackPositions from './BuybackPositions';
 import OrderFlowPositions from './OrderFlowPositions';
+import EtfPortfolios from './EtfPortfolios';
 
 const signed = (v) => (v == null ? '—' : `${Number(v) > 0 ? '+' : ''}${inr(v)}`);
 
@@ -258,6 +259,7 @@ export default function Positions() {
             { v: 'buybacks', label: 'Buybacks' },
             { v: 'core', label: 'Strategy engine' },
             { v: 'flow', label: 'Order flow' },
+            { v: 'etf', label: 'ETF portfolios' },
           ]} />
           {tab === 'plan' && <WeeklyPlan />}
           {tab === 'expiry' && <ExpiryBookView />}
@@ -265,6 +267,7 @@ export default function Positions() {
           {tab === 'buybacks' && <BuybackPositions />}
           {tab === 'core' && <CoreStrategies />}
           {tab === 'flow' && <OrderFlowPositions />}
+          {tab === 'etf' && <EtfPortfolios />}
         </>
       )}
     </div>

@@ -1,20 +1,11 @@
 package com.stokr.etfmom;
 
-import com.stokr.core.data.KiteHistoricalClient;
-import com.stokr.core.model.Bar;
 import com.stokr.marketdata.MarketCalendar;
-import com.stokr.rotation.RotationService;
-import com.stokr.zerodha.ZerodhaSession;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -27,14 +18,12 @@ import java.util.TreeMap;
 @RequiredArgsConstructor
 public class EtfMomentumController {
 
-    /** First = the buy-and-hold benchmark. */
-    static final List<String> SYMBOLS = List.of("NIFTYBEES", "JUNIORBEES", "BANKBEES", "GOLDBEES", "MON100");
-    static final boolean[] EQUITY = {true, true, true, false, false};
+    static final List<String> SYMBOLS = EtfData.SYMBOLS;
+    static final boolean[] EQUITY = EtfData.EQUITY;
     static final LocalDate SPLIT = LocalDate.of(2019, 1, 1);
 
-    private final KiteHistoricalClient kite;
-    private final ZerodhaSession zerodha;
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
+    private final EtfData etfData;
+    private final EtfPaperService paper;
 
     private volatile Map<String, Object> cache;
     private volatile long cacheAt;
@@ -43,19 +32,14 @@ public class EtfMomentumController {
     public synchronized Map<String, Object> lab(@RequestParam(defaultValue = "false") boolean refresh) throws Exception {
         if (!refresh && cache != null && System.currentTimeMillis() - cacheAt < 6 * 3600_000L) return cache;
         LocalDate today = LocalDate.now(MarketCalendar.IST);
-        String csv = instruments();
-        Map<String, TreeMap<LocalDate, Double>> series = new LinkedHashMap<>();
+        EtfData.Loaded loaded = etfData.closes(LocalDate.of(2005, 1, 1), today);
+        Map<String, TreeMap<LocalDate, Double>> series = loaded.series();
         Map<String, Object> dataInfo = new LinkedHashMap<>();
-        List<String> splits = new ArrayList<>();
+        List<String> splits = new ArrayList<>(loaded.splits());
         for (String s : SYMBOLS) {
-            String tok = RotationService.equityToken(csv, s);
-            if (tok == null) throw new IllegalStateException(s + " not in Kite's NSE instruments");
-            TreeMap<LocalDate, Double> m = new TreeMap<>();
-            for (Bar b : kite.fetchToken(tok, "day", LocalDate.of(2005, 1, 1), today)) if (b.close() > 0) m.put(b.time().toLocalDate(), b.close());
+            TreeMap<LocalDate, Double> m = series.get(s);
             if (m.size() < 300) throw new IllegalStateException(s + ": only " + m.size() + " days of history");
-            splits.addAll(EtfMomentumLab.adjustSplits(s, m));
             dataInfo.put(s, Map.of("from", m.firstKey().toString(), "to", m.lastKey().toString(), "days", m.size()));
-            series.put(s, m);
         }
         EtfMomentumLab.Data data = EtfMomentumLab.align(SYMBOLS, series, EQUITY);
         int start = EtfMomentumLab.LOOKBACK[2] + 1;
@@ -108,21 +92,17 @@ public class EtfMomentumController {
         return out;
     }
 
+    /** The two paper books (top-3 momentum and equal weight), PAPER only. */
+    @GetMapping("/api/etfmom/paper")
+    public Map<String, Object> paper() {
+        return paper.view();
+    }
+
     static boolean passes(Map<String, Object> c, Map<String, Object> hold) {
         if (!(c.get("cagrAfterTaxPct") instanceof Double g) || !(c.get("maxDrawdownPct") instanceof Double dd)
                 || !(c.get("calmar") instanceof Double cal)) return false;
         double hg = hold.get("cagrAfterTaxPct") instanceof Double x ? x : Double.MAX_VALUE;
         double hc = hold.get("calmar") instanceof Double y ? y : Double.MAX_VALUE;
         return g > 6.5 && dd <= 25 && cal > hc && g >= 0.8 * hg;
-    }
-
-    private String instruments() throws Exception {
-        String t = zerodha.accessToken();
-        if (t == null) throw new IllegalStateException("Zerodha is not connected");
-        HttpResponse<String> r = http.send(HttpRequest.newBuilder(URI.create("https://api.kite.trade/instruments/NSE"))
-                .header("X-Kite-Version", "3").header("Authorization", "token " + zerodha.apiKey() + ":" + t)
-                .timeout(Duration.ofSeconds(60)).GET().build(), HttpResponse.BodyHandlers.ofString());
-        if (r.statusCode() != 200) throw new IllegalStateException("Kite NSE instruments HTTP " + r.statusCode());
-        return r.body();
     }
 }
