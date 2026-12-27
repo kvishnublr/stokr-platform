@@ -5,11 +5,15 @@ import com.stokr.core.engine.OpenTrade;
 import com.stokr.core.live.CoreSettings;
 import com.stokr.core.live.LiveTradingService;
 import com.stokr.core.risk.RiskConfig;
+import com.stokr.marketdata.MarketCalendar;
+import com.stokr.zerodha.ZerodhaSession;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,10 +27,19 @@ public class CoreController {
     private final LiveTradingService live;
     private final CoreSettings settings;
     private final JdbcTemplate jdbc;
+    private final ZerodhaSession zerodha;
 
     @GetMapping("/api/core/status")
     public Map<String, Object> status() {
-        return live.status();
+        Map<String, Object> s = new LinkedHashMap<>(live.status());
+        LocalDateTime now = LocalDateTime.now(MarketCalendar.IST);
+        LocalDate today = now.toLocalDate();
+        LocalTime t = now.toLocalTime();
+        boolean tradingDay = MarketCalendar.isTradingDay(today);
+        s.put("zerodhaConnected", zerodha.ready());
+        s.put("tradingDay", tradingDay);
+        s.put("marketOpen", tradingDay && !t.isBefore(LocalTime.of(9, 15)) && t.isBefore(LocalTime.of(15, 30)));
+        return s;
     }
 
     @GetMapping("/api/core/positions")

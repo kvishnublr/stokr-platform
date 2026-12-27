@@ -7,6 +7,7 @@ import com.stokr.core.market.BlackScholes;
 import com.stokr.core.market.Instruments;
 import com.stokr.core.market.MarketView;
 import com.stokr.core.market.SyntheticOptionModel;
+import com.stokr.core.model.Bar;
 import com.stokr.core.model.Contract;
 import com.stokr.core.model.Leg;
 import com.stokr.core.model.OptionType;
@@ -45,6 +46,9 @@ public final class DeltaStrangleStrategy implements Strategy {
     private final double stopCreditMultiple;
     private final double targetCreditFraction;
     private final double minCreditPoints;
+    private final double minVix;
+    private final double maxVix;
+    private final double maxGapPct;
     private final int wingSteps;
     private final int maxLots;
     private final Map<String, Object> params;
@@ -67,6 +71,9 @@ public final class DeltaStrangleStrategy implements Strategy {
         stopCreditMultiple = r.num("stopCreditMultiple", 1.5);
         targetCreditFraction = r.num("targetCreditFraction", 0);
         minCreditPoints = r.num("minCreditPoints", 5);
+        minVix = r.num("minVix", 0);
+        maxVix = r.num("maxVix", 0);
+        maxGapPct = r.num("maxGapPct", 0);
         // protective wings are mandatory: a naked strangle's loss on a spike has no floor
         wingSteps = Math.max(MIN_WING_STEPS, r.integer("wingSteps", 8));
         maxLots = r.integer("maxLots", 1);
@@ -83,6 +90,9 @@ public final class DeltaStrangleStrategy implements Strategy {
         p.put("stopCreditMultiple", stopCreditMultiple);
         p.put("targetCreditFraction", targetCreditFraction);
         p.put("minCreditPoints", minCreditPoints);
+        p.put("minVix", minVix);
+        p.put("maxVix", maxVix);
+        p.put("maxGapPct", maxGapPct);
         p.put("wingSteps", wingSteps);
         p.put("maxLots", maxLots);
         params = p;
@@ -122,8 +132,40 @@ public final class DeltaStrangleStrategy implements Strategy {
             }
             // flat: the first entry of the day only; after a stop, target or time exit it stays flat
             if (doneToday || ctx.entriesToday(ID, u) > 0 || !now.isBefore(lastEntry)) continue;
+            if (!passesSafetyFilters(u, m, ctx)) {
+                doneToday = true;
+                continue;
+            }
             enter(u, m, ctx, "opening strangle");
         }
+    }
+
+    private boolean passesSafetyFilters(String u, MarketView m, StrategyContext ctx) {
+        double vix = m.vix();
+        if (minVix > 0 && !Double.isNaN(vix) && vix < minVix) {
+            ctx.note(ID, u + ": skipped, VIX " + round(vix) + " below minVix " + minVix);
+            return false;
+        }
+        if (maxVix > 0 && !Double.isNaN(vix) && vix > maxVix) {
+            ctx.note(ID, u + ": skipped, VIX " + round(vix) + " above maxVix " + maxVix);
+            return false;
+        }
+        if (maxGapPct > 0) {
+            List<Bar> daily = m.dailyBars(u, 2);
+            List<Bar> intra = m.intradayBars(u);
+            if (!daily.isEmpty() && !intra.isEmpty()) {
+                double prevClose = daily.get(daily.size() - 1).close();
+                double openToday = intra.get(0).open();
+                if (prevClose > 0) {
+                    double gapPct = Math.abs((openToday - prevClose) / prevClose * 100.0);
+                    if (gapPct > maxGapPct) {
+                        ctx.note(ID, u + ": skipped, opening gap " + round(gapPct) + "% exceeds maxGapPct " + maxGapPct + "%");
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     private void enter(String u, MarketView m, StrategyContext ctx, String why) {

@@ -75,4 +75,26 @@ class DeltaStrangleTest {
         assertTrue(r.notes().stream().anyMatch(n -> n.contains("worst-case wing loss")),
                 "expected worst-case cap note, got: " + r.notes());
     }
+
+    @Test
+    void vixFiltersSkipOutOfRangeDays() {
+        BacktestResult low = run(FakeMarket.Shape.RANGE, Map.of("minVix", 15.0));
+        assertEquals(0, low.trades().size());
+        assertTrue(low.notes().stream().anyMatch(n -> n.contains("below minVix")));
+
+        BacktestResult high = run(FakeMarket.Shape.RANGE, Map.of("maxVix", 11.0));
+        assertEquals(0, high.trades().size());
+        assertTrue(high.notes().stream().anyMatch(n -> n.contains("above maxVix")));
+    }
+
+    @Test
+    void gapFilterSkipsLargeOpeningGaps() {
+        FakeMarket fm = new FakeMarket().index("NIFTY_50", 25000, DAYS, d -> FakeMarket.Shape.GAP_UP, 5).flatVix(DAYS, 13);
+        BacktestResult gap = new BacktestRunner(fm, new SyntheticOptionModel(), CostModel.zerodha2026())
+                .run(new BacktestConfig(DeltaStrangleStrategy.ID, Map.of("maxGapPct", 0.5),
+                        LocalDate.of(2026, 3, 2), LocalDate.of(2026, 6, 30),
+                        new RiskConfig(500_000, 0.10, 0.10, 0.2, 0.5, 2, 3, true, 0.065), 1, false));
+        assertEquals(0, gap.trades().size());
+        assertTrue(gap.notes().stream().anyMatch(n -> n.contains("exceeds maxGapPct")), "notes: " + gap.notes());
+    }
 }

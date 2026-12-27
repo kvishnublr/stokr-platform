@@ -91,13 +91,56 @@ function WeeklyPlan() {
 function CoreStrategies() {
   const to = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
   const from = new Date(Date.now() + 5.5 * 3600 * 1000 - 60 * 86400000).toISOString().slice(0, 10);
+  const st = useQuery({ queryKey: ['core-status'], queryFn: () => client.get('/core/status').then((r) => r.data), refetchInterval: 5000 });
   const pos = useQuery({ queryKey: ['core-positions'], queryFn: () => client.get('/core/positions').then((r) => r.data), refetchInterval: 5000 });
   const tr = useQuery({ queryKey: ['core-trades', from, to], queryFn: () => client.get('/core/trades', { params: { from, to, coreOnly: true } }).then((r) => r.data), refetchInterval: 30000 });
+  const s = st.data || {};
+  const r = s.risk || {};
+  const enabled = s.enabledStrategies || [];
+  const events = (s.recentEvents || []).slice(0, 15);
   const open = pos.data || [];
   const closed = tr.data || [];
   const total = closed.reduce((a, t) => a + Number(t.pnl || 0), 0);
+  const engineTone = s.state === 'RUNNING' ? 'green' : s.state === 'ERROR' ? 'red' : s.state === 'ENTRIES_BLOCKED' ? 'amber' : 'muted';
+  const roomTone = r.monthlyRoom == null ? undefined : r.monthlyRoom <= 0 ? 'red' : r.monthlyRoom < r.riskPerTrade ? 'amber' : 'green';
   return (
     <div className="space-y-4">
+      <Panel title="Strategy engine & risk budget" right={
+        <div className="flex flex-wrap gap-1.5">
+          <Pill tone="accent">{s.mode || 'PAPER'}</Pill>
+          <Pill tone={engineTone} live={s.state === 'RUNNING'}>Engine {s.state || '—'}{s.lastStepAt ? ` · ${String(s.lastStepAt).slice(11, 16)}` : ''}</Pill>
+          {s.zerodhaConnected != null && <Pill tone={s.zerodhaConnected ? 'green' : 'red'}>{s.zerodhaConnected ? 'Zerodha connected' : 'Zerodha offline'}</Pill>}
+          {s.tradingDay != null && <Pill tone={s.marketOpen ? 'green' : 'muted'} live={s.marketOpen}>{s.marketOpen ? 'Market open' : s.tradingDay ? 'Market closed' : 'Weekend / holiday'}</Pill>}
+          {s.killSwitch && <Pill tone="red">KILL SWITCH ON</Pill>}
+        </div>
+      }>
+        {s.problem && <div className="rounded-xl p-3 mb-3 text-xs font-bold t-amber" style={{ background: 'color-mix(in srgb, var(--amber) 12%, transparent)', border: '1px solid var(--amber)' }}>⚠ {s.problem}</div>}
+        {r.halted && <div className="rounded-xl p-3 mb-3 text-xs font-bold t-red" style={{ background: 'color-mix(in srgb, var(--red) 12%, transparent)', border: '1px solid var(--red)' }}>⛔ {r.haltReason || 'Loss limit hit: new entries paused.'}</div>}
+        {!r.halted && r.monthlyRoom != null && r.riskPerTrade != null && r.monthlyRoom < r.riskPerTrade && (
+          <div className="rounded-xl p-3 mb-3 text-xs font-bold t-amber" style={{ background: 'color-mix(in srgb, var(--amber) 12%, transparent)', border: '1px solid var(--amber)' }}>
+            ⚠ Monthly risk room ({inr(r.monthlyRoom)}) is below per-trade budget ({inr(r.riskPerTrade)}). New entries may be skipped until next month or a higher monthly limit.
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2 mb-3 text-xs">
+          <span className="font-bold t-muted">Enabled:</span>
+          {!enabled.length ? <span className="t-muted">None enabled (enable in Settings &amp; Risk)</span> : enabled.map((es) => {
+            const p = Object.entries(es.params || {}).map(([k, v]) => `${k}: ${v}`).join(', ');
+            return <Pill key={es.id} tone="accent">{es.id}{p ? ` (${p})` : ''}</Pill>;
+          })}
+        </div>
+        {r.capital != null && (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <Kpi label="Month P&L" value={signed(r.monthPnl)} tone={r.monthPnl > 0 ? 'green' : r.monthPnl < 0 ? 'red' : undefined}
+              sub={`monthly stop -${inr(r.maxMonthlyLoss)}`} />
+            <Kpi label="Monthly room left" value={inr(r.monthlyRoom)} tone={roomTone}
+              sub={`trade budget ${inr(r.tradeBudget)} / trade`} />
+            <Kpi label="Week P&L" value={signed(r.weekPnl)} tone={r.weekPnl > 0 ? 'green' : r.weekPnl < 0 ? 'red' : undefined}
+              sub={`today ${signed(r.dayPnl)}`} />
+            <Kpi label="Daily / Weekly stops" value={`-${inr(r.maxDailyLoss)} / -${inr(r.maxWeeklyLoss)}`}
+              sub={`open risk reserved ${inr(r.openReserved)}`} />
+          </div>
+        )}
+      </Panel>
       <Panel title="Open" right={<Pill tone="accent">PAPER</Pill>}>
         {!open.length ? <Empty>No open position in the strategy engine.</Empty> : (
           <table className="table-crystal text-xs">
@@ -113,6 +156,23 @@ function CoreStrategies() {
               </tr>
             ))}</tbody>
           </table>
+        )}
+      </Panel>
+      <Panel title="Engine activity & skip reasons" right={<span className="text-xs t-muted">{events.length} recent</span>}>
+        {!events.length ? <Empty>No engine events yet since last restart. Entries, rolls, stops, and skip reasons appear here during market hours.</Empty> : (
+          <ul className="space-y-2 text-xs">
+            {events.map((e, i) => {
+              const tone = e.type === 'OPEN' ? 'green' : e.type === 'CLOSE' ? 'accent' : e.type === 'REJECTED' || e.type === 'ERROR' ? 'red' : 'muted';
+              return (
+                <li key={i} className="flex flex-wrap items-center gap-2">
+                  <span className="t-muted font-mono w-12 shrink-0">{String(e.at || '').slice(11, 16)}</span>
+                  <Pill tone={tone}>{e.type}</Pill>
+                  {e.strategy && <span className="font-bold t-text">{e.strategy}</span>}
+                  <span className="t-muted min-w-0">{e.message}</span>
+                </li>
+              );
+            })}
+          </ul>
         )}
       </Panel>
       <Panel title="Closed · last 60 days" right={<span className="text-xs t-muted">{closed.length} trades · <b className={pnlClass(total)}>{signed(total)}</b></span>}>

@@ -53,12 +53,23 @@ public class LiveTradeStore implements TradeListener {
     }
 
     private void event(String type, String strategyId, String message) {
-        Map<String, Object> e = new LinkedHashMap<>();
-        e.put("at", java.time.LocalDateTime.now(com.stokr.marketdata.MarketCalendar.IST).withNano(0).toString());
-        e.put("type", type);
-        e.put("strategy", strategyId);
-        e.put("message", message);
+        String at = java.time.LocalDateTime.now(com.stokr.marketdata.MarketCalendar.IST).withNano(0).toString();
         synchronized (events) {
+            if (("NOTE".equals(type) || "REJECTED".equals(type)) && !events.isEmpty()) {
+                Map<String, Object> top = events.get(0);
+                if (type.equals(top.get("type"))
+                        && java.util.Objects.equals(strategyId, top.get("strategy"))
+                        && java.util.Objects.equals(message, top.get("message"))
+                        && String.valueOf(top.get("at")).startsWith(at.substring(0, 10))) {
+                    top.put("at", at);
+                    return;
+                }
+            }
+            Map<String, Object> e = new LinkedHashMap<>();
+            e.put("at", at);
+            e.put("type", type);
+            e.put("strategy", strategyId);
+            e.put("message", message);
             events.add(0, e);
             while (events.size() > MAX_EVENTS) events.remove(events.size() - 1);
         }

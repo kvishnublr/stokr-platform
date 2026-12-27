@@ -97,14 +97,55 @@ public class LiveTradingService {
     private volatile Map<String, Map<String, Object>> lastDecisions = Map.of();
 
     public Map<String, Object> status() {
+        LocalDate today = LocalDate.now(MarketCalendar.IST);
         Map<String, Object> s = new LinkedHashMap<>(status);
+        s.putIfAbsent("mode", "PAPER");
+        s.put("killSwitch", killSwitch.isActive());
+        s.put("enabledStrategies", settings.strategies().stream()
+                .filter(CoreSettings.StrategySetting::enabled)
+                .map(st -> Map.of("id", st.strategyId(), "params", st.params()))
+                .toList());
         try {
-            s.put("month", monthSummary(LocalDate.now(MarketCalendar.IST)));
+            s.put("month", monthSummary(today));
+            s.put("risk", riskSummary(today));
         } catch (Exception e) {
-            log.warn("month summary failed: {}", e.getMessage());
+            log.warn("month/risk summary failed: {}", e.getMessage());
         }
         s.put("recentEvents", tradeStore.recentEvents());
         return s;
+    }
+
+    /** Daily, weekly, and monthly P&L plus remaining risk budget so the UI shows any active lockouts. */
+    Map<String, Object> riskSummary(LocalDate today) {
+        RiskConfig cfg = settings.risk();
+        RiskManager rm;
+        List<OpenTrade> open;
+        if (engine != null && today.equals(engineDay)) {
+            rm = engine.risk();
+            open = engine.openTrades();
+        } else {
+            rm = new RiskManager(cfg);
+            seedRealizedFromDb(rm, today);
+            open = tradeStore.loadOpen();
+        }
+        double room = rm.monthlyRoom(today, open);
+        double budget = Math.min(cfg.riskPerTrade(), room);
+        double reserved = open.stream().mapToDouble(t -> Math.max(0, t.riskRupees)).sum();
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("capital", Math.round(cfg.capital()));
+        m.put("riskPerTrade", Math.round(cfg.riskPerTrade()));
+        m.put("maxDailyLoss", Math.round(cfg.maxDailyLoss()));
+        m.put("maxWeeklyLoss", Math.round(cfg.maxWeeklyLoss()));
+        m.put("maxMonthlyLoss", Math.round(cfg.maxMonthlyLoss()));
+        m.put("dayPnl", Math.round(rm.dayPnl(today, open)));
+        m.put("weekPnl", Math.round(rm.weekPnl(today, open)));
+        m.put("monthPnl", Math.round(rm.monthPnl(today, open)));
+        m.put("monthlyRoom", Math.round(room));
+        m.put("tradeBudget", Math.round(budget));
+        m.put("openReserved", Math.round(reserved));
+        m.put("halted", rm.haltedOn(today));
+        m.put("haltReason", rm.haltReason());
+        return m;
     }
 
     /** This month: paper trading P&L (closed + open), collateral yield accrued, and the monthly loss limit used. */
@@ -336,6 +377,13 @@ public class LiveTradingService {
 
     /** Restores this week's and month's realized P&L and today's entries so limits survive a restart. */
     private void seedToday(TradingEngine e, RiskManager risk, LocalDate today) {
+        seedRealizedFromDb(risk, today);
+        jdbc.query("SELECT strategy_type, underlying FROM live_positions WHERE engine_trade_id IS NOT NULL AND entered_at >= ?",
+                rs -> { e.seedEntry(today, rs.getString("strategy_type"), rs.getString("underlying")); },
+                java.sql.Timestamp.valueOf(today.atStartOfDay()));
+    }
+
+    private void seedRealizedFromDb(RiskManager risk, LocalDate today) {
         LocalDate monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
         LocalDate first = today.withDayOfMonth(1);
         LocalDate since = monday.isBefore(first) ? monday : first; // weekly and monthly loss limits
@@ -343,9 +391,6 @@ public class LiveTradingService {
                         + "AND status = 'CLOSED' AND exited_at >= ? GROUP BY exited_at::date",
                 rs -> { risk.seedRealized(rs.getDate("d").toLocalDate(), rs.getDouble("pnl")); },
                 java.sql.Timestamp.valueOf(since.atStartOfDay()));
-        jdbc.query("SELECT strategy_type, underlying FROM live_positions WHERE engine_trade_id IS NOT NULL AND entered_at >= ?",
-                rs -> { e.seedEntry(today, rs.getString("strategy_type"), rs.getString("underlying")); },
-                java.sql.Timestamp.valueOf(today.atStartOfDay()));
     }
 
     /** Old-retention cleanup for recorded quotes. */

@@ -4,18 +4,25 @@ import client from '../../api/client';
 import PageHeader from './PageHeader';
 import { isAdmin, errorText, inr } from '../../lib/format';
 
-function StrategyCard({ info, setting, admin }) {
+function StrategyCard({ info, setting, risk, admin }) {
   const qc = useQueryClient();
   const [enabled, setEnabled] = useState(setting?.enabled || false);
   const [text, setText] = useState(JSON.stringify(setting?.params || {}, null, 2));
   const [msg, setMsg] = useState(null);
   useEffect(() => { setEnabled(setting?.enabled || false); setText(JSON.stringify(setting?.params || {}, null, 2)); }, [setting]);
 
+  let parsed = null;
+  let parseErr = null;
+  try { parsed = JSON.parse(text || '{}'); } catch { parseErr = 'Parameters must be valid JSON'; }
+  const wingSteps = info.id === 'DELTA_STRANGLE' ? Number(parsed?.wingSteps ?? info.defaults?.wingSteps ?? 8) : null;
+  const maxWingApprox = wingSteps != null && risk?.capital ? wingSteps * 50 * 65 : null;
+  const wingCap = risk?.capital ? risk.capital * 0.05 : null;
+  const wingOverCap = maxWingApprox != null && wingCap != null && maxWingApprox > wingCap + 2500;
+
   const save = useMutation({
     mutationFn: () => {
-      let params;
-      try { params = JSON.parse(text || '{}'); } catch { throw new Error('Parameters must be valid JSON'); }
-      return client.put(`/admin/core/strategies/${info.id}`, { enabled, params });
+      if (parseErr) throw new Error(parseErr);
+      return client.put(`/admin/core/strategies/${info.id}`, { enabled, params: parsed });
     },
     onSuccess: () => { setMsg('Saved. The live engine picks this up on its next minute.'); qc.invalidateQueries({ queryKey: ['core-settings'] }); },
     onError: (e) => setMsg(errorText(e)),
@@ -37,6 +44,8 @@ function StrategyCard({ info, setting, admin }) {
         <summary className="text-sm font-semibold cursor-pointer">Parameter overrides (empty = defaults)</summary>
         <p className="text-xs text-slate-500 mt-1">Defaults: <code>{JSON.stringify(info.defaults)}</code></p>
         <textarea rows={6} disabled={!admin} className="input-crystal w-full mt-2 px-3 py-2 rounded-lg border border-slate-200 font-mono text-xs" value={text} onChange={(e) => setText(e.target.value)} />
+        {parseErr && <p className="text-xs text-rose-600 mt-1 font-semibold">{parseErr}</p>}
+        {wingOverCap && <p className="text-xs text-amber-700 mt-1 font-semibold">Warning: wingSteps {wingSteps} has a max wing distance of ~{inr(maxWingApprox)} per NIFTY lot, which likely exceeds the 5% worst-case cap ({inr(wingCap)}) and will block entries. Recommended: 6–8.</p>}
       </details>
       {admin && (
         <div className="flex items-center gap-3 mt-3">
@@ -74,7 +83,7 @@ function RiskCard({ risk, admin }) {
     <div className="card-crystal p-5">
       <h3 className="font-bold text-slate-800">Risk limits (one set for everything)</h3>
       <p className="text-sm text-slate-500 mt-1">
-        Risk per trade {inr(r.capital * r.riskPerTradePct)} · daily stop {inr(r.capital * r.maxDailyLossPct)} · weekly stop {inr(r.capital * r.maxWeeklyLossPct)} · monthly stop {inr(r.capital * r.maxMonthlyLossPct)}.
+        Risk per trade {inr(r.capital * r.riskPerTradePct)} · worst-case wing cap {inr(r.capital * 0.05)} (5%) · daily stop {inr(r.capital * r.maxDailyLossPct)} · weekly stop {inr(r.capital * r.maxWeeklyLossPct)} · monthly stop {inr(r.capital * r.maxMonthlyLossPct)}.
         Hitting a stop closes open positions and blocks entries (the monthly stop: until next month).
       </p>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3">
@@ -108,7 +117,7 @@ export default function StrategySettings() {
       {!admin && <div className="text-sm text-amber-700 mb-4">Only an admin can change these settings.</div>}
       <div className="space-y-4">
         <RiskCard risk={settings?.risk} admin={admin} />
-        {strategies.map((s) => <StrategyCard key={s.id} info={s} setting={byId[s.id]} admin={admin} />)}
+        {strategies.map((s) => <StrategyCard key={s.id} info={s} setting={byId[s.id]} risk={settings?.risk} admin={admin} />)}
       </div>
     </div>
   );

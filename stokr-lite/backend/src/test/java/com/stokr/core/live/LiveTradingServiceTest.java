@@ -112,5 +112,30 @@ class LiveTradingServiceTest {
         when(kill.isActive()).thenReturn(true);
         live.step(now);
         assertEquals("Kill switch is active", live.status().get("problem"));
+        assertEquals(true, live.status().get("killSwitch"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void statusExposesEnabledStrategiesAndRiskBudget() {
+        Map<String, Object> s = live.status();
+        var enabled = (List<Map<String, Object>>) s.get("enabledStrategies");
+        assertNotNull(enabled);
+        assertEquals(1, enabled.size());
+        assertEquals("RANGE_EXPIRY_CONDOR", enabled.get(0).get("id"));
+        var risk = (Map<String, Object>) s.get("risk");
+        assertNotNull(risk);
+        assertEquals(7500L, ((Number) risk.get("monthlyRoom")).longValue());
+        assertEquals(7500L, ((Number) risk.get("tradeBudget")).longValue());
+    }
+
+    @Test
+    void storeDeduplicatesConsecutiveIdenticalNotesOnSameDay() {
+        LiveTradeStore realStore = new LiveTradeStore(jdbc, new com.fasterxml.jackson.databind.ObjectMapper());
+        realStore.onNote("DELTA_STRANGLE", "NIFTY: no quote");
+        realStore.onNote("DELTA_STRANGLE", "NIFTY: no quote");
+        assertEquals(1, realStore.recentEvents().size());
+        realStore.onNote("DELTA_STRANGLE", "NIFTY: credit below 5");
+        assertEquals(2, realStore.recentEvents().size());
     }
 }
