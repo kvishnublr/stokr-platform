@@ -63,8 +63,9 @@ export function PositionCard({ p, compact }) {
   const cost = Number(p.shares || 0) * Number(p.buy_price || 0);
   const net = open ? p.markNet : p.net;
   const acc = open ? p.markAcceptance : p.acceptance;
+  const accent = skipped ? '#f59e0b' : open ? '#6366f1' : '#10b981';
   return (
-    <div className="rounded-2xl p-4" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+    <div className="rounded-2xl p-4 mp-up stokr-card-lift" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)', borderLeft: `4px solid ${accent}` }}>
       <div className="flex flex-wrap items-center gap-2">
         {!compact && <span className="font-extrabold t-text">{p.company}</span>}
         {!compact && <span className="text-[11px] t-muted">{p.exchange}:{p.symbol}</span>}

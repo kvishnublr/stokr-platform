@@ -210,6 +210,16 @@ public class FlowEngine {
             }
         }
         if (s.open != null) s.trades++;   // an open trade counts toward the day's limit
+        List<Map<String, Object>> dec = jdbc.queryForList(
+                "SELECT to_char(ts, 'HH24:MI:SS') AS at, status, reason FROM flow_decisions WHERE symbol = ? AND day = ? ORDER BY ts DESC LIMIT 1",
+                s.spec.name(), java.sql.Date.valueOf(d));
+        if (!dec.isEmpty()) {
+            Map<String, Object> ld = new LinkedHashMap<>();
+            ld.put("at", dec.get(0).get("at"));
+            ld.put("status", dec.get(0).get("status"));
+            ld.put("reason", dec.get(0).get("reason"));
+            s.lastDecision = ld;
+        }
     }
 
     /** Previous trading day's profile from Kite minute candles, plus the option OI walls (NIFTY). */
@@ -403,23 +413,33 @@ public class FlowEngine {
                 x.put("lastBar", lb);
                 x.put("vwap", FlowMath.round(lb.vwap()));
                 x.put("bias", FlowStrategy.bias(s.bars, rules));
+                x.put("lastBarDeltaPct", Math.round(lb.deltaRatio() * 1000.0) / 10.0);
+                double avgVol = FlowStrategy.avgVolume(s.bars, rules.volLookback());
+                x.put("lastBarVolX", avgVol > 0 ? FlowMath.round(lb.volume() / avgVol) : null);
                 long buy = 0, sell = 0;
+                double dHi = Double.NEGATIVE_INFINITY, dLo = Double.POSITIVE_INFINITY;
                 for (FlowMath.Bar bb : s.bars) {
                     buy += bb.buyVol();
                     sell += bb.sellVol();
+                    dHi = Math.max(dHi, bb.high());
+                    dLo = Math.min(dLo, bb.low());
                 }
                 x.put("dayBuyVol", buy);
                 x.put("daySellVol", sell);
+                x.put("dayOpen", s.bars.get(0).open());
+                x.put("dayHigh", dHi);
+                x.put("dayLow", dLo);
                 List<Map<String, Object>> lv = new ArrayList<>();
-                for (FlowStrategy.Level l : FlowStrategy.allLevels(s.bars, s.levels, rules)) lv.add(Map.of("name", l.name(), "price", FlowMath.round(l.price())));
+                for (FlowStrategy.Level l : FlowStrategy.allLevels(s.bars, s.levels, rules)) lv.add(levelMap(l));
                 lv.sort(Comparator.comparing(a -> -((Double) a.get("price"))));
                 x.put("levels", lv);
             } else {
                 List<Map<String, Object>> lv = new ArrayList<>();
-                for (FlowStrategy.Level l : s.levels) lv.add(Map.of("name", l.name(), "price", FlowMath.round(l.price())));
+                for (FlowStrategy.Level l : s.levels) lv.add(levelMap(l));
                 lv.sort(Comparator.comparing(a -> -((Double) a.get("price"))));
                 x.put("levels", lv);
             }
+            x.put("oiWallsAvailable", "NIFTY".equals(s.spec.name()));
             x.put("levelsNote", s.levelsNote);
             x.put("tradesToday", s.trades);
             x.put("lossesToday", s.losses);
@@ -436,8 +456,13 @@ public class FlowEngine {
                 op.put("at", o.at.toString());
                 if (b != null && b.bid() > 0) {
                     double px = o.side > 0 ? b.bid() : b.ask();
+                    int qty = o.lot * o.lots;
+                    double gross = o.side * (px - o.entry) * qty;
+                    double chargesEst = costs.future(o.side > 0, o.entry, qty) + costs.future(o.side < 0, px, qty);
                     op.put("mark", px);
-                    op.put("unrealized", FlowMath.round(o.side * (px - o.entry) * o.lot * o.lots));
+                    op.put("unrealizedGross", FlowMath.round(gross));
+                    op.put("chargesEst", FlowMath.round(chargesEst));
+                    op.put("unrealized", FlowMath.round(gross - chargesEst));
                 }
                 x.put("open", op);
             }
@@ -475,6 +500,15 @@ public class FlowEngine {
                 FROM flow_trades WHERE status = 'CLOSED'"""));
         m.put("open", jdbc.queryForObject("SELECT count(*) FROM flow_trades WHERE status = 'OPEN'", Long.class));
         return m;
+    }
+
+    static Map<String, Object> levelMap(FlowStrategy.Level l) {
+        String tier = switch (l.name()) {
+            case "PDH", "PDL", "P_POC", "CALL_OI", "PUT_OI", "VWAP" -> "MAJOR";
+            case "OR_HIGH", "OR_LOW" -> "KEY";
+            default -> "SECONDARY";
+        };
+        return Map.of("name", l.name(), "price", FlowMath.round(l.price()), "tier", tier);
     }
 
     Set<String> names() {

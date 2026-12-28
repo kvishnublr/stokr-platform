@@ -173,4 +173,13 @@ class FlowTest {
         assertTrue(last.buyVol() > 900, "buy " + last.buyVol());
         assertEquals(5000, last.oi());
     }
+
+    @Test
+    void levelMapTagsMajorKeyAndSecondaryTiers() {
+        assertEquals("MAJOR", FlowEngine.levelMap(new FlowStrategy.Level("PDH", 25500)).get("tier"));
+        assertEquals("MAJOR", FlowEngine.levelMap(new FlowStrategy.Level("CALL_OI", 26000)).get("tier"));
+        assertEquals("MAJOR", FlowEngine.levelMap(new FlowStrategy.Level("VWAP", 25300)).get("tier"));
+        assertEquals("KEY", FlowEngine.levelMap(new FlowStrategy.Level("OR_HIGH", 25355)).get("tier"));
+        assertEquals("SECONDARY", FlowEngine.levelMap(new FlowStrategy.Level("P_VAH", 25390)).get("tier"));
+    }
 }

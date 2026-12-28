@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import client from '../../api/client';
 import { Empty, Panel, Pill } from '../../components/ui';
 import { inr, num, pnlClass } from '../../lib/format';
+import { AnimatedNumber } from './MonitorVisuals';
 import { istDay, istTime } from './TradeBook';
 
 const WD = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', weekday: 'short', day: '2-digit', month: 'short' });
@@ -21,7 +22,7 @@ function OpenCard({ p, live }) {
   const lo = Math.min(hold - Math.abs(hold), now ?? hold);
   const pos = now == null ? null : Math.max(0, Math.min(100, ((now - lo) / Math.max(1, trigger - lo)) * 100));
   return (
-    <div className="panel panel-pad" style={{ borderLeft: `4px solid ${v.confirming ? 'var(--amber)' : 'var(--green)'}` }}>
+    <div className="panel panel-pad mp-up stokr-card-lift" style={{ borderLeft: `4px solid ${v.confirming ? 'var(--amber)' : 'var(--green)'}` }}>
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="font-bold t-text"><span className="t-green">{kindName(p.kind)}</span> {p.strike} <span className="t-muted font-normal text-sm">× {p.lots} lots</span></div>
@@ -35,8 +36,8 @@ function OpenCard({ p, live }) {
         <div className="rounded-lg p-2" style={{ background: 'var(--panel-2)' }}><div className="text-[10px] t-muted uppercase font-bold">Unwinds at</div><div className="font-extrabold t-text num">{inr(trigger)}</div></div>
       </div>
       <div className="mt-3">
-        <div className="h-2 rounded-full relative" style={{ background: 'var(--panel-2)' }}>
-          {pos != null && <div className="h-2 rounded-full" style={{ width: `${pos}%`, background: pos >= 100 ? 'var(--green)' : 'linear-gradient(90deg,var(--muted),var(--accent))' }} />}
+        <div className="h-2 rounded-full relative overflow-hidden" style={{ background: 'var(--panel-2)' }}>
+          {pos != null && <div className="h-2 rounded-full mp-grow" style={{ width: `${pos}%`, background: pos >= 100 ? 'var(--green)' : 'linear-gradient(90deg,var(--muted),var(--accent))' }} />}
         </div>
         <div className="flex justify-between text-[11px] t-muted mt-1">
           <span>{now == null ? 'live value appears while the market is open' : `${Math.round(pos)}% of the way to an early exit`}</span>
@@ -68,12 +69,12 @@ export default function Positions({ live }) {
         Closing early is expensive: selling the future pays 0.05% STT on its full value (about ₹850 a lot), which holding to expiry avoids — so early exits only happen when a gap flips a lot.
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-6 gap-2 mb-4">
-        <K label="Booked" v={<span className={pnlClass(s.realized)}>{inr(s.realized)}</span>} sub={`${(s.unwound ?? 0) - (s.swapped ?? 0)} unwound · ${s.swapped ?? 0} swapped · ${s.expired ?? 0} expired`} />
-        <K label="Gain from unwinding" v={<span className={pnlClass(s.gainFromUnwinding)}>{inr(s.gainFromUnwinding)}</span>} sub="vs holding the same to expiry" />
-        <K label="Locked in open" v={<span className="t-green">{inr(s.openLockedAtExpiry)}</span>} sub={`${open.length} open · paid at expiry if held`} />
-        <K label="Margin in use" v={inr(used)} sub={`${cap ? Math.round((used / cap) * 100) : 0}% of ${inr(cap)} · ${inr(book.marginPerLot)}/lot`} />
-        <K label="Return on margin" v={s.annualReturnOnMarginPct == null ? '—' : `${num(s.annualReturnOnMarginPct, 1)}%/yr`} sub="closed positions, by days held" />
-        <K label="Liquid ETF on blocked margin" v={<span className="t-green">{inr(s.liquidInterestOnBlockedMargin)}</span>} sub={`${num(s.liquidRatePct, 1)}%/yr if the margin is pledged LIQUIDBEES`} />
+        <K i={0} label="Booked" v={<span className={pnlClass(s.realized)}><AnimatedNumber value={Number(s.realized || 0)} format={(x) => inr(Math.round(x))} /></span>} sub={`${(s.unwound ?? 0) - (s.swapped ?? 0)} unwound · ${s.swapped ?? 0} swapped · ${s.expired ?? 0} expired`} />
+        <K i={1} label="Gain from unwinding" v={<span className={pnlClass(s.gainFromUnwinding)}><AnimatedNumber value={Number(s.gainFromUnwinding || 0)} format={(x) => inr(Math.round(x))} /></span>} sub="vs holding the same to expiry" />
+        <K i={2} label="Locked in open" v={<span className="t-green"><AnimatedNumber value={Number(s.openLockedAtExpiry || 0)} format={(x) => inr(Math.round(x))} /></span>} sub={`${open.length} open · paid at expiry if held`} />
+        <K i={3} label="Margin in use" v={<AnimatedNumber value={used} format={(x) => inr(Math.round(x))} />} sub={`${cap ? Math.round((used / cap) * 100) : 0}% of ${inr(cap)} · ${inr(book.marginPerLot)}/lot`} />
+        <K i={4} label="Return on margin" v={s.annualReturnOnMarginPct == null ? '—' : `${num(s.annualReturnOnMarginPct, 1)}%/yr`} sub="closed positions, by days held" />
+        <K i={5} label="Liquid ETF on blocked margin" v={<span className="t-green"><AnimatedNumber value={Number(s.liquidInterestOnBlockedMargin || 0)} format={(x) => inr(Math.round(x))} /></span>} sub={`${num(s.liquidRatePct, 1)}%/yr if the margin is pledged LIQUIDBEES`} />
       </div>
       {open.length ? (
         <div className="grid gap-3 lg:grid-cols-2 mb-4">{open.map((p) => <OpenCard key={p.id} p={p} live={byId[p.id]} />)}</div>
@@ -100,9 +101,9 @@ export default function Positions({ live }) {
   );
 }
 
-function K({ label, v, sub }) {
+function K({ label, v, sub, i = 0 }) {
   return (
-    <div className="rounded-xl p-3" style={{ background: 'var(--panel-2)' }}>
+    <div className="rounded-xl p-3 mp-up stokr-card-lift" style={{ animationDelay: `${i * 55}ms`, background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
       <div className="text-[10px] font-bold uppercase tracking-wider t-muted">{label}</div>
       <div className="text-lg font-extrabold num mt-0.5">{v}</div>
       <div className="text-[11px] t-muted">{sub}</div>

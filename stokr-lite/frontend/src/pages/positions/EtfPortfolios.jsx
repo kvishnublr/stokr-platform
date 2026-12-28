@@ -6,6 +6,7 @@ import { Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } f
 import client from '../../api/client';
 import { Empty, Panel, Pill } from '../../components/ui';
 import { inr, num, pnlClass } from '../../lib/format';
+import { AnimatedNumber } from '../mispricing/MonitorVisuals';
 
 const TITLES = {
   DUAL_TOP3: ['Top-3 momentum', 'Passed the lab test (narrowly): 10.1% a year after tax 2019-2026, worst fall 24%'],
@@ -18,9 +19,9 @@ function pct(v) {
   return `${n > 0 ? '+' : ''}${n.toFixed(2)}%`;
 }
 
-function Tile({ label, value, sub, tone }) {
+function Tile({ label, value, sub, tone, i = 0 }) {
   return (
-    <div className="rounded-xl p-3" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+    <div className="rounded-xl p-3 mp-up stokr-card-lift" style={{ animationDelay: `${i * 60}ms`, background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
       <div className="label">{label}</div>
       <div className={`text-xl font-extrabold num mt-0.5 ${tone || ''}`}>{value}</div>
       {sub && <div className="text-[11px] t-muted">{sub}</div>}
@@ -32,7 +33,7 @@ function Book({ b, capital }) {
   const [title, note] = TITLES[b.name] || [b.name, ''];
   if (!b.started) {
     return (
-      <Panel title={title}>
+      <Panel title={title} right={<Pill tone="amber">Awaiting close</Pill>}>
         <div className="text-xs t-muted mb-2">{note}</div>
         <Empty>Starts on the first trading day's close after deployment (processed between 15:45 and 19:45 IST).</Empty>
       </Panel>
@@ -43,14 +44,20 @@ function Book({ b, capital }) {
     book: Number(p.value),
     nifty: b.equity[0]?.nifty ? capital * (Number(p.nifty) / Number(b.equity[0].nifty)) : null,
   }));
+  const alpha = b.returnPct != null && b.niftyHoldReturnPct != null ? Number(b.returnPct) - Number(b.niftyHoldReturnPct) : null;
   return (
-    <Panel title={title} right={<span className="text-[11px] t-muted">since {b.startedOn} · last close {b.lastDay}</span>}>
+    <Panel title={title} right={
+      <div className="flex flex-wrap items-center gap-2">
+        {alpha != null && <Pill tone={alpha >= 0 ? 'green' : 'red'}>{alpha >= 0 ? 'Beat NIFTY' : 'Behind NIFTY'} {pct(alpha)}</Pill>}
+        <span className="text-[11px] t-muted">since {b.startedOn} · last close {b.lastDay}</span>
+      </div>
+    }>
       <div className="text-xs t-muted mb-3">{note}</div>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-        <Tile label="Value" value={inr(b.value)} sub={`after tax if sold: ${inr(b.valueAfterTaxIfSold)}`} />
-        <Tile label="Return" value={pct(b.returnPct)} tone={pnlClass(b.returnPct)} sub="charges and paid tax included" />
-        <Tile label="NIFTY hold, same days" value={pct(b.niftyHoldReturnPct)} tone={pnlClass(b.niftyHoldReturnPct)} sub="NIFTYBEES bought on day one" />
-        <Tile label="Cash" value={inr(b.cash)} sub={`charges ${inr(b.charges)} · tax paid ${inr(b.taxPaid)}`} />
+        <Tile i={0} label="Value" value={<AnimatedNumber value={Number(b.value || 0)} format={(x) => inr(Math.round(x))} />} sub={`after tax if sold: ${inr(b.valueAfterTaxIfSold)}`} />
+        <Tile i={1} label="Return" value={pct(b.returnPct)} tone={pnlClass(b.returnPct)} sub="charges and paid tax included" />
+        <Tile i={2} label="NIFTY hold, same days" value={pct(b.niftyHoldReturnPct)} tone={pnlClass(b.niftyHoldReturnPct)} sub="NIFTYBEES bought on day one" />
+        <Tile i={3} label="Cash" value={<AnimatedNumber value={Number(b.cash || 0)} format={(x) => inr(Math.round(x))} />} sub={`charges ${inr(b.charges)} · tax paid ${inr(b.taxPaid)}`} />
       </div>
       {series.length > 1 && (
         <div className="h-44 mt-3">
@@ -73,7 +80,13 @@ function Book({ b, capital }) {
             {(b.holdings || []).map((h) => (
               <tr key={h.symbol}>
                 <td className="font-bold">{h.symbol}</td><td className="num text-right">{num(h.qty)}</td><td className="num text-right">{num(h.avgCost)}</td>
-                <td className="num text-right">{num(h.price)}</td><td className="num text-right">{inr(h.value)}</td><td className="num text-right">{num(h.weightPct)}%</td>
+                <td className="num text-right">{num(h.price)}</td><td className="num text-right">{inr(h.value)}</td>
+                <td className="num text-right">
+                  <div>{num(h.weightPct)}%</div>
+                  <div className="h-1 rounded-full overflow-hidden mt-0.5 ml-auto w-16" style={{ background: 'var(--panel-border)' }}>
+                    <div className="h-full rounded-full mp-grow" style={{ width: `${Math.min(100, Number(h.weightPct || 0))}%`, background: 'var(--accent)' }} />
+                  </div>
+                </td>
                 <td className={`num text-right ${pnlClass(h.unrealized)}`}>{inr(h.unrealized)}</td>
               </tr>
             ))}
@@ -116,7 +129,7 @@ function Backtest() {
   const years = Object.keys(runs.NIFTY_HOLD?.all?.yearReturnsPct || {});
   const row = (k, per) => runs[k]?.[per] || {};
   return (
-    <Panel title="Backtest of these exact rules (2016 – today)" right={!on && <button className="btn" onClick={() => setOn(true)}>Show backtest</button>}>
+    <Panel title="Backtest of these exact rules (2016 – today)" right={!on && <button className="btn btn-primary" onClick={() => setOn(true)}>Show backtest</button>}>
       {!on ? <div className="text-xs t-muted">Replays both books and NIFTY buy-and-hold on Kite daily closes from Jan 2016 with ₹5 lakh each: charges, 0.1% slippage and estimated capital-gains tax included. Takes up to a minute the first time.</div>
         : q.isLoading ? <Empty>Running… loading 20 years of ETF closes from Kite</Empty>
           : q.isError ? <Empty>Backtest failed (Zerodha must be connected).</Empty> : (

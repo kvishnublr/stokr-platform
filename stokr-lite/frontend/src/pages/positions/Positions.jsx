@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import client from '../../api/client';
 import { Empty, Panel, Pill } from '../../components/ui';
 import { inr, num, pnlClass } from '../../lib/format';
+import { AnimatedNumber } from '../mispricing/MonitorVisuals';
 import ReversalPositions from '../mispricing/Positions';
 import ExpiryBookView from './ExpiryBookView';
 import { ExpiryTimeline, WeekByWeek } from './WeekPlanVisuals';
@@ -26,22 +27,25 @@ function role() {
 
 function Seg({ value, onChange, items }) {
   return (
-    <div className="inline-flex max-w-full overflow-x-auto rounded-xl p-1 gap-1" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+    <div className="mp-tabs">
       {items.map((it) => (
         <button key={it.v} type="button" onClick={() => onChange(it.v)}
-          className="px-3 py-1.5 rounded-lg text-xs font-bold transition whitespace-nowrap shrink-0"
-          style={value === it.v ? { background: 'var(--accent)', color: '#fff' } : { color: 'var(--muted)' }}>
-          {it.label}{it.count != null && <span className="ml-1.5 opacity-80">{it.count}</span>}
+          className={`mp-tab ${value === it.v ? 'on' : ''}`}
+          style={value === it.v ? { background: 'linear-gradient(135deg, var(--accent), var(--accent-2))', color: '#fff', boxShadow: '0 4px 14px color-mix(in srgb, var(--accent) 32%, transparent)' } : undefined}>
+          {it.icon && <span>{it.icon}</span>}
+          <span>{it.label}</span>
+          {it.count != null && it.count > 0 && <span className="mp-badge">{it.count}</span>}
+          {it.live && <span className="w-2 h-2 rounded-full dot-live" style={{ background: value === it.v ? '#fff' : 'var(--green)' }} />}
         </button>
       ))}
     </div>
   );
 }
 
-function Kpi({ label, value, sub, tone, children }) {
+function Kpi({ label, value, sub, tone, i = 0, children }) {
   const color = tone === 'green' ? 't-green' : tone === 'red' ? 't-red' : tone === 'amber' ? 't-amber' : 't-text';
   return (
-    <div className="rounded-xl p-3" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+    <div className="rounded-xl p-3 mp-up stokr-card-lift" style={{ animationDelay: `${i * 55}ms`, background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
       <div className="label">{label}</div>
       <div className={`text-xl font-extrabold mt-1 num ${color}`}>{value}</div>
       {sub && <div className="text-[11px] t-muted mt-0.5">{sub}</div>}
@@ -65,16 +69,16 @@ function WeeklyPlan() {
       <Panel title="How the capital works" right={<Pill tone="accent">PAPER</Pill>}>
         <div className="text-xs t-muted mb-3">All {inr(p.capital)} sits in a liquid ETF earning about {num(p.liquidRatePct, 1)}% a year every day. Slices of it work on top:</div>
         <div className="grid sm:grid-cols-3 gap-3">
-          <Kpi label="Liquid ETF (all capital)" value={inr(p.capital)} sub={`≈ ${inr((p.capital || 0) * (p.liquidRatePct || 0) / 100 / 52)} a week`} />
-          {(p.slices || []).map((sl) => (
-            <Kpi key={sl.name} label={sl.name} value={inr(sl.amount)} sub={sl.how} />
+          <Kpi i={0} label="Liquid ETF (all capital)" value={<AnimatedNumber value={Number(p.capital || 0)} format={(x) => inr(Math.round(x))} />} sub={`≈ ${inr((p.capital || 0) * (p.liquidRatePct || 0) / 100 / 52)} a week`} />
+          {(p.slices || []).map((sl, idx) => (
+            <Kpi i={idx + 1} key={sl.name} label={sl.name} value={<AnimatedNumber value={Number(sl.amount || 0)} format={(x) => inr(Math.round(x))} />} sub={sl.how} />
           ))}
         </div>
         <div className="grid sm:grid-cols-3 gap-3 mt-3">
-          <Kpi label="Reversal capital in use" value={inr(n.reversalCapitalUsed ?? n.reversalMarginUsed)} tone={n.reversalOverBy > 0 ? 'amber' : undefined}
+          <Kpi i={3} label="Reversal capital in use" value={<AnimatedNumber value={Number(n.reversalCapitalUsed ?? n.reversalMarginUsed ?? 0)} format={(x) => inr(Math.round(x))} />} tone={n.reversalOverBy > 0 ? 'amber' : undefined}
             sub={`margin ${inr(n.reversalMarginUsed)} + MTM cash · ${n.reversalOverBy > 0 ? `${inr(n.reversalOverBy)} over its ${inr(n.reversalSlice)} slice` : `within its ${inr(n.reversalSlice)} slice`}`} />
-          <Kpi label="Reversals locked, paid at expiry" value={signed(n.reversalLockedOpen)} tone="green" sub="open positions" />
-          <Kpi label="Since the plan started" value={signed(t.total)} tone={t.total >= 0 ? 'green' : 'red'} sub={`${num(t.returnPct, 2)}% of capital · from ${p.start}`} />
+          <Kpi i={4} label="Reversals locked, paid at expiry" value={<AnimatedNumber value={Number(n.reversalLockedOpen || 0)} format={(x) => signed(Math.round(x))} />} tone="green" sub="open positions" />
+          <Kpi i={5} label="Since the plan started" value={<AnimatedNumber value={Number(t.total || 0)} format={(x) => signed(Math.round(x))} />} tone={t.total >= 0 ? 'green' : 'red'} sub={`${num(t.returnPct, 2)}% of capital · from ${p.start}`} />
         </div>
       </Panel>
 
@@ -131,32 +135,76 @@ function CoreStrategies() {
         </div>
         {r.capital != null && (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <Kpi label="Month P&L" value={signed(r.monthPnl)} tone={r.monthPnl > 0 ? 'green' : r.monthPnl < 0 ? 'red' : undefined}
+            <Kpi i={0} label="Month P&L" value={<AnimatedNumber value={Number(r.monthPnl || 0)} format={(x) => signed(Math.round(x))} />} tone={r.monthPnl > 0 ? 'green' : r.monthPnl < 0 ? 'red' : undefined}
               sub={`monthly stop -${inr(r.maxMonthlyLoss)}`} />
-            <Kpi label="Monthly room left" value={inr(r.monthlyRoom)} tone={roomTone}
+            <Kpi i={1} label="Monthly room left" value={<AnimatedNumber value={Number(r.monthlyRoom || 0)} format={(x) => inr(Math.round(x))} />} tone={roomTone}
               sub={`trade budget ${inr(r.tradeBudget)} / trade`} />
-            <Kpi label="Week P&L" value={signed(r.weekPnl)} tone={r.weekPnl > 0 ? 'green' : r.weekPnl < 0 ? 'red' : undefined}
+            <Kpi i={2} label="Week P&L" value={<AnimatedNumber value={Number(r.weekPnl || 0)} format={(x) => signed(Math.round(x))} />} tone={r.weekPnl > 0 ? 'green' : r.weekPnl < 0 ? 'red' : undefined}
               sub={`today ${signed(r.dayPnl)}`} />
-            <Kpi label="Daily / Weekly stops" value={`-${inr(r.maxDailyLoss)} / -${inr(r.maxWeeklyLoss)}`}
+            <Kpi i={3} label="Daily / Weekly stops" value={`-${inr(r.maxDailyLoss)} / -${inr(r.maxWeeklyLoss)}`}
               sub={`open risk reserved ${inr(r.openReserved)}`} />
           </div>
         )}
       </Panel>
-      <Panel title="Open" right={<Pill tone="accent">PAPER</Pill>}>
+      <Panel title="Open" right={<Pill tone="accent" live={open.length > 0}>PAPER · {open.length} open</Pill>}>
         {!open.length ? <Empty>No open position in the strategy engine.</Empty> : (
-          <table className="table-crystal text-xs">
-            <thead><tr><th>Entry</th><th>Strategy</th><th>Legs</th><th className="text-right">P&amp;L now</th><th className="text-right">Best</th><th>Why</th></tr></thead>
-            <tbody>{open.map((p) => (
-              <tr key={p.id}>
-                <td className="font-mono">{String(p.entryTime).replace('T', ' ').slice(0, 16)}</td>
-                <td className="t-text font-bold">{p.strategy}</td>
-                <td className="text-[11px]">{(p.legs || []).join(' · ')}</td>
-                <td className={`text-right font-mono font-bold ${pnlClass(p.pnl)}`}>{signed(p.pnl)}{p.estimatedMark ? '*' : ''}</td>
-                <td className="text-right font-mono">{signed(p.peakPnl)}</td>
-                <td className="text-[11px] t-muted">{p.reason}</td>
-              </tr>
-            ))}</tbody>
-          </table>
+          <div className="grid gap-3 xl:grid-cols-2">
+            {open.map((p, idx) => {
+              const stopMax = Number(p.rules?.maxLoss || 0);
+              const lossUsedPct = stopMax > 0 && p.pnl < 0 ? Math.min(100, (Math.abs(p.pnl) / stopMax) * 100) : 0;
+              return (
+                <div key={p.id} className="rounded-2xl p-4 mp-up stokr-card-lift"
+                  style={{ animationDelay: `${idx * 70}ms`, background: 'var(--panel-2)', border: '1px solid var(--panel-border)', borderLeft: `4px solid ${p.pnl >= 0 ? 'var(--green)' : 'var(--amber)'}` }}>
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-extrabold text-sm t-text">{p.strategy}</span>
+                        <Pill tone="green" live>{p.instrument || 'NIFTY'}</Pill>
+                      </div>
+                      <div className="text-[11px] t-muted font-mono mt-0.5">Entered {String(p.entryTime).replace('T', ' ').slice(0, 16)} IST</div>
+                    </div>
+                    <div className="text-right">
+                      <div className={`text-2xl font-black num ${pnlClass(p.pnl)}`}>
+                        <AnimatedNumber value={Number(p.pnl || 0)} format={(x) => signed(Math.round(x))} />{p.estimatedMark ? '*' : ''}
+                      </div>
+                      <div className="text-[11px] t-muted num">Best {signed(p.peakPnl)}</div>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-3">
+                    {(p.legs || []).map((leg, li) => {
+                      const isSell = String(leg).startsWith('SELL');
+                      const ep = p.entryPrices?.[li];
+                      return (
+                        <div key={li} className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-[11px]"
+                          style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <span className={`font-extrabold px-1.5 py-0.5 rounded text-[9px] ${isSell ? 't-red' : 't-green'}`}
+                              style={{ background: isSell ? 'var(--red-soft)' : 'var(--green-soft)' }}>
+                              {isSell ? 'SELL' : 'BUY'}
+                            </span>
+                            <span className="font-semibold t-text truncate">{String(leg).replace(/^(SELL|BUY)\s+/, '')}</span>
+                          </span>
+                          {ep != null && <span className="font-mono t-muted shrink-0">@ {num(ep, 2)}</span>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {stopMax > 0 && (
+                    <div className="mt-3">
+                      <div className="flex justify-between text-[10px] t-muted num mb-1">
+                        <span>Stop headroom (-{inr(stopMax)})</span>
+                        <span>{Math.round(lossUsedPct)}% of stop used</span>
+                      </div>
+                      <div className="h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--panel-border)' }}>
+                        <div className="h-full rounded-full mp-grow" style={{ width: `${Math.max(4, lossUsedPct)}%`, background: lossUsedPct > 70 ? 'var(--red)' : lossUsedPct > 30 ? 'var(--amber)' : 'var(--green)' }} />
+                      </div>
+                    </div>
+                  )}
+                  {p.reason && <div className="text-[11px] t-muted mt-2">{p.reason}</div>}
+                </div>
+              );
+            })}
+          </div>
         )}
       </Panel>
       <Panel title="Engine activity & skip reasons" right={<span className="text-xs t-muted">{events.length} recent</span>}>
@@ -240,7 +288,11 @@ export default function Positions() {
   const [mode, setMode] = useState('PAPER');
   const [tab, setTab] = useState('expiry');
   const lv = useQuery({ queryKey: ['mispricing-live'], queryFn: () => client.get('/mispricing/live').then((r) => r.data), refetchInterval: 2000, enabled: mode === 'PAPER' && tab === 'reversals' });
+  const coreSt = useQuery({ queryKey: ['core-status'], queryFn: () => client.get('/core/status').then((r) => r.data), refetchInterval: 15000, enabled: mode === 'PAPER' });
+  const flowSt = useQuery({ queryKey: ['flow-status'], queryFn: () => client.get('/flow/status').then((r) => r.data), refetchInterval: 15000, enabled: mode === 'PAPER' });
   const live = useMemo(() => lv.data?.live || {}, [lv.data]);
+  const coreOpen = Number(coreSt.data?.openTrades || 0);
+  const flowLive = Boolean(flowSt.data?.feedLive);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -250,24 +302,26 @@ export default function Positions() {
         </div>
         <Seg value={mode} onChange={setMode} items={[{ v: 'PAPER', label: 'Paper' }, { v: 'LIVE', label: 'Live' }]} />
       </div>
-      {mode === 'LIVE' ? <LivePositions /> : (
+      {mode === 'LIVE' ? <div key="live" className="stokr-tab-pane"><LivePositions /></div> : (
         <>
           <Seg value={tab} onChange={setTab} items={[
-            { v: 'plan', label: 'Weekly plan' },
-            { v: 'expiry', label: 'Expiry books' },
-            { v: 'reversals', label: 'Reversals' },
-            { v: 'buybacks', label: 'Buybacks' },
-            { v: 'core', label: 'Strategy engine' },
-            { v: 'flow', label: 'Order flow' },
-            { v: 'etf', label: 'ETF portfolios' },
+            { v: 'plan', label: 'Weekly plan', icon: '📅' },
+            { v: 'expiry', label: 'Expiry books', icon: '⏱' },
+            { v: 'reversals', label: 'Reversals', icon: '⚡' },
+            { v: 'buybacks', label: 'Buybacks', icon: '🎟' },
+            { v: 'core', label: 'Strategy engine', icon: '🛡', count: coreOpen || null, live: coreOpen > 0 },
+            { v: 'flow', label: 'Order flow', icon: '📊', live: flowLive },
+            { v: 'etf', label: 'ETF portfolios', icon: '🧺' },
           ]} />
-          {tab === 'plan' && <WeeklyPlan />}
-          {tab === 'expiry' && <ExpiryBookView />}
-          {tab === 'reversals' && <ReversalPositions live={live} />}
-          {tab === 'buybacks' && <BuybackPositions />}
-          {tab === 'core' && <CoreStrategies />}
-          {tab === 'flow' && <OrderFlowPositions />}
-          {tab === 'etf' && <EtfPortfolios />}
+          <div key={tab} className="stokr-tab-pane">
+            {tab === 'plan' && <WeeklyPlan />}
+            {tab === 'expiry' && <ExpiryBookView />}
+            {tab === 'reversals' && <ReversalPositions live={live} />}
+            {tab === 'buybacks' && <BuybackPositions />}
+            {tab === 'core' && <CoreStrategies />}
+            {tab === 'flow' && <OrderFlowPositions />}
+            {tab === 'etf' && <EtfPortfolios />}
+          </div>
         </>
       )}
     </div>
