@@ -286,9 +286,30 @@ public class MoverService {
         if (!enabled || !MarketCalendar.isTradingDay(today)) return;
         try {
             syncNseDelivery(today.minusDays(4), today);
+            syncDailyBarsFromDelivery(today.minusDays(14));
             runSwingScan(false);
         } catch (Exception e) {
             log.warn("NSE delivery sync / swing scan failed: {}", e.getMessage());
+        }
+    }
+
+    /** Backfills all tracked NSE:* daily market_bars directly from official NSE bhavcopy so 10Y Core Ensemble never goes stale. */
+    public int syncDailyBarsFromDelivery(LocalDate from) {
+        try {
+            int n = jdbc.update(
+                    "INSERT INTO market_bars (symbol, timeframe, ts, open, high, low, close, volume) "
+                            + "SELECT 'NSE:' || n.symbol, 'day', n.trade_date::timestamp, "
+                            + "n.open_price, n.high_price, n.low_price, n.close_price, n.total_qty "
+                            + "FROM nse_delivery_data n "
+                            + "WHERE n.trade_date >= ? "
+                            + "AND ('NSE:' || n.symbol) IN (SELECT DISTINCT symbol FROM market_bars WHERE timeframe='day' AND symbol LIKE 'NSE:%') "
+                            + "ON CONFLICT (symbol, timeframe, ts) DO NOTHING",
+                    Date.valueOf(from));
+            if (n > 0) log.info("Synced {} daily NSE:* bars from nse_delivery_data (since {})", n, from);
+            return n;
+        } catch (Exception e) {
+            log.warn("syncDailyBarsFromDelivery warning: {}", e.getMessage());
+            return 0;
         }
     }
 
@@ -884,7 +905,8 @@ public class MoverService {
     public Map<String, Object> syncAllRecent() {
         LocalDate today = LocalDate.now(MarketCalendar.IST);
         int delivRows = syncNseDelivery(today.minusDays(7), today);
-        int barRows = syncStockBars(today.minusDays(5), today);
+        int filledDaily = syncDailyBarsFromDelivery(today.minusDays(14));
+        int barRows = syncStockBars(today.minusDays(5), today) + filledDaily;
         labCache = null;
         int swingRows = runSwingScan(true);
         return Map.of("deliveryRows", delivRows, "barsSaved", barRows, "swingRows", swingRows);

@@ -293,9 +293,9 @@ public class CoreEnsembleService {
         capScales.put("UNSCALED", 100.0);
 
         // Current sleeve picks (normalized sleeve weights combining active sleeves!)
-        List<PickWeight> pSm60 = pickMom(lt, N, cl, ema50, turnMed20, vol20, ret60, vol60, 8, bull200);
-        List<PickWeight> pBrd = pickMom(lt, N, cl, ema50, turnMed20, vol20, ret60, vol60, 10, breadthOn);
-        List<PickWeight> pSm90 = pickMom(lt, N, cl, ema50, turnMed20, vol20, ret90, vol90, 5, bull200);
+        List<PickWeight> pSm60 = pickMom(lt, N, cl, ema50, turnMed20, vol20, ret60, vol60, 60.0, 8, bull200);
+        List<PickWeight> pBrd = pickMom(lt, N, cl, ema50, turnMed20, vol20, ret60, vol60, 60.0, 10, breadthOn);
+        List<PickWeight> pSm90 = pickMom(lt, N, cl, ema50, turnMed20, vol20, ret90, vol90, 90.0, 5, bull200);
 
         Map<Integer, Double> combW = new HashMap<>();
         Map<Integer, List<String>> combSrc = new HashMap<>();
@@ -421,9 +421,13 @@ public class CoreEnsembleService {
         }
 
         Map<String, Object> coreStats = profiles.get(5);
+        int freshCount = 0;
+        for (int j = 0; j < N; j++) if (Double.isFinite(cl[lt][j])) freshCount++;
         res.put("asOfDate", dates.get(lt).toString());
         res.put("fromDate", dates.get(startT).toString());
         res.put("symbolsLoaded", N);
+        res.put("freshSymbols", freshCount);
+        res.put("staleSymbols", N - freshCount);
         res.put("daysLoaded", T - startT);
         res.put("computeMs", System.currentTimeMillis() - t0);
         res.put("coreCagr", coreStats.get("cagr"));
@@ -603,14 +607,15 @@ public class CoreEnsembleService {
     private record PickWeight(int j, double w) {}
 
     private List<PickWeight> pickMom(int t, int N, double[][] cl, double[][] ema50, double[][] turnMed20,
-                                     double[][] vol20, double[][] retLb, double[][] volLb, int topK, boolean allowed) {
+                                     double[][] vol20, double[][] retLb, double[][] volLb, double lbDays, int topK, boolean allowed) {
         if (!allowed || t < 1) return List.of();
+        double sqrtLb = Math.sqrt(lbDays);
         List<double[]> cands = new ArrayList<>();
         for (int j = 0; j < N; j++) {
             double c = cl[t][j], e = ema50[t][j], tr = turnMed20[t][j], r = retLb[t][j], v = volLb[t][j];
             if (!Double.isFinite(c) || !Double.isFinite(e) || !Double.isFinite(tr) || !Double.isFinite(r) || !Double.isFinite(v)) continue;
             if (tr < MIN_TURNOVER_CR || c <= e || r <= 0.03 || v <= 0.005) continue;
-            double sc = r / (v * Math.sqrt(60.0));
+            double sc = r / (v * sqrtLb);
             cands.add(new double[]{j, sc, Math.max(Double.isFinite(vol20[t][j]) ? vol20[t][j] : 0.015, 0.008)});
         }
         cands.sort((a, b) -> Double.compare(b[1], a[1]));
@@ -649,7 +654,7 @@ public class CoreEnsembleService {
                     if (!(breadth50[t - 1] > 45.0 && bd > -10.0)) allow = false;
                 }
                 double[] nw = new double[N];
-                for (PickWeight pw : pickMom(t - 1, N, cl, ema50, turnMed20, vol20, retLb, volLb, topK, allow)) {
+                for (PickWeight pw : pickMom(t - 1, N, cl, ema50, turnMed20, vol20, retLb, volLb, 60.0, topK, allow)) {
                     nw[pw.j] = pw.w;
                 }
                 double turn = 0;
