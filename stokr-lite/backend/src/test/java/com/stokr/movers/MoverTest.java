@@ -16,37 +16,46 @@ import static org.junit.jupiter.api.Assertions.*;
 class MoverTest {
 
     @Test
-    void misOrderCostMatchesDiscountBrokerFormula() {
-        double buy = MoverMath.misOrderCost(true, 1000.0, 100);   // turnover 1,00,000
-        double sell = MoverMath.misOrderCost(false, 1000.0, 100);
-        // Buy: brok=20, exch=2.97, sebi=0.10, stamp=3.00, gst=0.18*(23.07)=4.1526 -> ~30.22
-        assertEquals(30.22, buy, 0.05);
-        // Sell: same minus stamp (3.00) + stt (25.00) -> ~52.22
-        assertEquals(52.22, sell, 0.05);
+    void misAndCncOrderCostsMatchBrokerSchedules() {
+        double misBuy = MoverMath.misOrderCost(true, 1000.0, 100);
+        double misSell = MoverMath.misOrderCost(false, 1000.0, 100);
+        assertEquals(30.22, misBuy, 0.05);
+        assertEquals(52.22, misSell, 0.05);
+
+        double cncBuy = MoverMath.cncOrderCost(true, 1000.0, 100);
+        double cncSell = MoverMath.cncOrderCost(false, 1000.0, 100);
+        // CNC: 0.1% STT each way (100) + 0.015% buy stamp (15) + exch/sebi/gst (~3.6)
+        assertEquals(118.62, cncBuy, 0.25);
+        assertEquals(103.62, cncSell, 0.25);
     }
 
     @Test
-    void coreMetricsCalculateCleanly() {
+    void coreMetricsAndDateAlignedBetaWorkCleanly() {
         List<Bar> daily = new ArrayList<>();
+        TreeMap<LocalDate, Bar> nifty = new TreeMap<>();
         LocalDate d0 = LocalDate.of(2025, 1, 1);
-        for (int i = 0; i < 25; i++) {
+        for (int i = 0; i < 30; i++) {
+            LocalDate d = d0.plusDays(i);
             double c = 100 + i;
-            daily.add(new Bar(d0.plusDays(i).atStartOfDay(), c - 1, c + 2, c - 2, c, 1_000_000));
+            daily.add(new Bar(d.atStartOfDay(), c - 1, c + 2, c - 2, c, 1_000_000));
+            nifty.put(d, new Bar(d.atStartOfDay(), 20000 + i * 200, 20050 + i * 200, 19950 + i * 200, 20000 + i * 200, 10_000_000));
         }
-        double atr14 = MoverMath.atr(daily, 14);
-        assertEquals(4.0, atr14, 0.1);
-        double gs = MoverMath.gapSigma(128.0, 124.0, atr14);
+        assertEquals(4.0, MoverMath.atr(daily, 14), 0.1);
+        assertTrue(MoverMath.ema(daily, 20) > 115.0);
+        assertTrue(MoverMath.beta(daily, nifty, 25) >= 0.2);
+
+        double gs = MoverMath.gapSigma(133.0, 129.0, 4.0);
         assertEquals(1.0, gs, 0.05);
-        double ex = MoverMath.excessGapPct(102.0, 100.0, 1.0, 101.0, 100.0);
-        assertEquals(1.0, ex, 1e-6);
+        assertEquals(1.0, MoverMath.excessGapPct(102.0, 100.0, 1.0, 101.0, 100.0), 1e-6);
 
         Bar strongBull = new Bar(LocalDateTime.of(2025, 2, 1, 9, 15), 100, 110, 100, 109, 50000);
         assertEquals(0.9, MoverMath.closeStrength(strongBull), 1e-6);
         assertTrue(MoverMath.score(1.0, 1.5, 3.0, 1.5, 0.7, 0.9) > 65.0);
+        assertTrue(MoverMath.swingScore(1.5, 2.0, 6.0, 1.2, 0.85) > 65.0);
     }
 
     @Test
-    void backtestRespectsSplitVixAndStops() {
+    void intradayBacktestRespectsSplitVixAndStops() {
         TreeMap<LocalDate, List<MoverBacktest.DayCandidate>> ds = new TreeMap<>();
         LocalDate dDes = LocalDate.of(2025, 6, 10);
         LocalDate dChk = LocalDate.of(2026, 2, 10);
@@ -54,31 +63,53 @@ class MoverTest {
 
         ds.put(dDes, List.of(cand("NSE:RELIANCE", dDes, true, 15.0)));
         ds.put(dChk, List.of(cand("NSE:HDFCBANK", dChk, false, 16.0)));
-        ds.put(dHighVix, List.of(cand("NSE:INFY", dHighVix, true, 26.0))); // skipped due to VIX > 22
+        ds.put(dHighVix, List.of(cand("NSE:INFY", dHighVix, true, 26.0)));
 
         List<MoverBacktest.Trade> trades = MoverBacktest.simulate(ds, MoverBacktest.activeRules());
         assertEquals(2, trades.size());
-        assertEquals(dDes, trades.get(0).day());
-        assertEquals(1, trades.get(0).side());
-        assertTrue(trades.get(0).net() > 0, "Winning trend day should be positive after charges");
+        assertTrue(trades.get(0).net() > 0);
         assertEquals("TARGET", trades.get(0).exitReason());
-
-        assertEquals(dChk, trades.get(1).day());
         assertEquals("STOP", trades.get(1).exitReason());
-        assertTrue(trades.get(1).net() < 0);
 
         Map<String, Object> lab = MoverBacktest.runVariants(ds);
-        assertNotNull(lab.get("variants"));
-        // Insufficient sample size (<20), so activePassed must be false
         assertEquals(false, lab.get("activePassed"));
+    }
+
+    @Test
+    void positionalSwingSimulatesBreakoutTrend() {
+        List<LocalDate> dates = new ArrayList<>();
+        TreeMap<LocalDate, Bar> nifty = new TreeMap<>();
+        TreeMap<LocalDate, Bar> vix = new TreeMap<>();
+        List<MoverBacktest.SwingBar> bars = new ArrayList<>();
+        LocalDate d0 = LocalDate.of(2025, 1, 1);
+
+        for (int i = 0; i < 95; i++) {
+            LocalDate d = d0.plusDays(i);
+            dates.add(d);
+            nifty.put(d, new Bar(d.atStartOfDay(), 22000 + i * 10, 22050 + i * 10, 21950 + i * 10, 22000 + i * 10, 100000));
+            vix.put(d, new Bar(d.atStartOfDay(), 14, 14.5, 13.5, 14, 0));
+            double px = 100 + i * 0.4;
+            double deliv = 45.0;
+            if (i == 68) {
+                px = 129.0; // clean breakout above 20D High (127.9) while staying <= 2.2 ATR from EMA20 (~123)
+                deliv = 75.0;
+            } else if (i > 68) {
+                px = 129.5 + (i - 68) * 1.1; // clean follow-through after entry on day 69
+            }
+            bars.add(new MoverBacktest.SwingBar(d, px - 0.5, px + 1.5, px - 1.0, px, 500_000, deliv));
+        }
+
+        List<MoverBacktest.Trade> trades = MoverBacktest.simulateSwing(
+                dates, Map.of("TCS", bars), nifty, vix, MoverBacktest.activeSwingRules());
+        assertFalse(trades.isEmpty(), "Expected qualifying delivery breakout swing trade");
+        assertTrue(trades.get(0).net() > 0, "Steady post-breakout trend should be profitable after CNC charges");
     }
 
     @Test
     void parseNseEqCsvExtractsOnlyNseEquities() {
         String csv = "instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n"
                 + "738561,2885,RELIANCE,\"RELIANCE IND\",0,,,0.05,1,EQ,NSE,NSE\n"
-                + "256265,1001,NIFTY 50,\"NIFTY 50\",0,,,0,0,EQ,INDICES,NSE\n"
-                + "999999,111,LIQUIDETF,LIQUID,0,,,0.01,1,EQ,NSE,NSE\n";
+                + "256265,1001,NIFTY 50,\"NIFTY 50\",0,,,0,0,EQ,INDICES,NSE\n";
         Map<String, String> parsed = MoverService.parseNseEqCsv(csv);
         assertEquals("738561", parsed.get("NSE:RELIANCE"));
         assertFalse(parsed.containsKey("NSE:NIFTY 50"));

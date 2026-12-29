@@ -13,7 +13,7 @@ import java.time.LocalTime;
 import java.util.List;
 import java.util.Map;
 
-/** Morning Movers quant stock scanner, out-of-sample backtest lab, and paper book (PAPER ONLY). */
+/** Morning Movers (Intraday MIS) & Positional Swing (5-15D CNC) quant scanner, OOS lab & paper book. */
 @RestController
 @RequiredArgsConstructor
 public class MoverController {
@@ -28,13 +28,14 @@ public class MoverController {
     @GetMapping("/api/movers/scans")
     public List<Map<String, Object>> scans(
             @RequestParam(required = false) String day,
-            @RequestParam(required = false) String phase) {
+            @RequestParam(required = false) String phase,
+            @RequestParam(required = false) String horizon) {
         LocalDate d = (day == null || day.isBlank()) ? LocalDate.now(MarketCalendar.IST) : LocalDate.parse(day);
-        return service.scans(d, phase);
+        return service.scans(d, phase, horizon);
     }
 
     @GetMapping("/api/movers/trades")
-    public List<Map<String, Object>> trades(@RequestParam(defaultValue = "60") int days) {
+    public List<Map<String, Object>> trades(@RequestParam(defaultValue = "90") int days) {
         return service.trades(Math.max(1, Math.min(365, days)));
     }
 
@@ -45,16 +46,20 @@ public class MoverController {
 
     @PostMapping("/api/movers/scan-now")
     @PreAuthorize("hasRole('ADMIN')")
-    public Map<String, Object> scanNow(@RequestParam(defaultValue = "AUTO") String phase) {
+    public Map<String, Object> scanNow(@RequestParam(defaultValue = "ALL") String phase) {
         LocalDate today = LocalDate.now(MarketCalendar.IST);
         LocalTime now = LocalTime.now(MarketCalendar.IST);
-        String target = "AUTO".equalsIgnoreCase(phase)
-                ? (now.isBefore(LocalTime.of(9, 15)) ? "PREOPEN" : "OPEN_5M")
-                : phase.toUpperCase();
-        int rows = "PREOPEN".equals(target)
-                ? service.runPreopenScan(today)
-                : service.runOpen5mScan(today, false);
-        return Map.of("phase", target, "rows", rows, "status", service.status());
+        String target = phase.toUpperCase();
+        int intradayRows = 0;
+        int swingRows = 0;
+        if ("ALL".equals(target) || "INTRADAY".equals(target) || "AUTO".equals(target) || "PREOPEN".equals(target) || "OPEN_5M".equals(target)) {
+            boolean pre = "PREOPEN".equals(target) || (("ALL".equals(target) || "AUTO".equals(target)) && now.isBefore(LocalTime.of(9, 15)));
+            intradayRows = pre ? service.runPreopenScan(today) : service.runOpen5mScan(today, false);
+        }
+        if ("ALL".equals(target) || "SWING".equals(target) || "POSITIONAL".equals(target)) {
+            swingRows = service.runSwingScan(true);
+        }
+        return Map.of("phase", target, "intradayRows", intradayRows, "swingRows", swingRows, "status", service.status());
     }
 
     @PostMapping("/api/movers/sync")

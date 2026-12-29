@@ -2,13 +2,14 @@ package com.stokr.movers;
 
 import com.stokr.core.model.Bar;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 /**
- * Pure quantitative calculations for the Morning Movers scanner and backtest (shared identically between live and
- * backtest with zero look-ahead).
+ * Pure quantitative calculations shared across Intraday and Positional Morning Movers scanners & backtests.
  */
 public final class MoverMath {
 
@@ -27,6 +28,18 @@ public final class MoverMath {
         return brokerage + stt + exch + sebi + stamp + gst;
     }
 
+    /** Exact NSE Equity Delivery (CNC) charges: zero brokerage, 0.1% STT on BOTH buy and sell, 0.015% buy stamp. */
+    public static double cncOrderCost(boolean buy, double price, int qty) {
+        double turnover = Math.abs(price * qty);
+        if (turnover <= 0) return 0;
+        double stt = 0.001 * turnover;
+        double exch = 0.0000297 * turnover;
+        double sebi = 0.000001 * turnover;
+        double stamp = buy ? 0.00015 * turnover : 0.0;
+        double gst = 0.18 * (exch + sebi);
+        return stt + exch + sebi + stamp + gst;
+    }
+
     /** 14-day Average True Range from completed daily bars (oldest first). NaN if fewer than period + 1 bars. */
     public static double atr(List<Bar> daily, int period) {
         if (daily == null || daily.size() < period + 1) return Double.NaN;
@@ -42,35 +55,71 @@ public final class MoverMath {
         return sum / period;
     }
 
-    /** OLS beta of stock daily returns vs NIFTY daily returns over the trailing {@code lookback} bars. Defaults to 1.0. */
+    /** Date-aligned OLS beta of stock daily returns vs benchmark index daily returns over {@code lookback} bars. */
+    public static double beta(List<Bar> stockDaily, Map<LocalDate, Bar> indexByDate, int lookback) {
+        if (stockDaily == null || indexByDate == null || stockDaily.size() < 20 || indexByDate.size() < 20) return 1.0;
+        int start = Math.max(1, stockDaily.size() - lookback);
+        List<Double> sRets = new ArrayList<>(lookback);
+        List<Double> iRets = new ArrayList<>(lookback);
+        for (int i = start; i < stockDaily.size(); i++) {
+            Bar cur = stockDaily.get(i);
+            Bar prev = stockDaily.get(i - 1);
+            Bar idxCur = indexByDate.get(cur.time().toLocalDate());
+            Bar idxPrev = indexByDate.get(prev.time().toLocalDate());
+            if (idxCur != null && idxPrev != null && prev.close() > 0 && idxPrev.close() > 0) {
+                sRets.add((cur.close() - prev.close()) / prev.close());
+                iRets.add((idxCur.close() - idxPrev.close()) / idxPrev.close());
+            }
+        }
+        return regressBeta(sRets, iRets);
+    }
+
+    /** Trailing OLS beta from parallel stock/index bar lists (kept for compact callers). */
     public static double beta(List<Bar> stockDaily, List<Bar> indexDaily, int lookback) {
         if (stockDaily == null || indexDaily == null || stockDaily.size() < 20 || indexDaily.size() < 20) return 1.0;
         int n = Math.min(lookback, Math.min(stockDaily.size(), indexDaily.size()) - 1);
         if (n < 15) return 1.0;
-        double[] sx = new double[n], ix = new double[n];
-        double mx = 0, my = 0;
+        List<Double> sRets = new ArrayList<>(n);
+        List<Double> iRets = new ArrayList<>(n);
         for (int k = 0; k < n; k++) {
             int si = stockDaily.size() - n + k;
             int ii = indexDaily.size() - n + k;
-            double sr = stockDaily.get(si - 1).close() > 0
-                    ? (stockDaily.get(si).close() - stockDaily.get(si - 1).close()) / stockDaily.get(si - 1).close() : 0;
-            double ir = indexDaily.get(ii - 1).close() > 0
-                    ? (indexDaily.get(ii).close() - indexDaily.get(ii - 1).close()) / indexDaily.get(ii - 1).close() : 0;
-            sx[k] = sr;
-            ix[k] = ir;
-            my += sr;
-            mx += ir;
+            double scPrev = stockDaily.get(si - 1).close();
+            double icPrev = indexDaily.get(ii - 1).close();
+            if (scPrev > 0 && icPrev > 0) {
+                sRets.add((stockDaily.get(si).close() - scPrev) / scPrev);
+                iRets.add((indexDaily.get(ii).close() - icPrev) / icPrev);
+            }
         }
+        return regressBeta(sRets, iRets);
+    }
+
+    private static double regressBeta(List<Double> sRets, List<Double> iRets) {
+        int n = sRets.size();
+        if (n < 15) return 1.0;
+        double mx = 0, my = 0;
+        for (int k = 0; k < n; k++) { mx += iRets.get(k); my += sRets.get(k); }
         mx /= n;
         my /= n;
         double cov = 0, var = 0;
         for (int k = 0; k < n; k++) {
-            double dx = ix[k] - mx;
-            cov += dx * (sx[k] - my);
+            double dx = iRets.get(k) - mx;
+            cov += dx * (sRets.get(k) - my);
             var += dx * dx;
         }
         if (var <= 1e-12) return 1.0;
         return Math.max(0.2, Math.min(2.5, cov / var));
+    }
+
+    /** Final Exponential Moving Average value over {@code period} bars (oldest first). */
+    public static double ema(List<Bar> bars, int period) {
+        if (bars == null || bars.isEmpty()) return Double.NaN;
+        double k = 2.0 / (period + 1.0);
+        double e = bars.get(0).close();
+        for (int i = 1; i < bars.size(); i++) {
+            e = bars.get(i).close() * k + e * (1.0 - k);
+        }
+        return e;
     }
 
     /** Median daily rupee turnover in Crores over trailing {@code lookback} sessions. */
@@ -127,25 +176,29 @@ public final class MoverMath {
         return vol > 0 ? pv / vol : (bars.isEmpty() ? 0 : bars.get(bars.size() - 1).close());
     }
 
-    /**
-     * Composite Morning Mover score [0..100]: rewards clean Gap_Sigma (0.4-1.5), beta-adjusted ExcessGap, RVOL_5m,
-     * prior-day Delivery spike with compression, and candle close strength.
-     */
+    /** Intraday Morning Mover score [0..100]. */
     public static double score(double absGapSigma, double absExcessPct, double rvol, double delivRatio,
                                double compression, double closeAligned) {
         double s = 0;
-        // Gap_Sigma sweet spot 0.4..1.5 gets up to 25 pts
         if (absGapSigma >= 0.4 && absGapSigma <= 1.6) s += 25.0 * Math.min(1.0, absGapSigma / 1.1);
-        else if (absGapSigma > 1.6 && absGapSigma <= 2.2) s += 14.0;
-        // Idiosyncratic excess gap >= 0.8% gets up to 20 pts
+        else if (absGapSigma >= 0.3 && absGapSigma <= 2.2) s += 16.0;
         s += 20.0 * Math.min(1.0, absExcessPct / 1.8);
-        // RVOL >= 2.5x gets up to 30 pts
         if (rvol > 0) s += 30.0 * Math.min(1.0, Math.max(0.0, rvol - 1.0) / 3.0);
-        // Delivery ratio + prior compression up to 15 pts
         double delivPts = delivRatio > 1.0 ? Math.min(1.0, (delivRatio - 1.0) / 0.8) : 0;
-        double compPts = (compression > 0 && compression < 0.85) ? (1.0 - compression) / 0.85 : 0;
+        double compPts = (compression > 0 && compression < 1.05) ? (1.05 - compression) / 1.05 : 0;
         s += 10.0 * delivPts + 5.0 * Math.max(0, compPts);
-        // Candle drive alignment (0..1) up to 10 pts
+        s += 10.0 * Math.max(0.0, Math.min(1.0, closeAligned));
+        return Math.round(Math.min(100.0, s) * 10.0) / 10.0;
+    }
+
+    /** Positional Swing score [0..100]: rewards Institutional Delivery Spike, RS vs NIFTY, non-extended trend continuation. */
+    public static double swingScore(double delivRatio, double rvol, double rs20Pct, double atrExtFromEma20, double closeAligned) {
+        double s = 0;
+        s += 30.0 * Math.min(1.0, Math.max(0.0, delivRatio - 0.9) / 0.9);
+        s += 25.0 * Math.min(1.0, Math.max(0.0, rs20Pct) / 10.0);
+        s += 20.0 * Math.min(1.0, Math.max(0.0, rvol - 0.8) / 2.0);
+        double extScore = atrExtFromEma20 <= 2.2 ? Math.max(0.2, 1.0 - Math.max(0, atrExtFromEma20 - 0.5) / 2.2) : 0;
+        s += 15.0 * extScore;
         s += 10.0 * Math.max(0.0, Math.min(1.0, closeAligned));
         return Math.round(Math.min(100.0, s) * 10.0) / 10.0;
     }
