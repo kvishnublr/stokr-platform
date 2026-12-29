@@ -51,21 +51,21 @@ public class KiteHistoricalClient {
         return INDEX_TOKENS.get(symbol);
     }
 
-    /** Bars for [from, to] (dates inclusive) at "minute" or "day" resolution. */
+    /** Bars for [from, to] (dates inclusive) at "minute", "5minute" or "day" resolution. */
     public List<Bar> fetch(String symbol, String timeframe, LocalDate from, LocalDate to) throws InterruptedException {
         String token = tokenFor(symbol);
         if (token == null) throw new IllegalArgumentException("No Kite instrument token for " + symbol);
         return fetchToken(token, timeframe, from, to);
     }
 
-    /** Bars for any Kite instrument token. */
+    /** Bars for any Kite instrument token at "minute", "5minute" or "day" resolution. */
     public List<Bar> fetchToken(String token, String timeframe, LocalDate from, LocalDate to) throws InterruptedException {
-        boolean minute = "minute".equals(timeframe);
-        int window = minute ? 60 : 2000;
+        String tf = "minute".equals(timeframe) ? "minute" : "5minute".equals(timeframe) ? "5minute" : "day";
+        int window = "minute".equals(tf) ? 60 : "5minute".equals(tf) ? 90 : 2000;
         List<Bar> out = new ArrayList<>();
         for (LocalDate start = from; !start.isAfter(to); start = start.plusDays(window)) {
             LocalDate end = start.plusDays(window - 1).isAfter(to) ? to : start.plusDays(window - 1);
-            String url = BASE + "/instruments/historical/" + token + "/" + (minute ? "minute" : "day")
+            String url = BASE + "/instruments/historical/" + token + "/" + tf
                     + "?from=" + start.atStartOfDay().format(PARAM).replace(" ", "%20")
                     + "&to=" + end.atTime(23, 59, 59).format(PARAM).replace(" ", "%20");
             out.addAll(parse(get(url)));

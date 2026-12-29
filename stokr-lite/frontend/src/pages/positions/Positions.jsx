@@ -13,6 +13,7 @@ import ExpiryBookView from './ExpiryBookView';
 import { ExpiryTimeline, WeekByWeek } from './WeekPlanVisuals';
 import BuybackPositions from './BuybackPositions';
 import OrderFlowPositions from './OrderFlowPositions';
+import MoversPositions from './MoversPositions';
 import EtfPortfolios from './EtfPortfolios';
 
 const signed = (v) => (v == null ? '—' : `${Number(v) > 0 ? '+' : ''}${inr(v)}`);
@@ -387,9 +388,12 @@ export default function Positions() {
   const lv = useQuery({ queryKey: ['mispricing-live'], queryFn: () => client.get('/mispricing/live').then((r) => r.data), refetchInterval: 2000, enabled: mode === 'PAPER' && tab === 'reversals' });
   const coreSt = useQuery({ queryKey: ['core-status'], queryFn: () => client.get('/core/status').then((r) => r.data), refetchInterval: 15000, enabled: mode === 'PAPER' });
   const flowSt = useQuery({ queryKey: ['flow-status'], queryFn: () => client.get('/flow/status').then((r) => r.data), refetchInterval: 15000, enabled: mode === 'PAPER' });
+  const moversSt = useQuery({ queryKey: ['movers-status'], queryFn: () => client.get('/movers/status').then((r) => r.data), refetchInterval: 15000, enabled: mode === 'PAPER' });
   const live = useMemo(() => lv.data?.live || {}, [lv.data]);
   const coreOpen = Number(coreSt.data?.openTrades || 0);
   const flowLive = Boolean(flowSt.data?.feedLive);
+  const moversOpen = (moversSt.data?.openTrades || []).length;
+  const moversLive = Boolean(moversSt.data?.paperTrades && moversSt.data?.marketOpen);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -408,6 +412,7 @@ export default function Positions() {
             { v: 'buybacks', label: 'Buybacks', icon: '🎟' },
             { v: 'core', label: 'Strategy engine', icon: '🛡', count: coreOpen || null, live: coreOpen > 0 },
             { v: 'flow', label: 'Order flow', icon: '📊', live: flowLive },
+            { v: 'movers', label: 'Morning movers', icon: '🚀', count: moversOpen || null, live: moversLive },
             { v: 'etf', label: 'ETF portfolios', icon: '🧺' },
           ]} />
           <div key={tab} className="stokr-tab-pane">
@@ -417,6 +422,7 @@ export default function Positions() {
             {tab === 'buybacks' && <BuybackPositions />}
             {tab === 'core' && <CoreStrategies />}
             {tab === 'flow' && <OrderFlowPositions />}
+            {tab === 'movers' && <MoversPositions />}
             {tab === 'etf' && <EtfPortfolios />}
           </div>
         </>
