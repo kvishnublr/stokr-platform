@@ -68,11 +68,31 @@ class MoverTest {
         List<MoverBacktest.Trade> trades = MoverBacktest.simulate(ds, MoverBacktest.activeRules());
         assertEquals(2, trades.size());
         assertTrue(trades.get(0).net() > 0);
-        assertEquals("TARGET", trades.get(0).exitReason());
+        assertEquals("EOD", trades.get(0).exitReason());
         assertEquals("STOP", trades.get(1).exitReason());
+
+        List<MoverBacktest.Trade> capped = MoverBacktest.simulate(ds, MoverBacktest.variants().get("D3_ORB_NOVWAP_BOTH"));
+        assertEquals("TARGET", capped.get(0).exitReason());
 
         Map<String, Object> lab = MoverBacktest.runVariants(ds);
         assertEquals(false, lab.get("activePassed"));
+    }
+
+    @Test
+    void waitOrbSkipsWhenOpeningRangeNeverBreaks() {
+        LocalDate d = LocalDate.of(2026, 2, 12);
+        List<Bar> bars = List.of(
+                new Bar(LocalDateTime.of(d, LocalTime.of(9, 15)), 1000, 1015, 999, 1013, 200_000),
+                new Bar(LocalDateTime.of(d, LocalTime.of(9, 20)), 1012, 1014, 1005, 1008, 120_000),
+                new Bar(LocalDateTime.of(d, LocalTime.of(9, 25)), 1008, 1013, 1002, 1006, 110_000),
+                new Bar(LocalDateTime.of(d, LocalTime.of(9, 50)), 1006, 1030, 1005, 1028, 150_000)
+        );
+        MoverBacktest.DayCandidate noBreak = new MoverBacktest.DayCandidate(
+                "NSE:RELIANCE", bars, 1000.0, 20.0, 1.0, 0.65, 1.2, 2.5, 1.4, 0.85, 0.90, 15.0, 3.5);
+        TreeMap<LocalDate, List<MoverBacktest.DayCandidate>> ds = new TreeMap<>();
+        ds.put(d, List.of(noBreak));
+        List<MoverBacktest.Trade> trades = MoverBacktest.simulate(ds, MoverBacktest.activeRules());
+        assertTrue(trades.isEmpty(), "waitOrb should skip when 09:15 high is not broken by 09:45");
     }
 
     @Test
@@ -103,6 +123,38 @@ class MoverTest {
                 dates, Map.of("TCS", bars), nifty, vix, MoverBacktest.activeSwingRules());
         assertFalse(trades.isEmpty(), "Expected qualifying delivery breakout swing trade");
         assertTrue(trades.get(0).net() > 0, "Steady post-breakout trend should be profitable after CNC charges");
+    }
+
+    @Test
+    void swingP6AllowsNormalDeliveryRatioOnePointZero() {
+        List<LocalDate> dates = new ArrayList<>();
+        TreeMap<LocalDate, Bar> nifty = new TreeMap<>();
+        TreeMap<LocalDate, Bar> vix = new TreeMap<>();
+        List<MoverBacktest.SwingBar> bars = new ArrayList<>();
+        LocalDate d0 = LocalDate.of(2025, 1, 1);
+
+        for (int i = 0; i < 95; i++) {
+            LocalDate d = d0.plusDays(i);
+            dates.add(d);
+            nifty.put(d, new Bar(d.atStartOfDay(), 22000 + i * 10, 22050 + i * 10, 21950 + i * 10, 22000 + i * 10, 100000));
+            vix.put(d, new Bar(d.atStartOfDay(), 14, 14.5, 13.5, 14, 0));
+            double px = 100 + i * 0.4;
+            double deliv = 45.0; // steady 1.0x delivery ratio
+            if (i == 68) {
+                px = 129.0;
+                deliv = 46.0; // 1.02x — passes P6_DELIV1_BULL (1.00x), blocked by legacy P5 (1.20x)
+            } else if (i > 68) {
+                px = 129.5 + (i - 68) * 1.1;
+            }
+            bars.add(new MoverBacktest.SwingBar(d, px - 0.5, px + 1.5, px - 1.0, px, 500_000, deliv));
+        }
+
+        List<MoverBacktest.Trade> p6 = MoverBacktest.simulateSwing(
+                dates, Map.of("TCS", bars), nifty, vix, MoverBacktest.activeSwingRules());
+        List<MoverBacktest.Trade> p5 = MoverBacktest.simulateSwing(
+                dates, Map.of("TCS", bars), nifty, vix, MoverBacktest.swingVariants().get("P5_CONT_15D_BULL"));
+        assertFalse(p6.isEmpty(), "P6_DELIV1_BULL should accept 1.02x delivery ratio breakout");
+        assertTrue(p5.isEmpty(), "Legacy P5_CONT_15D_BULL should skip 1.02x delivery ratio");
     }
 
     @Test

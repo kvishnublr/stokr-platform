@@ -117,7 +117,7 @@ function GlassStat({ label, value, sub, toneColor = '#ffffff', money = false, su
  * Directional 4-point trade ladder (Stop Loss ALWAYS on left at 0%, Entry/Trigger at 28%, T1 at 65%, T2 on right at 100%)
  * for BOTH LONG and SHORT directions, plus a live pulsing LTP marker showing exact trade progress.
  */
-function PriceLadder({ direction, ltp, stop, trigger, t1, t2 }) {
+function PriceLadder({ direction, ltp, stop, trigger, t1, t2, triggerLabel = '20D High' }) {
   if (stop == null || trigger == null || t1 == null || t2 == null) return null;
   const s = Number(stop);
   const tr = Number(trigger);
@@ -154,9 +154,9 @@ function PriceLadder({ direction, ltp, stop, trigger, t1, t2 }) {
           style={{ left: `${ltpPos}%`, transition: 'left .4s ease' }}
         />
       </div>
-      <div className="grid grid-cols-4 gap-1 text-[10px] num mt-1.5">
+        <div className="grid grid-cols-4 gap-1 text-[10px] num mt-1.5">
         <div><span className="t-muted">Stop Loss</span> <b className="t-red block">₹{num(stop, 1)}</b></div>
-        <div><span className="t-muted">Entry/Trig</span> <b className="t-text block">₹{num(trigger, 1)}</b></div>
+        <div><span className="t-muted">{triggerLabel}</span> <b className="t-text block">₹{num(trigger, 1)}</b></div>
         <div><span className="t-muted">Target 1</span> <b className="t-green block">₹{num(t1, 1)}</b></div>
         <div className="text-right"><span className="t-muted">Target 2</span> <b className="t-green block">₹{num(t2, 1)}</b></div>
       </div>
@@ -241,12 +241,86 @@ function EquityCurve({ curve = [], title, splitDate = '2026-01-01', net, trades,
   );
 }
 
-/** Top 3 actionable cards with PriceLadder, capital risk, and per-symbol 2-year historical backtest record. */
-function TopPickCards({ rows, horizon, bySymbol = {} }) {
+function distToTrigPct(row) {
+  const ltp = Number(row.ltp || 0);
+  const trig = Number(row.trigger_price || ltp);
+  if (ltp <= 0 || trig <= 0) return 0;
+  return row.direction === 'SHORT'
+    ? ((ltp - trig) / ltp) * 100
+    : ((trig - ltp) / ltp) * 100;
+}
+
+function parseVerdict(row, horizon = 'POSITIONAL') {
+  const reason = String(row.reason || '');
+  const status = String(row.status || '');
+  const isPos = horizon === 'POSITIONAL';
+  const dist = distToTrigPct(row);
+  const delivOk = Number(row.deliv_ratio || 0) >= (isPos ? 1.0 : 1.2);
+  if (status === 'TAKEN') return { key: 'TAKEN', label: 'TAKEN', tone: 'green', rank: 0, isConfirmed: true, dist };
+  if (reason.startsWith('[CONFIRMED · A+]')) return { key: 'CONFIRMED_APLUS', label: 'BUY · A+', tone: 'green', rank: 0, isConfirmed: true, isAPlus: true, dist };
+  if (reason.startsWith('[CONFIRMED]')) return { key: 'CONFIRMED', label: 'BUY NOW', tone: 'green', rank: 1, isConfirmed: true, dist };
+  if (status === 'SIGNAL') return { key: 'CONFIRMED', label: 'BUY NOW', tone: 'green', rank: 1, isConfirmed: true, dist };
+  if (reason.startsWith('[WAIT ORB]')) return { key: 'WAIT_ORB', label: 'WAIT ORB', tone: 'accent', rank: 2, isWaitOrb: true, isNear: true, dist };
+  if (reason.startsWith('[WATCH]') || status === 'CANDIDATE') {
+    if (isPos && dist <= 3.0 && delivOk) {
+      return { key: 'NEAR_BREAK', label: 'NEAR TRIG', tone: 'amber', rank: 2, isNear: true, isWatch: true, dist };
+    }
+    if (!isPos && dist <= 1.0) {
+      return { key: 'NEAR_BREAK', label: 'NEAR ORB', tone: 'amber', rank: 2, isNear: true, isWatch: true, dist };
+    }
+    return { key: 'FAR_WATCH', label: 'TOO FAR', tone: 'muted', rank: 3, isWatch: true, isFar: true, dist };
+  }
+  return { key: 'SKIPPED', label: 'SKIP', tone: 'muted', rank: 4, dist };
+}
+
+function cleanReason(reason) {
+  return String(reason || '')
+    .replace(/^\[(CONFIRMED · A\+|CONFIRMED|WAIT ORB|WATCH)\]\s*/, '')
+    .trim();
+}
+
+function computePositionSize({ trig, sl, capital, riskPct, isPos }) {
+  if (!trig || trig <= 0) return { qty: 0, notional: 0, margin: 0, riskRs: 0, slPct: 0, riskPctActual: 0, cappedBySlot: false };
+  const riskPerShare = Math.abs(trig - sl);
+  const slPct = (riskPerShare / trig) * 100;
+  const riskBudget = capital * (riskPct / 100);
+  const slotCap = isPos ? capital / 5 : capital / 3;
+  const bySlot = Math.floor(slotCap / trig);
+  const byRisk = riskPerShare > 0 ? Math.floor(riskBudget / riskPerShare) : bySlot;
+  const qty = Math.max(1, Math.min(bySlot || 1, byRisk || 1));
+  const notional = qty * trig;
+  const margin = isPos ? Math.round(notional) : Math.round(notional / 5);
+  const riskRs = Math.round(qty * riskPerShare);
+  return {
+    qty,
+    notional: Math.round(notional),
+    margin,
+    riskRs,
+    slPct,
+    riskPctActual: capital > 0 ? (riskRs / capital) * 100 : 0,
+    cappedBySlot: bySlot < byRisk,
+  };
+}
+
+/** Top 3 actionable cards with PriceLadder, dynamic capital/risk sizing, 6 confirmation pills & 2Y edge record. */
+function TopPickCards({ rows, horizon, bySymbol = {}, sectorMap = {}, capital, riskPct }) {
+  const [copiedKey, setCopiedKey] = useState(null);
+  const isPos = horizon === 'POSITIONAL';
   const picks = useMemo(() => {
-    const qualified = rows.filter((r) => r.status === 'TAKEN' || r.status === 'SIGNAL' || r.status === 'CANDIDATE');
-    return (qualified.length >= 3 ? qualified : rows).slice(0, 3);
-  }, [rows]);
+    const sorted = [...rows].sort((a, b) => {
+      const va = parseVerdict(a, horizon);
+      const vb = parseVerdict(b, horizon);
+      if (va.rank !== vb.rank) return va.rank - vb.rank;
+      const ha = bySymbol[a.symbol];
+      const hb = bySymbol[b.symbol];
+      const negA = ha && ha.trades >= 2 && Number(ha.net) < 0 ? 1 : 0;
+      const negB = hb && hb.trades >= 2 && Number(hb.net) < 0 ? 1 : 0;
+      if (negA !== negB) return negA - negB;
+      if (va.isNear && vb.isNear) return Math.abs(va.dist) - Math.abs(vb.dist);
+      return Number(b.score || 0) - Number(a.score || 0);
+    });
+    return sorted.slice(0, 3);
+  }, [rows, horizon, bySymbol]);
 
   if (!picks.length) return null;
 
@@ -258,64 +332,122 @@ function TopPickCards({ rows, horizon, bySymbol = {} }) {
         const sl = Number(r.stop_loss || ltp * 0.98);
         const t1 = Number(r.target_1 || ltp * 1.02);
         const t2 = Number(r.target_2 || ltp * 1.04);
-        const qty = trig > 0 ? Math.max(1, Math.floor(100000 / trig)) : 0;
-        const margin = horizon === 'INTRADAY' ? Math.round((qty * trig) / 5) : Math.round(qty * trig);
-        const slPct = trig > 0 ? Math.abs((trig - sl) / trig) * 100 : 0;
-        const riskRs = Math.round(Math.abs(trig - sl) * qty);
-        const ready = r.status === 'TAKEN' || r.status === 'SIGNAL';
-        const watch = r.status === 'CANDIDATE';
-        const isPos = horizon === 'POSITIONAL';
+        const size = computePositionSize({ trig, sl, capital, riskPct, isPos });
+        const v = parseVerdict(r, horizon);
         const hist = bySymbol[r.symbol];
+        const negEdge = hist && hist.trades >= 2 && Number(hist.net) < 0;
+        const orbBroken = r.direction === 'SHORT' ? ltp <= trig : ltp >= trig;
+        const rsAligned = r.direction === 'SHORT' ? Number(r.rs_20d_pct) <= 0 : Number(r.rs_20d_pct) >= 0;
+
+        const actionLine = v.isConfirmed
+          ? `ENTER NOW (${r.direction}) · ${size.qty} sh · SL ₹${num(sl, 1)}`
+          : v.isWaitOrb
+            ? `WAIT ${r.direction === 'SHORT' ? 'BREAK <' : 'BREAK >'} ₹${num(trig, 1)} before 09:45`
+            : v.isNear
+              ? `SET ALERT ${r.direction === 'SHORT' ? '<' : '>'} ₹${num(trig, 1)} (${num(Math.max(0, v.dist), 1)}% away)`
+              : v.isFar
+                ? `DO NOT BUY — ${num(Math.max(0, v.dist), 1)}% below trigger`
+                : 'SKIP — fails rules';
 
         const chips = isPos
           ? [
-              [`Deliv ${num(r.deliv_ratio, 2)}x`, Number(r.deliv_ratio) >= 1.2],
+              [`Deliv ${num(r.deliv_ratio, 2)}x`, Number(r.deliv_ratio) >= 1.0],
               [`RS ${Number(r.rs_20d_pct) >= 0 ? '+' : ''}${num(r.rs_20d_pct, 1)}%`, Number(r.rs_20d_pct) >= 2.0],
               [`Ext ${num(r.gap_sigma, 2)} ATR`, Number(r.gap_sigma) <= 2.2],
               [`EMA20>${Math.round(r.ema_50 || 0)}`, Number(r.ema_20) > Number(r.ema_50)],
+              [`${num(Math.max(0, v.dist), 1)}% to 20D`, v.dist <= 3.0],
+              [`A+ ≥1.2x/6%`, Number(r.deliv_ratio) >= 1.2 && Number(r.rs_20d_pct) >= 6.0],
             ]
           : [
               [`Gap ${num(r.gap_sigma, 2)}σ`, Math.abs(Number(r.gap_sigma)) >= 0.3 && Math.abs(Number(r.gap_sigma)) <= 1.6],
               [`RVOL ${r.phase === 'PREOPEN' ? '—' : `${num(r.rvol_5m, 1)}x`}`, Number(r.rvol_5m) >= 1.6],
               [`Deliv ${num(r.deliv_ratio, 2)}x`, Number(r.deliv_ratio) >= 1.2],
               [`Comp ${num(r.range_compression, 2)}`, Number(r.range_compression) <= 1.05],
+              [orbBroken ? 'ORB Broken' : 'Wait ORB', orbBroken],
+              [`RS ${Number(r.rs_20d_pct) >= 0 ? '+' : ''}${num(r.rs_20d_pct, 1)}%`, rsAligned],
             ];
+
+        const borderColor = v.isConfirmed
+          ? 'color-mix(in srgb, var(--green) 55%, transparent)'
+          : v.isNear
+            ? 'color-mix(in srgb, var(--amber) 48%, transparent)'
+            : 'var(--panel-border)';
 
         return (
           <div
             key={`${r.phase}-${r.symbol}`}
             className="panel panel-pad rounded-2xl stokr-card-lift"
-            style={{
-              borderColor: ready
-                ? 'color-mix(in srgb, var(--green) 45%, transparent)'
-                : watch
-                  ? 'color-mix(in srgb, var(--amber) 40%, transparent)'
-                  : 'var(--panel-border)',
-            }}
+            style={{ borderColor, boxShadow: v.isAPlus ? '0 0 0 1px rgba(16,185,129,0.28), 0 12px 30px -18px rgba(16,185,129,0.45)' : undefined }}
           >
             <div className="flex items-start justify-between gap-2">
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-base font-black t-text tracking-tight">
                     {String(r.symbol).replace('NSE:', '')}
                   </span>
                   <Pill tone={r.direction === 'LONG' ? 'green' : 'red'}>{r.direction}</Pill>
+                  {isPos && sectorMap[r.symbol] && <Pill tone="muted">{sectorMap[r.symbol]}</Pill>}
                 </div>
                 <div className="text-[11px] t-muted mt-0.5 num">
                   LTP <b className="t-text">₹{num(ltp, 2)}</b> · Score <b className="t-text">{num(r.score, 0)}</b>/100
                 </div>
               </div>
-              <Pill tone={ready ? 'green' : watch ? 'amber' : 'muted'}>
-                {ready ? 'READY' : watch ? 'WATCHLIST' : r.status}
-              </Pill>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => {
+                    const txt = `${String(r.symbol).replace('NSE:', '')} ${r.direction} | ${isPos ? '20D High' : 'ORB'}: ₹${num(trig, 2)} | SL: ₹${num(sl, 2)} | T1: ₹${num(t1, 2)} | Qty: ${size.qty} (Risk ₹${size.riskRs})`;
+                    navigator.clipboard?.writeText(txt);
+                    setCopiedKey(r.symbol);
+                    setTimeout(() => setCopiedKey(null), 1500);
+                  }}
+                  className="px-2 py-0.5 rounded-md text-[10px] font-bold cursor-pointer t-muted"
+                  style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}
+                  title="Copy exact trade plan for Zerodha alert / GTT"
+                >
+                  {copiedKey === r.symbol ? 'Copied!' : 'Copy'}
+                </button>
+                <Pill tone={v.tone}>{v.label}</Pill>
+              </div>
             </div>
 
-            <PriceLadder direction={r.direction} ltp={ltp} stop={sl} trigger={trig} t1={t1} t2={t2} />
+            <div
+              className={`mt-2.5 px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold num ${
+                v.isConfirmed ? 't-green' : v.isNear ? 't-amber' : 't-muted'
+              }`}
+              style={{
+                background: v.isConfirmed
+                  ? 'var(--green-soft)'
+                  : v.isNear
+                    ? 'color-mix(in srgb, var(--amber) 14%, transparent)'
+                    : 'var(--panel-2)',
+              }}
+            >
+              {actionLine}
+            </div>
+
+            <PriceLadder
+              direction={r.direction}
+              ltp={ltp}
+              stop={sl}
+              trigger={trig}
+              t1={t1}
+              t2={t2}
+              triggerLabel={isPos ? '20D High' : 'ORB Level'}
+            />
 
             <div className="grid grid-cols-3 gap-2 text-[10px] mt-3 rounded-xl px-2.5 py-2" style={{ background: 'var(--panel-2)' }}>
-              <div><span className="t-muted block">Qty (₹1L)</span><b className="num t-text">{qty} sh</b></div>
-              <div><span className="t-muted block">{isPos ? 'CNC Cap' : 'MIS ~5x'}</span><b className="num t-text">{inr(margin)}</b></div>
-              <div className="text-right"><span className="t-muted block">Risk ({num(slPct, 1)}%)</span><b className="num t-red">{inr(riskRs)}</b></div>
+              <div>
+                <span className="t-muted block">Qty ({size.cappedBySlot ? 'slot cap' : `${riskPct}% risk`})</span>
+                <b className="num t-text">{size.qty} sh</b>
+              </div>
+              <div>
+                <span className="t-muted block">{isPos ? 'CNC Cap' : 'MIS ~5x'}</span>
+                <b className="num t-text">{inr(size.margin)}</b>
+              </div>
+              <div className="text-right">
+                <span className="t-muted block">Risk ({num(size.riskPctActual, 2)}% cap)</span>
+                <b className="num t-red">{inr(size.riskRs)}</b>
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-1.5 mt-2.5">
@@ -331,9 +463,9 @@ function TopPickCards({ rows, horizon, bySymbol = {} }) {
             </div>
 
             <div className="flex items-center justify-between gap-2 mt-2.5 pt-2 text-[10px] border-t" style={{ borderColor: 'var(--panel-border)' }}>
-              <span className="t-muted truncate" title={r.reason}>{r.reason}</span>
-              <span className={`font-bold num shrink-0 ${hist ? pnlClass(hist.net) : 't-muted'}`}>
-                {hist ? `2Y: ${hist.wins}/${hist.trades} won (${signed(hist.net)})` : '2Y: 0 D2 triggers'}
+              <span className="t-muted truncate" title={r.reason}>{cleanReason(r.reason)}</span>
+              <span className={`font-bold num shrink-0 ${negEdge ? 't-red' : hist ? pnlClass(hist.net) : 't-muted'}`}>
+                {hist ? `${negEdge ? '⚠ ' : ''}2Y: ${hist.wins}/${hist.trades} (${signed(hist.net)})` : '2Y: 0 triggers'}
               </span>
             </div>
           </div>
@@ -343,37 +475,140 @@ function TopPickCards({ rows, horizon, bySymbol = {} }) {
   );
 }
 
-function ScannerDesk({ rows, horizon, dayLabel, isLoading, busyScan, onScan, niftyBull, bySymbol }) {
+function ScannerDesk({
+  rows, horizon, dayLabel, isLoading, busyScan, onScan, niftyBull, niftyBull200, vix, bySymbol,
+  sectorMap = {}, capital, setCapital, riskPct, setRiskPct,
+}) {
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState('ALL');
-  const [sortBy, setSortBy] = useState('score');
+  const [filter, setFilter] = useState('ACTIONABLE');
+  const [sortBy, setSortBy] = useState('verdict');
   const [expanded, setExpanded] = useState(null);
   const admin = role() === 'ADMIN';
   const isPos = horizon === 'POSITIONAL';
 
-  const watchOrReadyCount = rows.filter((x) => x.status !== 'SKIPPED').length;
+  const counts = useMemo(() => {
+    let confirmed = 0, aplus = 0, near = 0, far = 0, waitOrb = 0;
+    for (const r of rows) {
+      const v = parseVerdict(r, horizon);
+      if (v.isConfirmed) confirmed++;
+      if (v.isAPlus) aplus++;
+      if (v.isWaitOrb) waitOrb++;
+      if (v.isNear) near++;
+      if (v.isFar) far++;
+    }
+    return { confirmed, aplus, near, far, waitOrb, actionable: confirmed + near };
+  }, [rows, horizon]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toUpperCase();
     return rows
       .filter((r) => {
         if (q && !String(r.symbol).toUpperCase().includes(q)) return false;
-        if (filter === 'READY') return r.status !== 'SKIPPED';
+        const v = parseVerdict(r, horizon);
+        if (filter === 'CONFIRMED') return v.isConfirmed;
+        if (filter === 'ACTIONABLE') return v.isConfirmed || v.isNear;
+        if (filter === 'FAR') return v.isFar;
         if (filter === 'LONG') return r.direction === 'LONG';
         if (filter === 'SHORT') return r.direction === 'SHORT';
         return true;
       })
       .sort((a, b) => {
+        if (sortBy === 'verdict') {
+          const va = parseVerdict(a, horizon);
+          const vb = parseVerdict(b, horizon);
+          if (va.rank !== vb.rank) return va.rank - vb.rank;
+          const ha = bySymbol?.[a.symbol];
+          const hb = bySymbol?.[b.symbol];
+          const negA = ha && ha.trades >= 2 && Number(ha.net) < 0 ? 1 : 0;
+          const negB = hb && hb.trades >= 2 && Number(hb.net) < 0 ? 1 : 0;
+          if (negA !== negB) return negA - negB;
+          if (va.isNear && vb.isNear) return Math.abs(va.dist) - Math.abs(vb.dist);
+          return Number(b.score || 0) - Number(a.score || 0);
+        }
+        if (sortBy === 'dist') return Math.abs(distToTrigPct(a)) - Math.abs(distToTrigPct(b));
         if (sortBy === 'deliv') return Number(b.deliv_ratio || 0) - Number(a.deliv_ratio || 0);
         if (sortBy === 'rs') return Number(b.rs_20d_pct || 0) - Number(a.rs_20d_pct || 0);
         if (sortBy === 'rvol') return Number(b.rvol_5m || 0) - Number(a.rvol_5m || 0);
         return Number(b.score || 0) - Number(a.score || 0);
       });
-  }, [rows, search, filter, sortBy]);
+  }, [rows, search, filter, sortBy, horizon, bySymbol]);
 
   return (
     <div className="space-y-4">
-      <TopPickCards rows={rows} horizon={horizon} bySymbol={bySymbol} />
+      {/* Execution Verdict Banner + Capital / Risk Sizing Controls */}
+      <div
+        className="rounded-2xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
+        style={{
+          background: counts.confirmed > 0
+            ? 'color-mix(in srgb, var(--green) 11%, var(--panel))'
+            : 'color-mix(in srgb, var(--amber) 8%, var(--panel))',
+          border: `1px solid ${counts.confirmed > 0 ? 'color-mix(in srgb, var(--green) 45%, transparent)' : 'color-mix(in srgb, var(--amber) 38%, transparent)'}`,
+        }}
+      >
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-black t-text uppercase tracking-wide">
+              {counts.confirmed > 0
+                ? `ENTER ${counts.confirmed} CONFIRMED TRADE${counts.confirmed > 1 ? 'S' : ''}`
+                : 'DO NOT BUY AT MARKET RIGHT NOW'}
+            </span>
+            <Pill tone={counts.confirmed > 0 ? 'green' : 'muted'}>
+              {counts.confirmed} BUY{counts.aplus > 0 ? ` (${counts.aplus} A+)` : ''}
+            </Pill>
+            <Pill tone={counts.near > 0 ? 'amber' : 'muted'}>
+              {counts.near} {isPos ? 'NEAR ≤3%' : 'WAIT ORB'}
+            </Pill>
+            <Pill tone="muted">{counts.far} TOO FAR</Pill>
+            {niftyBull != null && (
+              <Pill tone={niftyBull200 ? 'green' : niftyBull ? 'accent' : 'amber'}>
+                {niftyBull200 ? 'NIFTY > EMA50 & 200' : niftyBull ? 'NIFTY > EMA50' : 'NIFTY <= EMA50'}
+              </Pill>
+            )}
+            {vix != null && <Pill tone={Number(vix) <= (isPos ? 21 : 22) ? 'muted' : 'red'}>VIX {num(vix, 1)}</Pill>}
+          </div>
+          <div className="text-[11px] t-muted">
+            {counts.confirmed > 0
+              ? 'Take BUY · A+ setups first using the exact risk-capped Qty shown below.'
+              : isPos
+                ? '0 stocks closed above their 20D High today. Only set price alerts on the few NEAR TRIG stocks (≤3% away, Deliv ≥ 1.0x) — ignore TOO FAR rows.'
+                : 'Wait for a 09:15 High/Low ORB breakout before 09:45 IST. If nothing breaks, take ZERO trades.'}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <span className="t-muted font-bold">Capital:</span>
+          <div className="inline-flex rounded-lg p-0.5 gap-0.5" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+            {[
+              [100000, '₹1L'],
+              [500000, '₹5L'],
+              [1000000, '₹10L'],
+              [2000000, '₹20L'],
+            ].map(([val, lbl]) => (
+              <button
+                key={val}
+                onClick={() => setCapital(val)}
+                className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${capital === val ? 'btn-primary' : 't-muted'}`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+          <span className="t-muted font-bold ml-1">Risk:</span>
+          <div className="inline-flex rounded-lg p-0.5 gap-0.5" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+            {[0.5, 0.75, 1.0].map((val) => (
+              <button
+                key={val}
+                onClick={() => setRiskPct(val)}
+                className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${riskPct === val ? 'btn-primary' : 't-muted'}`}
+              >
+                {val}%
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <TopPickCards rows={rows} horizon={horizon} bySymbol={bySymbol} sectorMap={sectorMap} capital={capital} riskPct={riskPct} />
 
       {/* Crystal-clear SL / Target / Watchlist Formula Strip */}
       <div
@@ -381,27 +616,22 @@ function ScannerDesk({ rows, horizon, dayLabel, isLoading, busyScan, onScan, nif
         style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}
       >
         <div>
-          <b className="t-text">{isPos ? 'Positional SL & Target Basis:' : 'Intraday SL & Target Basis:'}</b>{' '}
+          <b className="t-text">{isPos ? 'Positional Rule (P10_DELIV1_SL28_BULL):' : 'Intraday Rule (D6_ORB_EOD_RIDE):'}</b>{' '}
           <span className="t-muted">
             {isPos
-              ? 'Entry triggered above 20D High · SL = 2.2 × ATR₁₄ below trigger (trailing 2.53 × ATR₁₄, 15D max) · T1 = 2.0R · T2 = 3.5R.'
-              : 'Entry anchored at 09:15 ORB / Live LTP · SL = 0.65 × ATR₁₄ (clamped 0.5%–2.5%, trails to Breakeven at +1.0R) · T1 = 1.5R · T2 = 2.5R · Auto-flat 15:10.'}
+              ? 'Only BUY on EOD close > past 20D High + EMA20 > EMA50 + Ext ≤ 2.2 ATR + RS20 ≥ +2% + Deliv ≥ 1.00x (A+: ≥ 1.20x & RS ≥ +6%). SL = 2.8×ATR₁₄ (trail 3.22×, 15D max) · Max 2/sector.'
+              : 'Only BUY/SHORT on 09:15 ORB break (09:20–09:45) + Deliv ≥ 1.20x + Comp ≤ 1.05. No early VWAP exit & no 2.5R cap — BE at +1.0R, ride to 15:10 EOD.'}
           </span>
         </div>
         <span className="text-[11px] t-muted">
-          <b>READY</b> = auto-trade eligible · <b>WATCHLIST</b> = strong mover missing 1 strict filter
+          <b>Risk budget:</b> {inr(capital * (riskPct / 100))}/trade ({riskPct}% of {inr(capital)})
         </span>
       </div>
 
       <Panel
-        title={isPos ? `Positional Swing Radar (5–15D CNC) · ${dayLabel}` : `Intraday Morning Radar (MIS · 09:20 → 15:10) · ${dayLabel}`}
+        title={isPos ? `Positional Swing Radar (5–15D CNC) · ${dayLabel}` : `Intraday Morning Radar (MIS · ORB → 15:10) · ${dayLabel}`}
         right={
           <div className="flex flex-wrap items-center gap-2">
-            {isPos && niftyBull != null && (
-              <Pill tone={niftyBull ? 'green' : 'amber'}>
-                {niftyBull ? 'NIFTY > EMA50 (BULL)' : 'NIFTY <= EMA50 (CAUTION)'}
-              </Pill>
-            )}
             <input
               type="text"
               value={search}
@@ -416,6 +646,8 @@ function ScannerDesk({ rows, horizon, dayLabel, isLoading, busyScan, onScan, nif
               className="px-2 py-1 rounded-lg text-xs border t-text"
               style={{ background: 'var(--panel-2)', borderColor: 'var(--panel-border)' }}
             >
+              <option value="verdict">Sort: Actionable</option>
+              <option value="dist">Sort: Closest to Trigger</option>
               <option value="score">Sort: Score</option>
               <option value="deliv">Sort: Delivery</option>
               <option value="rs">Sort: 20D RS</option>
@@ -431,8 +663,10 @@ function ScannerDesk({ rows, horizon, dayLabel, isLoading, busyScan, onScan, nif
       >
         <div className="flex flex-wrap gap-1.5 mb-3">
           {[
+            ['ACTIONABLE', `Actionable (${counts.actionable})`],
+            ['CONFIRMED', `Buy Now (${counts.confirmed})`],
+            ['FAR', `Too Far (${counts.far})`],
             ['ALL', `All (${rows.length})`],
-            ['READY', `Ready / Watch (${watchOrReadyCount})`],
             ...(!isPos ? [['LONG', 'Longs'], ['SHORT', 'Shorts']] : []),
           ].map(([k, lbl]) => (
             <button
@@ -443,13 +677,15 @@ function ScannerDesk({ rows, horizon, dayLabel, isLoading, busyScan, onScan, nif
               {lbl}
             </button>
           ))}
-          <span className="text-[11px] t-muted ml-auto self-center">Click any row for blueprint, 2Y stock stats &amp; exact rule audit</span>
+          <span className="text-[11px] t-muted ml-auto self-center">Default shows ONLY Buy Now + Near Trigger (≤3%)</span>
         </div>
 
         {!filtered.length ? (
           <Empty>
             {isLoading ? 'Loading scanner radar…'
-              : 'No matching setups right now — click Refresh scan (Admin) or switch filter to All.'}
+              : filter === 'ACTIONABLE' || filter === 'CONFIRMED'
+                ? 'No actionable setups right now — best trade today is sitting in cash. Switch to "Too Far" or "All" to browse.'
+                : 'No matching setups right now.'}
           </Empty>
         ) : (
           <div className="overflow-x-auto">
@@ -459,41 +695,56 @@ function ScannerDesk({ rows, horizon, dayLabel, isLoading, busyScan, onScan, nif
                   <th>Stock</th>
                   <th>Dir</th>
                   <th className="text-right">LTP</th>
-                  <th className="text-right">Entry/Trig</th>
+                  <th className="text-right">{isPos ? '20D High (past)' : 'ORB Level'}</th>
+                  <th className="text-right">Dist</th>
                   <th className="text-right">Stop Loss</th>
                   <th className="text-right">Target 1</th>
-                  <th className="text-right">{isPos ? '20D RS' : 'Gap (ATR)'}</th>
-                  <th className="text-right">{isPos ? 'Ext (ATR)' : 'RVOL 5m'}</th>
+                  <th className="text-right">Qty</th>
+                  <th className="text-right">{isPos ? '20D RS' : 'RVOL 5m'}</th>
                   <th className="text-right">Deliv</th>
-                  <th style={{ minWidth: 92 }}>Score</th>
-                  <th>Status</th>
+                  <th style={{ minWidth: 78 }}>Score</th>
+                  <th>Action</th>
                 </tr>
               </thead>
               <tbody>
                 {filtered.map((r) => {
                   const symKey = `${r.phase}-${r.symbol}`;
                   const isExp = expanded === symKey;
-                  const tone = r.status === 'TAKEN' || r.status === 'SIGNAL' ? 'green' : r.status === 'CANDIDATE' ? 'amber' : 'muted';
-                  const labelStatus = r.status === 'CANDIDATE' ? 'WATCHLIST' : r.status;
-                  const delivOk = Number(r.deliv_ratio) >= 1.2;
+                  const v = parseVerdict(r, horizon);
+                  const delivThresh = isPos ? 1.0 : 1.2;
+                  const delivOk = Number(r.deliv_ratio) >= delivThresh;
                   const hist = bySymbol?.[r.symbol];
+                  const negEdge = hist && hist.trades >= 2 && Number(hist.net) < 0;
+                  const size = computePositionSize({
+                    trig: Number(r.trigger_price || r.ltp),
+                    sl: Number(r.stop_loss || r.ltp),
+                    capital,
+                    riskPct,
+                    isPos,
+                  });
+                  const dist = v.dist;
                   return (
                     <Fragment key={symKey}>
                       <tr onClick={() => setExpanded(isExp ? null : symKey)} className="cursor-pointer transition-colors">
-                        <td className="font-bold t-text">{String(r.symbol).replace('NSE:', '')}</td>
+                        <td className="font-bold t-text">
+                          {String(r.symbol).replace('NSE:', '')}
+                          {negEdge && <span title={`Negative 2Y history: ${signed(hist.net)}`} className="ml-1 text-[10px] t-red">⚠</span>}
+                          {isPos && sectorMap[r.symbol] && <span className="ml-1.5 text-[9px] font-bold t-muted">{sectorMap[r.symbol]}</span>}
+                        </td>
                         <td><Pill tone={r.direction === 'LONG' ? 'green' : 'red'}>{r.direction}</Pill></td>
                         <td className="num text-right font-semibold">{num(r.ltp, 2)}</td>
-                        <td className="num text-right t-text">{r.trigger_price ? num(r.trigger_price, 2) : '—'}</td>
+                        <td className="num text-right t-text font-semibold">{r.trigger_price ? num(r.trigger_price, 2) : '—'}</td>
+                        <td className="num text-right">
+                          <span className={dist <= 0.1 ? 't-green font-bold' : dist <= 3.0 ? 't-amber font-bold' : 't-muted'}>
+                            {dist <= 0.05 ? 'AT TRIG' : `${num(dist, 1)}%`}
+                          </span>
+                        </td>
                         <td className="num text-right t-red">{r.stop_loss ? num(r.stop_loss, 2) : '—'}</td>
                         <td className="num text-right t-green font-semibold">{r.target_1 ? num(r.target_1, 2) : '—'}</td>
+                        <td className="num text-right t-muted">{size.qty}</td>
                         <td className="num text-right">
                           {isPos
                             ? <span className={Number(r.rs_20d_pct) >= 2 ? 't-green font-bold' : 't-muted'}>{Number(r.rs_20d_pct) >= 0 ? '+' : ''}{num(r.rs_20d_pct, 1)}%</span>
-                            : <span className={Math.abs(Number(r.gap_sigma)) >= 0.3 && Math.abs(Number(r.gap_sigma)) <= 1.6 ? 't-green font-bold' : 't-muted'}>{num(r.gap_sigma, 2)}σ</span>}
-                        </td>
-                        <td className="num text-right">
-                          {isPos
-                            ? <span className={Number(r.gap_sigma) <= 2.2 ? 't-green font-bold' : 't-amber'}>{num(r.gap_sigma, 2)}x</span>
                             : <span>{r.phase === 'PREOPEN' ? '09:20' : `${num(r.rvol_5m, 2)}x`}</span>}
                         </td>
                         <td className="num text-right">
@@ -504,29 +755,29 @@ function ScannerDesk({ rows, horizon, dayLabel, isLoading, busyScan, onScan, nif
                             <div className="flex-1 h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--panel-border)' }}>
                               <div className="h-full rounded-full" style={{ width: `${Math.min(100, Number(r.score || 0))}%`, background: Number(r.score) >= 60 ? '#10b981' : '#6366f1' }} />
                             </div>
-                            <span className="num font-bold w-7 text-right">{num(r.score, 0)}</span>
+                            <span className="num font-bold w-6 text-right">{num(r.score, 0)}</span>
                           </div>
                         </td>
-                        <td><Pill tone={tone}>{labelStatus}</Pill></td>
+                        <td><Pill tone={v.tone}>{v.label}</Pill></td>
                       </tr>
                       {isExp && (
                         <tr>
-                          <td colSpan={11} style={{ background: 'var(--panel-2)' }}>
+                          <td colSpan={12} style={{ background: 'var(--panel-2)' }}>
                             <div className="p-3 rounded-xl space-y-2">
                               <div className="flex flex-wrap justify-between items-center gap-2 text-xs">
-                                <span className="font-extrabold t-text">{String(r.symbol)} · {horizon} Blueprint</span>
+                                <span className="font-extrabold t-text">{String(r.symbol)} · {horizon} Blueprint ({size.qty} sh · Risk {inr(size.riskRs)})</span>
                                 <span className="t-muted">{r.reason}</span>
-                                <span className={`font-bold num ${hist ? pnlClass(hist.net) : 't-muted'}`}>
-                                  {hist ? `2Y Backtest (${horizon}): ${hist.wins}/${hist.trades} won · ${signed(hist.net)}` : '2Y Backtest: 0 triggers under strict filter'}
+                                <span className={`font-bold num ${negEdge ? 't-red' : hist ? pnlClass(hist.net) : 't-muted'}`}>
+                                  {hist ? `${negEdge ? '⚠ ' : ''}2Y Backtest (${horizon}): ${hist.wins}/${hist.trades} won · ${signed(hist.net)}` : '2Y Backtest: 0 triggers under active rules'}
                                 </span>
                               </div>
                               <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px] num">
                                 <div className="p-2 rounded-lg" style={{ background: 'var(--panel)' }}><span className="t-muted block">Prev Close</span><b>₹{num(r.prev_close, 2)}</b></div>
-                                <div className="p-2 rounded-lg" style={{ background: 'var(--panel)' }}><span className="t-muted block">Entry / Trigger</span><b>₹{num(r.trigger_price, 2)}</b></div>
+                                <div className="p-2 rounded-lg" style={{ background: 'var(--panel)' }}><span className="t-muted block">{isPos ? '20D High (past)' : 'ORB Level'}</span><b>₹{num(r.trigger_price, 2)}</b></div>
                                 <div className="p-2 rounded-lg" style={{ background: 'var(--panel)' }}><span className="t-muted block">Stop Loss</span><b className="t-red">₹{num(r.stop_loss, 2)}</b></div>
                                 <div className="p-2 rounded-lg" style={{ background: 'var(--panel)' }}><span className="t-muted block">Target 1</span><b className="t-green">₹{num(r.target_1, 2)}</b></div>
                                 <div className="p-2 rounded-lg" style={{ background: 'var(--panel)' }}><span className="t-muted block">Target 2</span><b className="t-green">₹{num(r.target_2, 2)}</b></div>
-                                <div className="p-2 rounded-lg" style={{ background: 'var(--panel)' }}><span className="t-muted block">EMA20 / EMA50</span><b>{Math.round(r.ema_20 || 0)} / {Math.round(r.ema_50 || 0)}</b></div>
+                                <div className="p-2 rounded-lg" style={{ background: 'var(--panel)' }}><span className="t-muted block">{isPos ? 'CNC Capital' : 'MIS Margin (~5x)'}</span><b>{inr(size.margin)}</b></div>
                               </div>
                             </div>
                           </td>
@@ -647,6 +898,8 @@ export default function MoversPositions() {
   const [desk, setDesk] = useState('POSITIONAL');
   const [busyScan, setBusyScan] = useState(false);
   const [refreshingLab, setRefreshingLab] = useState(false);
+  const [capital, setCapital] = useState(1000000);
+  const [riskPct, setRiskPct] = useState(0.5);
   const admin = role() === 'ADMIN';
 
   const st = useQuery({
@@ -674,12 +927,16 @@ export default function MoversPositions() {
   const trades = tr.data || [];
 
   const btData = bt.data || {};
-  const intraVariant = btData.variants?.[d.activeVariant || 'D2_DELIV_BOTH'];
-  const swingVariant = btData.swingLab?.variants?.[d.activeSwingVariant || 'P5_CONT_15D_BULL'];
+  const activeIntraName = d.activeVariant || btData.activeVariant || 'D6_ORB_EOD_RIDE';
+  const activeSwingName = d.activeSwingVariant || btData.activeSwingVariant || 'P10_DELIV1_SL28_BULL';
+  const intraVariant = btData.variants?.[activeIntraName];
+  const swingVariant = btData.swingLab?.variants?.[activeSwingName];
   const intraOos = intraVariant?.check;
   const intraDes = intraVariant?.design;
   const swingOos = swingVariant?.check;
   const swingDes = swingVariant?.design;
+  const intraAll = intraVariant?.all;
+  const swingAll = swingVariant?.all;
 
   const combined2YrBacktest = (Number(intraDes?.net || 0) + Number(intraOos?.net || 0)
     + Number(swingDes?.net || 0) + Number(swingOos?.net || 0));
@@ -742,8 +999,8 @@ export default function MoversPositions() {
                 Institutional Delivery + Momentum Desk
               </h2>
               <p className="text-xs mt-1 max-w-2xl" style={{ color: 'rgba(226, 232, 240, 0.85)' }}>
-                <b>Intraday (`D2_DELIV_BOTH` · 45 F&amp;O stocks):</b> `09:08` pre-open + `09:20` RVOL &amp; Delivery breakout (`15:10` exit).{' '}
-                <b>Positional (`P5_CONT_15D_BULL` · 180 NSE stocks):</b> non-extended 20D breakout + Relative Strength + Delivery Surge (`5–15D` CNC).
+                <b>Intraday ({activeIntraName} · 45 F&amp;O stocks):</b> 09:15 ORB break (09:20–09:45), Delivery ≥ 1.20x, BE trail at +1.0R, ride to 15:10 EOD (no 2.5R cap).{' '}
+                <b>Positional ({activeSwingName} · 180 NSE stocks):</b> EOD close &gt; past 20D High + RS ≥ +2% + Delivery ≥ 1.00x (A+: ≥ 1.20x &amp; RS ≥ +6%), 2.8 ATR stop / 3.22 ATR trail.
               </p>
             </div>
           </div>
@@ -765,13 +1022,13 @@ export default function MoversPositions() {
             label="Intraday 2Y Backtest (MIS)"
             value={intraDes && intraOos ? Number(intraDes.net) + Number(intraOos.net) : 0}
             money
-            sub={intraOos ? `107 trades · 2026 OOS ${signed(intraOos.net)} (PF ${intraOos.profitFactor})` : 'Loading 2025 vs 2026…'}
+            sub={intraOos ? `${intraAll?.trades ?? '—'} trades · 2026 OOS ${signed(intraOos.net)} (PF ${intraOos.profitFactor})` : 'Loading 2025 vs 2026…'}
           />
           <GlassStat
             label="Positional 2Y Backtest (CNC)"
             value={swingDes && swingOos ? Number(swingDes.net) + Number(swingOos.net) : 0}
             money
-            sub={swingOos ? `60 trades · 2026 OOS ${signed(swingOos.net)} (PF ${swingOos.profitFactor})` : 'Loading 180 stocks…'}
+            sub={swingOos ? `${swingAll?.trades ?? '—'} trades · 2026 OOS ${signed(swingOos.net)} (PF ${swingOos.profitFactor})` : 'Loading 180 stocks…'}
           />
           <GlassStat
             label="Live Paper Net P&L"
@@ -780,9 +1037,9 @@ export default function MoversPositions() {
             sub={`${totalClosed} closed (${totalWins} won) · ${openTrades.length} active`}
           />
           <GlassStat
-            label="Watchlist / Eligible"
-            value={swingScans.filter((x) => x.status !== 'SKIPPED').length + intradayScans.filter((x) => x.status !== 'SKIPPED').length}
-            sub={`${swingScans.filter((x) => x.status !== 'SKIPPED').length} swing · ${intradayScans.filter((x) => x.status !== 'SKIPPED').length} intraday`}
+            label="Confirmed / Watchlist"
+            value={swingScans.filter((x) => parseVerdict(x).isConfirmed).length + intradayScans.filter((x) => parseVerdict(x).isConfirmed).length}
+            sub={`${swingScans.filter((x) => x.status !== 'SKIPPED').length} swing · ${intradayScans.filter((x) => x.status !== 'SKIPPED').length} intraday active`}
             toneColor="#93c5fd"
           />
         </div>
@@ -860,12 +1117,19 @@ export default function MoversPositions() {
             busyScan={busyScan}
             onScan={() => triggerScan('SWING')}
             niftyBull={d.niftyBull}
+            niftyBull200={d.niftyBull200}
+            vix={d.vix}
             bySymbol={swingVariant?.bySymbol || {}}
+            sectorMap={d.sectorMap || {}}
+            capital={capital}
+            setCapital={setCapital}
+            riskPct={riskPct}
+            setRiskPct={setRiskPct}
           />
           {swingVariant?.eqCurve?.length > 0 && (
             <EquityCurve
               curve={swingVariant.eqCurve}
-              title="Positional Swing 2-Year Equity Curve (P5_CONT_15D_BULL · CNC)"
+              title={`Positional Swing 2-Year Equity Curve (${activeSwingName} · CNC)`}
               net={swingVariant.all?.net}
               trades={swingVariant.all?.trades}
               winRate={swingVariant.all?.winRatePct}
@@ -885,12 +1149,19 @@ export default function MoversPositions() {
             busyScan={busyScan}
             onScan={() => triggerScan('INTRADAY')}
             niftyBull={d.niftyBull}
+            niftyBull200={d.niftyBull200}
+            vix={d.vix}
             bySymbol={intraVariant?.bySymbol || {}}
+            sectorMap={d.sectorMap || {}}
+            capital={capital}
+            setCapital={setCapital}
+            riskPct={riskPct}
+            setRiskPct={setRiskPct}
           />
           {intraVariant?.eqCurve?.length > 0 && (
             <EquityCurve
               curve={intraVariant.eqCurve}
-              title="Intraday Momentum 2-Year Equity Curve (D2_DELIV_BOTH · MIS)"
+              title={`Intraday Momentum 2-Year Equity Curve (${activeIntraName} · MIS)`}
               net={intraVariant.all?.net}
               trades={intraVariant.all?.trades}
               winRate={intraVariant.all?.winRatePct}
@@ -916,14 +1187,14 @@ export default function MoversPositions() {
               <LabTable
                 title="Intraday MIS Out-of-Sample Proof (45 Stocks · 2025 Design vs 2026 Check)"
                 labSection={btData}
-                activeVariant={btData.activeVariant || 'D2_DELIV_BOTH'}
-                note="BASE_NO_DELIV fails 2025 after 10 bps round-trip slippage + MIS charges, proving Prior-Day Delivery Spike + Compression provides the genuine intraday edge."
+                activeVariant={activeIntraName}
+                note="Active D6_ORB_EOD_RIDE removes the 2.5R cap (rides to 15:10 EOD with BE trail at +1.0R), beating D3_ORB_NOVWAP_BOTH (+₹17.4k extra at ₹5k equal risk, same max DD). Compares against D4, D5, legacy D2_DELIV_BOTH & BASE_NO_DELIV after exact MIS charges + 10 bps RT slippage."
               />
               <LabTable
                 title="Positional Swing CNC Out-of-Sample Proof (180 Stocks · 2025 Design vs 2026 Check)"
                 labSection={btData.swingLab}
-                activeVariant={d.activeSwingVariant || 'P5_CONT_15D_BULL'}
-                note="Includes 0.1% STT on BOTH buy and sell (0.2% round-trip STT + stamp + 10 bps slippage). P5_CONT_15D_BULL stays net profitable in both 2025 (+₹46,953) and 2026 (+₹28,550)."
+                activeVariant={activeSwingName}
+                note="Includes 0.1% STT on BOTH buy & sell + 10 bps RT slippage. Active P10_DELIV1_SL28_BULL (2.8 ATR stop / 3.22 ATR trail) cuts max drawdown nearly in half vs P6 (2.2 ATR) and doubles Return/DD under equal ₹5k risk. P11_APLUS_SL28 tests the A+ tier (Deliv ≥ 1.20x & RS ≥ +6%)."
               />
             </>
           )}

@@ -37,10 +37,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Morning Movers & Positional Swing quant engine (PAPER ONLY — never places real orders).
  *
  * <ul>
- *   <li><b>Intraday (`D2_DELIV_BOTH` · MIS):</b> 09:08 Pre-open radar, 09:20 5-min RVOL+VWAP confirmation,
- *       live trailing BE stop &amp; VWAP cross-back management until 15:10 IST.</li>
- *   <li><b>Positional Swing (`P5_CONT_15D_BULL` · CNC):</b> 180-stock Institutional Delivery + RS vs NIFTY
- *       scanner across NSE delivery data; 5–15 trading day holding with 2.2 ATR stop &amp; 2.53 ATR trail.</li>
+ *   <li><b>Intraday (`D6_ORB_EOD_RIDE` · MIS):</b> 09:08 Pre-open radar, 09:20-09:45 ORB breakout confirmation
+ *       with Delivery >= 1.20x &amp; Compression (no early 5m VWAP choke, no 2.5R cap), BE trail at +1.0R, ride to 15:10 IST.</li>
+ *   <li><b>Positional Swing (`P10_DELIV1_SL28_BULL` · CNC):</b> 180-stock Institutional Delivery >= 1.00x + RS >= +2%
+ *       vs NIFTY (A+ tier: Delivery >= 1.20x &amp; RS >= +6%); 5–15 trading day holding with 2.8 ATR stop, 3.22 ATR trail &amp; max 2/sector.</li>
  * </ul>
  */
 @Slf4j
@@ -61,6 +61,12 @@ public class MoverService {
     boolean enabled = true;
     @Value("${stokr.movers.paper-trades:true}")
     boolean paperTradesConfig = true;
+    @Value("${stokr.movers.capital:1000000}")
+    double capital = 1_000_000.0;
+    @Value("${stokr.movers.risk-pct:0.005}")
+    double riskPct = 0.005;
+    @Value("${stokr.movers.max-notional:200000}")
+    double maxNotional = 200_000.0;
 
     private volatile boolean gateEvaluated = false;
     private volatile boolean gatePassed = false;
@@ -71,9 +77,12 @@ public class MoverService {
     private volatile LocalDate tokenDate;
     private final Map<String, String> nseEqTokens = new ConcurrentHashMap<>();
     private volatile List<String> cachedUniverse = List.of();
+    private volatile Map<String, String> cachedSectors = Map.of();
+    private volatile long sectorsLoadedAt = 0;
     private volatile LocalDate openScanDoneDay;
     private volatile Double lastVix;
     private volatile Boolean lastNiftyBull;
+    private volatile Boolean lastNiftyBull200;
     private volatile String lastProblem;
     private final AtomicBoolean scanning = new AtomicBoolean(false);
     private final Map<String, VwapSnap> vwapCache = new ConcurrentHashMap<>();
@@ -335,7 +344,9 @@ public class MoverService {
                 double risk = Math.max(0.005 * px, Math.min(0.025 * px, r.atrStopMult() * atr14));
                 double sl = MoverMath.round(dirInt > 0 ? px - risk : px + risk);
                 double t1 = MoverMath.round(dirInt > 0 ? px + 1.5 * risk : px - 1.5 * risk);
-                double t2 = MoverMath.round(dirInt > 0 ? px + r.targetR() * risk : px - r.targetR() * risk);
+                double t2 = MoverMath.round(dirInt > 0
+                        ? px + (r.targetR() >= 50 ? 3.0 : r.targetR()) * risk
+                        : px - (r.targetR() >= 50 ? 3.0 : r.targetR()) * risk);
                 double ema20 = MoverMath.round(MoverMath.ema(prevDaily, 20));
                 double ema50 = MoverMath.round(MoverMath.ema(prevDaily, 50));
                 double rs20 = computeRs20(prevDaily, niftyDaily);
@@ -443,16 +454,34 @@ public class MoverService {
                 double risk = Math.max(0.005 * entryBase, Math.min(0.025 * entryBase, r.atrStopMult() * atr14));
                 double sl = MoverMath.round(dir >= 0 ? entryBase - risk : entryBase + risk);
                 double t1 = MoverMath.round(dir >= 0 ? entryBase + 1.5 * risk : entryBase - 1.5 * risk);
-                double t2 = MoverMath.round(dir >= 0 ? entryBase + r.targetR() * risk : entryBase - r.targetR() * risk);
+                double refT2Mult = r.targetR() >= 50 ? 3.0 : r.targetR();
+                double t2 = MoverMath.round(dir >= 0 ? entryBase + refT2Mult * risk : entryBase - refT2Mult * risk);
 
+                boolean rsAligned = dir > 0 ? rs20 >= 0.0 : (dir < 0 && rs20 <= 0.0);
                 String reason = dir == 0
                         ? "Gap & ExcessGap disagree"
                         : skipReason(r, Math.abs(gapSigma), Math.abs(excessGap), rvol, delivRatio, compression, closeAligned, spreadPct, vix, false);
-                String status = reason == null ? "SIGNAL"
-                        : (dir != 0 && score >= 35.0 && (rvol >= 1.4 || Math.abs(gapSigma) >= 0.30) ? "CANDIDATE" : "SKIPPED");
-                String displayReason = reason == null
-                        ? (orbBroken ? "Passed all rules · ORB active" : "Passed all rules · Wait breakout above ORB")
-                        : ("CANDIDATE".equals(status) ? "Watch (" + reason + ")" : reason);
+
+                String status;
+                String displayReason;
+                if (reason == null) {
+                    if (!r.waitOrb() || orbBroken) {
+                        status = "SIGNAL";
+                        displayReason = rsAligned
+                                ? String.format("[CONFIRMED · A+] ORB active · RS20 %+.1f%% aligned · No early VWAP exit", rs20)
+                                : String.format("[CONFIRMED] ORB active · RS20 %+.1f%% · No early VWAP exit", rs20);
+                    } else {
+                        status = "CANDIDATE";
+                        displayReason = String.format("[WAIT ORB] Needs %s ₹%.2f before 09:45%s",
+                                dir > 0 ? "break above" : "break below", orbLevel, rsAligned ? " · RS20 A+" : "");
+                    }
+                } else if (dir != 0 && score >= 35.0 && (rvol >= 1.4 || Math.abs(gapSigma) >= 0.30)) {
+                    status = "CANDIDATE";
+                    displayReason = "[WATCH] " + reason;
+                } else {
+                    status = "SKIPPED";
+                    displayReason = reason;
+                }
 
                 ScanRow row = new ScanRow(day, "OPEN_5M", "INTRADAY", sym, dir >= 0 ? "LONG" : "SHORT",
                         MoverMath.round(livePx), MoverMath.round(prevClose), MoverMath.round(vwap),
@@ -461,11 +490,16 @@ public class MoverService {
                         MoverMath.round(spreadPct), MoverMath.round(turnCr), score,
                         MoverMath.round(entryBase), sl, t1, t2, MoverMath.round(rs20), ema20, ema50,
                         status, displayReason);
-                if (reason == null) eligible.add(new ScanCandidate(row, q, atr14, dir));
+                if (reason == null && (!r.waitOrb() || orbBroken)) eligible.add(new ScanCandidate(row, q, atr14, dir));
                 else allRows.add(row);
             }
 
-            eligible.sort((a, b) -> Double.compare(b.row().score(), a.row().score()));
+            eligible.sort((a, b) -> {
+                boolean aPlus = a.row().reason().startsWith("[CONFIRMED · A+]");
+                boolean bPlus = b.row().reason().startsWith("[CONFIRMED · A+]");
+                if (aPlus != bPlus) return aPlus ? -1 : 1;
+                return Double.compare(b.row().score(), a.row().score());
+            });
             boolean canTrade = allowPaperEntry && paperLive()
                     && LocalTime.now(MarketCalendar.IST).isBefore(LocalTime.of(9, 45));
             int taken = 0;
@@ -474,12 +508,13 @@ public class MoverService {
                 if (taken < r.maxPositions() && !hasTradeToday(day, row.symbol(), "INTRADAY")) {
                     if (canTrade) {
                         openPaperTrade(day, c, r);
-                        row = row.withStatus("TAKEN", "Paper trade opened (" + MoverBacktest.ACTIVE_VARIANT + ")");
+                        row = row.withStatus("TAKEN", "[CONFIRMED] Paper trade opened (" + MoverBacktest.ACTIVE_VARIANT + ")");
                         taken++;
                     } else {
+                        String prefix = row.reason().startsWith("[CONFIRMED · A+]") ? "[CONFIRMED · A+]" : "[CONFIRMED]";
                         row = row.withStatus("SIGNAL", paperLive()
-                                ? "Intraday setup ready (09:20-09:45 entry window)"
-                                : "Record-only mode (out-of-sample gate inactive)");
+                                ? prefix + " Ready (09:20-09:45 ORB window)"
+                                : prefix + " Record-only (OOS gate inactive)");
                     }
                 } else if (taken >= r.maxPositions()) {
                     row = row.withStatus("SKIPPED", "Max " + r.maxPositions() + " morning positions reached");
@@ -505,8 +540,8 @@ public class MoverService {
 
     /**
      * Scans top 180 liquid NSE equities from `nse_delivery_data` (>= 50 Cr/day) to generate Positional Swing (5-15D)
-     * setups backed by P5_CONT_15D_BULL (`Close > 20D High`, `EMA20 > EMA50`, non-extended <= 2.2 ATR, `RS >= +2%`,
-     * `DelivRatio >= 1.20x`). Works cleanly even outside market hours!
+     * setups backed by P10_DELIV1_SL28_BULL (`Close > 20D High`, `EMA20 > EMA50`, non-extended <= 2.2 ATR, `RS >= +2%`,
+     * `DelivRatio >= 1.00x`, `SL = 2.8 ATR`, `trail = 3.22 ATR`). Highlights A+ setups (`Deliv >= 1.20x` &amp; `RS >= +6%`).
      */
     public int runSwingScan(boolean refreshQuotes) {
         LocalDate latestDelivDay = jdbc.query(
@@ -523,12 +558,14 @@ public class MoverService {
                         + "ORDER BY cr DESC LIMIT 180) t", String.class, Date.valueOf(latestDelivDay.minusDays(200)));
         if (syms.isEmpty()) return 0;
 
-        Map<LocalDate, Bar> niftyDaily = indexDailyMap("NIFTY_50", latestDelivDay.minusDays(220), latestDelivDay);
+        Map<LocalDate, Bar> niftyDaily = indexDailyMap("NIFTY_50", latestDelivDay.minusDays(420), latestDelivDay);
         Map<LocalDate, Bar> vixDaily = indexDailyMap("INDIA_VIX", latestDelivDay.minusDays(30), latestDelivDay);
         boolean niftyBull = computeNiftyBull(niftyDaily);
+        boolean niftyBull200 = computeNiftyBull200(niftyDaily);
         lastNiftyBull = niftyBull;
+        lastNiftyBull200 = niftyBull200;
         double vix = vixDaily.isEmpty() ? 15.0 : new ArrayList<>(vixDaily.values()).get(vixDaily.size() - 1).close();
-        if (lastVix == null) lastVix = vix;
+        lastVix = vix;
 
         Map<String, List<MoverBacktest.SwingBar>> map = new HashMap<>();
         jdbc.query("SELECT symbol, trade_date, open_price::float8 AS op, high_price::float8 AS hi, "
@@ -580,10 +617,14 @@ public class MoverService {
             if (atr14 <= 0 || b.close() <= 0 || atr14 / b.close() < 0.007) continue;
 
             double prev20Hi = Double.NEGATIVE_INFINITY;
+            double prev50Hi = Double.NEGATIVE_INFINITY;
             double prev20VolSum = 0;
             List<Double> dHist = new ArrayList<>(20);
             List<Double> turnHist = new ArrayList<>(20);
             List<Long> volHist = new ArrayList<>(20);
+            for (int j = Math.max(0, i - 50); j < i; j++) {
+                prev50Hi = Math.max(prev50Hi, bars.get(j).high());
+            }
             for (int j = i - 20; j < i; j++) {
                 MoverBacktest.SwingBar bj = bars.get(j);
                 prev20Hi = Math.max(prev20Hi, bj.high());
@@ -630,14 +671,31 @@ public class MoverService {
             else if (rs20 < sr.minRs20Pct()) reason = String.format("RS 20D +%.1f%% < +%.1f%%", rs20, sr.minRs20Pct());
             else if (delivRatio < sr.minDelivRatio()) reason = String.format("Deliv %.2fx < %.2fx", delivRatio, sr.minDelivRatio());
 
-            String status = reason == null ? "SIGNAL" : (b.close() > ema20 && delivRatio >= 1.15 && rs20 >= 1.5 ? "CANDIDATE" : "SKIPPED");
+            String status;
+            String displayReason;
+            if (reason == null) {
+                boolean isAPlus = delivRatio >= 1.20 && rs20 >= 6.0;
+                StringBuilder tags = new StringBuilder();
+                if (b.close() > prev50Hi) tags.append(" · 50D-HI");
+                if (niftyBull200) tags.append(" · NIFTY>EMA200");
+                status = "SIGNAL";
+                displayReason = isAPlus
+                        ? "[CONFIRMED · A+] Deliv>=1.2x + RS>=+6% (5-15D Swing)" + tags
+                        : "[CONFIRMED] Breakout + RS + Deliv>=1.0x (5-15D Swing)" + tags;
+            } else if (b.close() > ema20 && ema20 > ema50 && delivRatio >= 0.90 && rs20 >= 1.5) {
+                status = "CANDIDATE";
+                displayReason = "[WATCH] " + reason;
+            } else {
+                status = "SKIPPED";
+                displayReason = reason;
+            }
             rows.add(new ScanRow(latestDelivDay, "SWING_EOD", "POSITIONAL", "NSE:" + sym, "LONG",
                     MoverMath.round(ltp), MoverMath.round(pb.close()), MoverMath.round(ema20),
                     MoverMath.round(extAtr), MoverMath.round(chgPct), MoverMath.round(rvol),
                     MoverMath.round(delivRatio), MoverMath.round(comp), MoverMath.round(cs),
                     0.0, MoverMath.round(turnCr), score, trig, sl, t1, t2,
                     MoverMath.round(rs20), MoverMath.round(ema20), MoverMath.round(ema50),
-                    status, reason == null ? "Breakout + RS + Delivery aligned (5-15D Swing)" : reason));
+                    status, displayReason));
         }
 
         // Keep top 45 by score per day in mover_scans so table stays fast & focused
@@ -661,17 +719,30 @@ public class MoverService {
         if (latestSwingDay == null) return;
         List<Map<String, Object>> picks = jdbc.queryForList(
                 "SELECT symbol, ltp, stop_loss, target_1, score, deliv_ratio, rs_20d_pct "
-                        + "FROM mover_scans WHERE day = ? AND phase = 'SWING_EOD' AND status = 'SIGNAL' ORDER BY score DESC LIMIT 8",
+                        + "FROM mover_scans WHERE day = ? AND phase = 'SWING_EOD' AND status = 'SIGNAL' "
+                        + "ORDER BY (CASE WHEN reason LIKE '[CONFIRMED · A+]%' THEN 0 ELSE 1 END), score DESC LIMIT 8",
                 Date.valueOf(latestSwingDay));
         if (picks.isEmpty() || !zerodha.ready()) return;
 
         List<String> syms = picks.stream().map(p -> (String) p.get("symbol")).toList();
         Map<String, KiteQuoteClient.Raw> qMap = quotes.quotes(syms);
+        Map<String, String> sectorMap = sectorMap();
+        Map<String, Integer> openBySector = new HashMap<>();
+        for (String h : held) {
+            String sec = sectorMap.getOrDefault(h, "OTHER");
+            if (!"OTHER".equals(sec)) openBySector.merge(sec, 1, Integer::sum);
+        }
+        int maxPerSector = 2;
         int slotsLeft = sr.maxPositions() - openSwing.size();
         for (Map<String, Object> p : picks) {
             if (slotsLeft <= 0) break;
             String sym = (String) p.get("symbol");
             if (held.contains(sym) || hasTradeToday(today, sym, "POSITIONAL")) continue;
+            String sec = sectorMap.getOrDefault(sym, "OTHER");
+            if (!"OTHER".equals(sec) && openBySector.getOrDefault(sec, 0) >= maxPerSector) {
+                log.info("Skipping {} — sector cap ({}/{}) reached for {}", sym, openBySector.get(sec), maxPerSector, sec);
+                continue;
+            }
             KiteQuoteClient.Raw q = qMap.get(sym);
             double prevClose = ((Number) p.get("ltp")).doubleValue();
             double entry = (q != null && q.ask() > 0) ? q.ask() : (q != null && q.ltp() > 0 ? q.ltp() : 0);
@@ -680,15 +751,16 @@ public class MoverService {
             double atrDist = Math.max(0.01 * entry, prevClose - oldSl);
             double stop = MoverMath.round(entry - atrDist);
             double target = MoverMath.round(entry + 3.5 * (entry - stop));
-            int qty = Math.max(1, (int) (sr.notional() / entry));
+            int qty = sizedQty(entry, entry - stop, maxNotional);
             double sc = ((Number) p.get("score")).doubleValue();
-            String info = String.format("SWING score=%.1f deliv=%.2fx rs20=%.1f%%",
-                    sc, ((Number) p.get("deliv_ratio")).doubleValue(), ((Number) p.get("rs_20d_pct")).doubleValue());
+            String info = String.format("SWING [%s] score=%.1f deliv=%.2fx rs20=%.1f%%",
+                    sec, sc, ((Number) p.get("deliv_ratio")).doubleValue(), ((Number) p.get("rs_20d_pct")).doubleValue());
             jdbc.update("INSERT INTO mover_trades (day, horizon, symbol, side, qty, entry_at, entry, initial_stop, stop, target, score, info, max_hold_day, high_water, status) "
                             + "VALUES (?, 'POSITIONAL', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')",
                     Date.valueOf(today), sym, qty, Timestamp.valueOf(LocalDateTime.now(MarketCalendar.IST)),
                     MoverMath.round(entry), stop, stop, target, sc, info,
                     Date.valueOf(addTradingDays(today, sr.holdDays())), MoverMath.round(entry));
+            if (!"OTHER".equals(sec)) openBySector.merge(sec, 1, Integer::sum);
             slotsLeft--;
         }
     }
@@ -700,8 +772,8 @@ public class MoverService {
             if (c.dir() > 0 && c.quote().ask() > 0) rawPx = c.quote().ask();
             else if (c.dir() < 0 && c.quote().bid() > 0) rawPx = c.quote().bid();
         }
-        int qty = Math.max(1, (int) (r.notional() / rawPx));
         double risk = Math.max(0.005 * rawPx, Math.min(0.025 * rawPx, r.atrStopMult() * c.atr14()));
+        int qty = sizedQty(rawPx, risk, maxNotional);
         double stop = MoverMath.round(c.dir() > 0 ? rawPx - risk : rawPx + risk);
         double target = MoverMath.round(c.dir() > 0 ? rawPx + r.targetR() * risk : rawPx - r.targetR() * risk);
         String info = String.format("score=%.1f gap=%.2fσ ex=%.2f%% rvol=%.2fx deliv=%.2fx comp=%.2f",
@@ -909,10 +981,15 @@ public class MoverService {
         m.put("phase", !open ? "CLOSED" : (now.isBefore(LocalTime.of(9, 15)) ? "PREOPEN" : "OPEN_5M"));
         m.put("vix", lastVix);
         m.put("niftyBull", lastNiftyBull);
+        m.put("niftyBull200", lastNiftyBull200);
+        m.put("capital", capital);
+        m.put("riskPct", riskPct);
         m.put("problem", lastProblem);
         m.put("universeSize", universe().size());
         m.put("rules", MoverBacktest.activeRules().describe());
         m.put("swingRules", MoverBacktest.activeSwingRules().describe());
+        m.put("sectorMap", sectorMap());
+        m.put("maxPerSector", 2);
         m.put("summary", summary("INTRADAY"));
         m.put("swingSummary", summary("POSITIONAL"));
 
@@ -998,6 +1075,35 @@ public class MoverService {
 
     // ------------------------------------------------------------------ private helpers
 
+    synchronized Map<String, String> sectorMap() {
+        if (!cachedSectors.isEmpty() && System.currentTimeMillis() - sectorsLoadedAt < 6 * 3600_000L) {
+            return cachedSectors;
+        }
+        Map<String, String> map = new HashMap<>();
+        try {
+            // Load real NSE sector indices from universe_groups / universe_symbols (BANKNIFTY -> BANK, etc.)
+            Map<String, String> grpLabels = new LinkedHashMap<>();
+            grpLabels.put("BANKNIFTY", "BANK");
+            grpLabels.put("FINNIFTY", "FIN");
+            grpLabels.put("AUTO_NIFTY", "AUTO");
+            grpLabels.put("IT_NIFTY", "IT");
+            grpLabels.put("PHARMA_NIFTY", "PHARMA");
+            jdbc.query("SELECT g.group_key, s.symbol FROM universe_symbols s "
+                            + "JOIN universe_groups g ON g.id = s.group_id "
+                            + "WHERE g.group_key IN ('BANKNIFTY','FINNIFTY','AUTO_NIFTY','IT_NIFTY','PHARMA_NIFTY') AND s.enabled = true",
+                    rs -> {
+                        String lbl = grpLabels.getOrDefault(rs.getString("group_key"), "OTHER");
+                        String sym = "NSE:" + rs.getString("symbol").trim().toUpperCase();
+                        map.putIfAbsent(sym, lbl);
+                    });
+        } catch (Exception e) {
+            log.debug("sectorMap load warning: {}", e.getMessage());
+        }
+        cachedSectors = Map.copyOf(map);
+        sectorsLoadedAt = System.currentTimeMillis();
+        return cachedSectors;
+    }
+
     private LocalDate latestDayForPhase(String p1, String p2) {
         return jdbc.query("SELECT max(day) FROM mover_scans WHERE phase IN (?, ?)",
                 (org.springframework.jdbc.core.PreparedStatementSetter) ps -> { ps.setString(1, p1); ps.setString(2, p2); },
@@ -1021,6 +1127,29 @@ public class MoverService {
             init = true;
         }
         return last > e50;
+    }
+
+    private static boolean computeNiftyBull200(Map<LocalDate, Bar> niftyDaily) {
+        if (niftyDaily.isEmpty()) return true;
+        double e50 = 0, e200 = 0;
+        boolean init = false;
+        double last = 0;
+        for (Bar b : niftyDaily.values()) {
+            last = b.close();
+            e50 = init ? (last * (2.0 / 51.0) + e50 * (1.0 - 2.0 / 51.0)) : last;
+            e200 = init ? (last * (2.0 / 201.0) + e200 * (1.0 - 2.0 / 201.0)) : last;
+            init = true;
+        }
+        return last > e50 && last > e200;
+    }
+
+    int sizedQty(double entry, double riskPerShare, double notionalCap) {
+        if (entry <= 0) return 1;
+        int byNotional = Math.max(1, (int) (notionalCap / entry));
+        double riskBudget = capital * riskPct;
+        if (riskPerShare <= 0 || riskBudget <= 0) return byNotional;
+        int byRisk = Math.max(1, (int) (riskBudget / riskPerShare));
+        return Math.max(1, Math.min(byNotional, byRisk));
     }
 
     private static double computeRs20(List<Bar> stockDaily, List<Bar> niftyDaily) {

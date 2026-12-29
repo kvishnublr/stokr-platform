@@ -18,9 +18,12 @@ import java.util.TreeSet;
 /**
  * Pure out-of-sample backtest & variant lab for BOTH:
  * <ul>
- *   <li><b>Intraday (`D2_DELIV_BOTH` MIS):</b> 09:20 entry on Delivery + Compression + Gap/RVOL -> 15:10 exit.</li>
- *   <li><b>Positional Swing (`P5_CONT_15D_BULL` CNC):</b> Next-morning open entry on non-extended 20d breakout +
- *       Delivery Spike + RS vs NIFTY inside healthy NIFTY regime (`NIFTY > EMA50`, `VIX <= 21`), 5-15d hold.</li>
+ *   <li><b>Intraday (`D6_ORB_EOD_RIDE` MIS):</b> Wait for 09:15 ORB break (09:20-09:45), no early VWAP choke,
+ *       no 2.5R cap (BE trail at +1.0R, ride to 15:10 EOD), Delivery >= 1.20x + Compression + Gap/RVOL.
+ *       `D3_ORB_NOVWAP_BOTH` (2.5R cap) kept alongside for auditability.</li>
+ *   <li><b>Positional Swing (`P10_DELIV1_SL28_BULL` CNC):</b> Next-morning open entry on non-extended 20D breakout +
+ *       Delivery >= 1.00x + RS >= +2% vs NIFTY (`NIFTY > EMA50`, `VIX <= 21`), `2.8 ATR` stop / `3.22 ATR` trail, 15D hold.
+ *       A+ tier (`P11_APLUS_SL28`: Delivery >= 1.20x &amp; RS >= +6%) + legacy `P6`/`P5` kept for auditability.</li>
  * </ul>
  * Uses O(1) sliding slice pointers so memory usage stays low across 1.64M+ intraday bars.
  */
@@ -31,8 +34,8 @@ public final class MoverBacktest {
     public static final LocalDate SPLIT_DATE = LocalDate.of(2026, 1, 1);
     public static final int MIN_DESIGN_TRADES = 20;
     public static final int MIN_CHECK_TRADES = 20;
-    public static final String ACTIVE_VARIANT = "D2_DELIV_BOTH";
-    public static final String ACTIVE_SWING_VARIANT = "P5_CONT_15D_BULL";
+    public static final String ACTIVE_VARIANT = "D6_ORB_EOD_RIDE";
+    public static final String ACTIVE_SWING_VARIANT = "P10_DELIV1_SL28_BULL";
 
     public record Rules(
             String sideFilter,
@@ -47,14 +50,25 @@ public final class MoverBacktest {
             double targetR,
             double trailBeR,
             boolean vwapExit,
+            boolean waitOrb,
+            double minRsAligned,
             int maxPositions,
             double notional,
             double slippageBps,
             double maxVix
     ) {
+        public Rules(String sideFilter, double minGapSigma, double maxGapSigma, double minRvol,
+                     double minExcessGapPct, double minDelivRatio, double maxCompression, double minCloseAligned,
+                     double atrStopMult, double targetR, double trailBeR, boolean vwapExit,
+                     int maxPositions, double notional, double slippageBps, double maxVix) {
+            this(sideFilter, minGapSigma, maxGapSigma, minRvol, minExcessGapPct, minDelivRatio,
+                    maxCompression, minCloseAligned, atrStopMult, targetR, trailBeR, vwapExit,
+                    false, -999.0, maxPositions, notional, slippageBps, maxVix);
+        }
+
         public Map<String, Object> describe() {
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("horizon", "INTRADAY (MIS · 09:20 → 15:10)");
+            m.put("horizon", "INTRADAY (MIS · " + (waitOrb ? "ORB 09:20-09:45" : "09:20") + " → 15:10)");
             m.put("sides", sideFilter);
             m.put("gapSigma", minGapSigma + " to " + maxGapSigma + " ATR");
             m.put("excessGap", ">= " + minExcessGapPct + "% (date-aligned beta vs NIFTY)");
@@ -62,8 +76,10 @@ public final class MoverBacktest {
             m.put("deliveryRatio", minDelivRatio > 0 ? ">= " + minDelivRatio + "x 20d median" : "off (control)");
             m.put("rangeCompression", maxCompression < 50 ? "<= " + maxCompression + " ATR prior day" : "off");
             m.put("closeStrength", ">= " + minCloseAligned + " aligned inside 09:15 bar");
+            m.put("orbTrigger", waitOrb ? "Wait for 09:15 High/Low break (09:20-09:45)" : "Immediate 09:20 open");
+            m.put("rsFilter", minRsAligned > -900 ? "RS20 aligned >= " + minRsAligned + "%" : "A+ boost (not hard-gated)");
             m.put("stop", atrStopMult + "x ATR14 (clamped 0.5%-2.5%), BE at +" + trailBeR + "R");
-            m.put("target", targetR + "R or 5m close crosses VWAP after 09:45, flat 15:10");
+            m.put("target", (targetR >= 50 ? "Ride to 15:10 EOD" : (targetR + "R")) + (vwapExit ? " or 5m close crosses VWAP after 09:45" : " (no early VWAP exit)") + ", flat 15:10");
             m.put("costs", "Exact MIS charges + " + slippageBps + " bps slippage each way, max " + maxPositions + " slots, VIX <= " + (int) maxVix);
             return m;
         }
@@ -77,18 +93,26 @@ public final class MoverBacktest {
             double minRs20Pct,
             double maxEma20ExtAtr,
             boolean niftyBullOnly,
+            boolean niftyBull200Only,
             int maxPositions,
             double notional,
             double slippageBps,
             double maxVix
     ) {
+        public SwingRules(int holdDays, double atrStopMult, double trailMult, double minDelivRatio,
+                          double minRs20Pct, double maxEma20ExtAtr, boolean niftyBullOnly,
+                          int maxPositions, double notional, double slippageBps, double maxVix) {
+            this(holdDays, atrStopMult, trailMult, minDelivRatio, minRs20Pct, maxEma20ExtAtr,
+                    niftyBullOnly, false, maxPositions, notional, slippageBps, maxVix);
+        }
+
         public Map<String, Object> describe() {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("horizon", "POSITIONAL SWING (CNC · up to " + holdDays + " trading days)");
             m.put("entrySetup", "Close > 20D High, EMA20 > EMA50, extension <= " + maxEma20ExtAtr + " ATR from EMA20");
             m.put("relativeStrength", "20D RS vs NIFTY >= +" + minRs20Pct + "%");
             m.put("deliveryRatio", minDelivRatio > 0 ? ">= " + minDelivRatio + "x 20d median" : "off (control)");
-            m.put("regime", (niftyBullOnly ? "NIFTY > EMA50 & " : "All NIFTY regimes, ") + "VIX <= " + (int) maxVix);
+            m.put("regime", (niftyBull200Only ? "NIFTY > EMA50 & EMA200 & " : (niftyBullOnly ? "NIFTY > EMA50 & " : "All NIFTY regimes, ")) + "VIX <= " + (int) maxVix);
             m.put("risk", atrStopMult + "x ATR initial stop, " + MoverMath.round(atrStopMult * trailMult) + "x ATR trailing stop, T1 2.0R / T2 3.5R");
             m.put("costs", "Exact CNC delivery charges (0.1% STT each way) + " + slippageBps + " bps slippage each way");
             return m;
@@ -97,19 +121,24 @@ public final class MoverBacktest {
 
     public static Map<String, Rules> variants() {
         Map<String, Rules> m = new LinkedHashMap<>();
-        m.put("D2_DELIV_BOTH", new Rules("BOTH", 0.30, 1.60, 1.6, 0.5, 1.20, 1.05, 0.60, 0.65, 2.5, 1.0, true, 3, 100_000, 5.0, 22.0));
-        m.put("D1_DELIV_LONG", new Rules("LONG", 0.30, 1.60, 1.6, 0.5, 1.20, 1.05, 0.60, 0.65, 2.5, 1.0, true, 3, 100_000, 5.0, 22.0));
-        m.put("D3_DELIV_WIDE", new Rules("BOTH", 0.30, 1.60, 1.6, 0.5, 1.15, 1.15, 0.60, 0.65, 2.5, 1.0, true, 3, 100_000, 5.0, 22.0));
-        m.put("D7_DELIV_NOCOMP", new Rules("LONG", 0.35, 1.60, 1.8, 0.5, 1.20, 99.0, 0.60, 0.65, 2.5, 1.0, true, 3, 100_000, 5.0, 22.0));
-        m.put("BASE_NO_DELIV", new Rules("BOTH", 0.40, 1.60, 2.2, 0.8, 0.00, 99.0, 0.65, 0.65, 2.5, 1.0, true, 3, 100_000, 5.0, 22.0));
+        m.put("D6_ORB_EOD_RIDE", new Rules("BOTH", 0.30, 1.60, 1.6, 0.5, 1.20, 1.05, 0.60, 0.65, 99.0, 1.0, false, true, -999.0, 3, 100_000, 5.0, 22.0));
+        m.put("D3_ORB_NOVWAP_BOTH", new Rules("BOTH", 0.30, 1.60, 1.6, 0.5, 1.20, 1.05, 0.60, 0.65, 2.5, 1.0, false, true, -999.0, 3, 100_000, 5.0, 22.0));
+        m.put("D4_ORB_NOVWAP_RS", new Rules("BOTH", 0.30, 1.60, 1.6, 0.5, 1.20, 1.05, 0.60, 0.65, 2.5, 1.0, false, true, 0.0, 3, 100_000, 5.0, 22.0));
+        m.put("D5_0920_NOVWAP_LONG", new Rules("LONG", 0.30, 1.60, 1.6, 0.5, 1.20, 1.05, 0.60, 0.65, 2.5, 1.0, false, false, -999.0, 3, 100_000, 5.0, 22.0));
+        m.put("D2_DELIV_BOTH", new Rules("BOTH", 0.30, 1.60, 1.6, 0.5, 1.20, 1.05, 0.60, 0.65, 2.5, 1.0, true, false, -999.0, 3, 100_000, 5.0, 22.0));
+        m.put("BASE_NO_DELIV", new Rules("BOTH", 0.40, 1.60, 2.2, 0.8, 0.00, 99.0, 0.65, 0.65, 2.5, 1.0, true, false, -999.0, 3, 100_000, 5.0, 22.0));
         return m;
     }
 
     public static Map<String, SwingRules> swingVariants() {
         Map<String, SwingRules> m = new LinkedHashMap<>();
-        m.put("P5_CONT_15D_BULL", new SwingRules(15, 2.2, 1.15, 1.20, 2.0, 2.2, true, 5, 100_000, 5.0, 21.0));
-        m.put("P6_CONT_15D_ALL", new SwingRules(15, 2.2, 1.15, 1.20, 2.0, 2.2, false, 5, 100_000, 5.0, 21.0));
-        m.put("S8_NO_DELIV_CTL", new SwingRules(15, 2.2, 1.15, 0.00, 2.0, 2.2, true, 5, 100_000, 5.0, 21.0));
+        m.put("P10_DELIV1_SL28_BULL", new SwingRules(15, 2.8, 1.15, 1.00, 2.0, 2.2, true, false, 5, 100_000, 5.0, 21.0));
+        m.put("P11_APLUS_SL28", new SwingRules(15, 2.8, 1.15, 1.20, 6.0, 2.2, true, false, 5, 100_000, 5.0, 21.0));
+        m.put("P6_DELIV1_BULL", new SwingRules(15, 2.2, 1.15, 1.00, 2.0, 2.2, true, false, 5, 100_000, 5.0, 21.0));
+        m.put("P7_APLUS_RS6_D12", new SwingRules(15, 2.2, 1.15, 1.20, 6.0, 2.2, true, false, 5, 100_000, 5.0, 21.0));
+        m.put("P9_DELIV1_BULL200", new SwingRules(15, 2.2, 1.15, 1.00, 2.0, 2.2, true, true, 5, 100_000, 5.0, 21.0));
+        m.put("P5_CONT_15D_BULL", new SwingRules(15, 2.2, 1.15, 1.20, 2.0, 2.2, true, false, 5, 100_000, 5.0, 21.0));
+        m.put("S8_NO_DELIV_CTL", new SwingRules(15, 2.2, 1.15, 0.00, 2.0, 2.2, true, false, 5, 100_000, 5.0, 21.0));
         return m;
     }
 
@@ -119,8 +148,15 @@ public final class MoverBacktest {
     public record DayCandidate(
             String symbol, List<Bar> bars5m, double prevClose, double atr14, double beta,
             double gapSigma, double excessGapPct, double rvol5m, double delivRatio,
-            double compression, double closeStrength, double vix
-    ) {}
+            double compression, double closeStrength, double vix, double rs20Pct
+    ) {
+        public DayCandidate(String symbol, List<Bar> bars5m, double prevClose, double atr14, double beta,
+                            double gapSigma, double excessGapPct, double rvol5m, double delivRatio,
+                            double compression, double closeStrength, double vix) {
+            this(symbol, bars5m, prevClose, atr14, beta, gapSigma, excessGapPct, rvol5m, delivRatio,
+                    compression, closeStrength, vix, 0.0);
+        }
+    }
 
     public record Trade(LocalDate day, String symbol, int side, int qty, double entry, double exit,
                         String exitReason, double charges, double net, double score, LocalDate exitDay) {
@@ -142,7 +178,7 @@ public final class MoverBacktest {
         Map<LocalDate, Bar> niftyDaily = new TreeMap<>();
         Map<LocalDate, Bar> vixDaily = new TreeMap<>();
         jdbc.query("SELECT symbol, ts, open, high, low, close, volume FROM market_bars "
-                        + "WHERE timeframe = 'day' AND symbol IN ('NIFTY_50', 'INDIA_VIX') AND ts >= '2024-11-01' ORDER BY ts",
+                        + "WHERE timeframe = 'day' AND symbol IN ('NIFTY_50', 'INDIA_VIX') AND ts >= '2024-01-01' ORDER BY ts",
                 rs -> {
                     LocalDateTime ts = rs.getTimestamp("ts").toLocalDateTime();
                     Bar b = new Bar(ts, rs.getDouble("open"), rs.getDouble("high"), rs.getDouble("low"),
@@ -266,9 +302,21 @@ public final class MoverBacktest {
                     ? MoverMath.excessGapPct(b0.close(), prevBar.close(), beta, n0920, niftyPrev)
                     : ((b0.close() - prevBar.close()) / prevBar.close() * 100.0);
 
+            double rs20 = 0.0;
+            if (ptr >= 21 && niftyPrevD != null) {
+                Bar s20 = sd.get(ptr - 21);
+                LocalDate n20D = lowerKey(niftyDates, s20.time().toLocalDate().plusDays(1));
+                Bar n20 = n20D != null ? niftyDaily.get(n20D) : null;
+                Bar nPrev = niftyDaily.get(niftyPrevD);
+                if (s20.close() > 0 && n20 != null && n20.close() > 0 && nPrev != null) {
+                    rs20 = ((prevBar.close() - s20.close()) / s20.close()
+                            - (nPrev.close() - n20.close()) / n20.close()) * 100.0;
+                }
+            }
+
             byDay.computeIfAbsent(d, k -> new ArrayList<>())
                     .add(new DayCandidate(sym, sb, prevBar.close(), atr14, beta,
-                            gapSigma, excessGap, rvol, delivRatio, compression, cs, vix));
+                            gapSigma, excessGap, rvol, delivRatio, compression, cs, vix, rs20));
         };
 
         jdbc.query("SELECT symbol, ts, open, high, low, close, volume FROM market_bars "
@@ -358,6 +406,10 @@ public final class MoverBacktest {
                 if (ags < r.minGapSigma() || ags > r.maxGapSigma() || aex < r.minExcessGapPct()) continue;
                 double closeAligned = dir > 0 ? c.closeStrength() : (1.0 - c.closeStrength());
                 if (closeAligned < r.minCloseAligned()) continue;
+                if (r.minRsAligned() > -900.0) {
+                    double rsAligned = dir > 0 ? c.rs20Pct() : -c.rs20Pct();
+                    if (rsAligned < r.minRsAligned()) continue;
+                }
                 double sc = MoverMath.score(ags, aex, c.rvol5m(), c.delivRatio(), c.compression(), closeAligned);
                 picked.add(new ScoredCand(sc, dir, c));
             }
@@ -370,21 +422,51 @@ public final class MoverBacktest {
                 List<Bar> sb = c.bars5m();
                 if (sb.size() < 2) continue;
                 int dir = sc.dir();
-                double rawEntry = sb.get(1).open();
+                Bar b0 = sb.get(0);
+                double pv = ((b0.high() + b0.low() + b0.close()) / 3.0) * b0.volume();
+                double vol = b0.volume();
+
+                int entryIdx = 1;
+                double rawEntry;
+                if (r.waitOrb()) {
+                    double orbLevel = dir > 0 ? b0.high() : b0.low();
+                    int found = -1;
+                    double foundPx = 0.0;
+                    for (int j = 1; j < sb.size(); j++) {
+                        Bar bj = sb.get(j);
+                        LocalTime tm = bj.time().toLocalTime();
+                        if (tm.isAfter(LocalTime.of(9, 45))) break;
+                        if (dir > 0 && bj.high() >= orbLevel) {
+                            found = j;
+                            foundPx = Math.max(bj.open(), orbLevel);
+                            break;
+                        }
+                        if (dir < 0 && bj.low() <= orbLevel) {
+                            found = j;
+                            foundPx = Math.min(bj.open(), orbLevel);
+                            break;
+                        }
+                        pv += ((bj.high() + bj.low() + bj.close()) / 3.0) * bj.volume();
+                        vol += bj.volume();
+                    }
+                    if (found < 0) continue;
+                    entryIdx = found;
+                    rawEntry = foundPx;
+                } else {
+                    rawEntry = sb.get(1).open();
+                }
+
                 double entry = rawEntry * (dir > 0 ? (1.0 + slip) : (1.0 - slip));
                 int qty = Math.max(1, (int) (r.notional() / entry));
                 double risk = Math.max(0.005 * entry, Math.min(0.025 * entry, r.atrStopMult() * c.atr14()));
                 double stop = dir > 0 ? entry - risk : entry + risk;
                 double target = dir > 0 ? entry + r.targetR() * risk : entry - r.targetR() * risk;
 
-                Bar b0 = sb.get(0);
-                double pv = ((b0.high() + b0.low() + b0.close()) / 3.0) * b0.volume();
-                double vol = b0.volume();
                 double exitPx = sb.get(sb.size() - 1).close() * (dir > 0 ? (1.0 - slip) : (1.0 + slip));
                 String why = "EOD";
                 boolean beDone = false;
 
-                for (int j = 1; j < sb.size(); j++) {
+                for (int j = entryIdx; j < sb.size(); j++) {
                     Bar bj = sb.get(j);
                     pv += ((bj.high() + bj.low() + bj.close()) / 3.0) * bj.volume();
                     vol += bj.volume();
@@ -498,15 +580,18 @@ public final class MoverBacktest {
 
     public static List<Trade> simulateSwing(List<LocalDate> allDates, Map<String, List<SwingBar>> stockBars,
                                             Map<LocalDate, Bar> niftyDaily, Map<LocalDate, Bar> vixDaily, SwingRules r) {
-        // Compute NIFTY EMA50 regime per day
+        // Compute NIFTY EMA50 & EMA200 regime per day
         Map<LocalDate, Boolean> niftyBull = new HashMap<>();
-        double nEma50 = 0;
+        Map<LocalDate, Boolean> niftyBull200 = new HashMap<>();
+        double nEma50 = 0, nEma200 = 0;
         boolean init = false;
         for (Map.Entry<LocalDate, Bar> ne : niftyDaily.entrySet()) {
             double c = ne.getValue().close();
             nEma50 = init ? (c * (2.0 / 51.0) + nEma50 * (1.0 - 2.0 / 51.0)) : c;
+            nEma200 = init ? (c * (2.0 / 201.0) + nEma200 * (1.0 - 2.0 / 201.0)) : c;
             init = true;
             niftyBull.put(ne.getKey(), c > nEma50);
+            niftyBull200.put(ne.getKey(), c > nEma50 && c > nEma200);
         }
 
         // Collect signals indexed by signal date
@@ -601,6 +686,7 @@ public final class MoverBacktest {
             double vix = vb != null ? vb.close() : 15.0;
             if (vix > r.maxVix()) continue;
             if (r.niftyBullOnly() && !Boolean.TRUE.equals(niftyBull.get(prevD))) continue;
+            if (r.niftyBull200Only() && !Boolean.TRUE.equals(niftyBull200.get(prevD))) continue;
 
             List<SwingSignal> cands = signalsByDate.getOrDefault(prevD, List.of());
             if (cands.isEmpty()) continue;
