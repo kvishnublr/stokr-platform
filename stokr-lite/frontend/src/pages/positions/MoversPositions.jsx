@@ -1246,12 +1246,174 @@ function CoreEnsembleTab({ data, isLoading, capital, setCapital, onRefresh, refr
   );
 }
 
+function MonthlyFnoTab({ data, isLoading, onRefresh, refreshing }) {
+  const [lots, setLots] = useState(1);
+  const [copiedCode, setCopiedCode] = useState(null);
+  const admin = role() === 'ADMIN';
+
+  if (isLoading) return <Empty>Loading live NIFTY monthly chain &amp; 2022–2026 fo_bhavcopy backtest…</Empty>;
+  if (!data || data.error) return <Empty>{data?.error || 'Monthly F&O data unavailable.'}</Empty>;
+
+  const cards = data.liveCards || [];
+  const bt = data.backtest || [];
+  const yearly = data.yearly || [];
+
+  return (
+    <div className="space-y-4">
+      <div
+        className="rounded-2xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
+        style={{
+          background: data.dteWindow
+            ? 'color-mix(in srgb, var(--green) 10%, var(--panel))'
+            : 'var(--panel)',
+          border: `1px solid ${data.dteWindow ? 'color-mix(in srgb, var(--green) 42%, transparent)' : 'var(--panel-border)'}`,
+        }}
+      >
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-black t-text uppercase">NIFTY Monthly F&amp;O ({data.targetExpiry || '—'} · {data.targetDte} DTE):</span>
+            <Pill tone={data.niftyBull50 ? 'green' : 'amber'}>NIFTY {num(data.nifty, 0)} {data.niftyBull50 ? '>' : '<='} EMA50 ({num(data.ema50, 0)})</Pill>
+            <Pill tone={data.vixOk ? 'green' : 'red'}>VIX {num(data.vix, 1)}</Pill>
+            <Pill tone={data.dteWindow ? 'green' : 'amber'}>{data.dteWindow ? '20–36 DTE OPEN' : 'WAIT WINDOW'}</Pill>
+            <span className="text-[10px] t-muted">Quotes as of {data.quoteDate} · 1 lot = {data.lotSize} qty</span>
+          </div>
+          <div className="text-[11px] t-muted">
+            <b>Collateral-stack rule:</b> Keep F&amp;O at <b>1–2 lots</b> on pledged `10Y Core` / `LIQUIDBEES` margin (leave ≥70% buffer). <b>Never sell weekly hold-to-expiry condors/BPS.</b>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 text-[11px]">
+          <span className="t-muted font-bold">Lots:</span>
+          <div className="inline-flex rounded-lg p-0.5 gap-0.5" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+            {[1, 2, 3].map((n) => (
+              <button key={n} onClick={() => setLots(n)} className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${lots === n ? 'btn-primary' : 't-muted'}`}>{n}</button>
+            ))}
+          </div>
+          {admin && (
+            <button className="btn btn-primary text-xs" onClick={onRefresh} disabled={refreshing}>
+              {refreshing ? 'Refreshing…' : 'Refresh'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="grid lg:grid-cols-3 gap-3.5">
+        {cards.map((c) => {
+          const legs = c.legs || [];
+          const copyLegs = () => {
+            const txt = `${c.code} ${c.title} | Exp ${c.expiry} | Lots: ${lots} (${lots * (data.lotSize || 65)} qty)\n`
+              + legs.map((l) => `${l.action} NIFTY ${c.expiry} ${l.strike} ${l.type} @ ₹${l.ltp}`).join('\n')
+              + `\nCredit: ${c.creditPts} pts | Max Prof: ₹${(c.maxProfitRs || 0) * lots} | Max Loss: ₹${(c.maxLossRs || 0) * lots}`;
+            navigator.clipboard?.writeText(txt);
+            setCopiedCode(c.code);
+            setTimeout(() => setCopiedCode(null), 1600);
+          };
+          return (
+            <div
+              key={c.code}
+              className="panel panel-pad rounded-2xl stokr-card-lift"
+              style={{ borderColor: c.ready ? 'color-mix(in srgb, var(--green) 50%, transparent)' : 'var(--panel-border)' }}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-base font-black t-text">{c.code}</span>
+                    <Pill tone={c.ready ? 'green' : 'muted'}>{c.verdict}</Pill>
+                  </div>
+                  <div className="text-[11px] t-muted mt-0.5">{c.title}</div>
+                </div>
+                {legs.length > 0 && (
+                  <button
+                    onClick={copyLegs}
+                    className="px-2 py-0.5 rounded-md text-[10px] font-bold cursor-pointer t-muted"
+                    style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}
+                  >
+                    {copiedCode === c.code ? 'Copied!' : 'Copy'}
+                  </button>
+                )}
+              </div>
+
+              {legs.length > 0 && (
+                <>
+                  <div className="mt-2.5 space-y-1 text-[11px] num">
+                    {legs.map((l, idx) => (
+                      <div key={idx} className="flex items-center justify-between px-2 py-1 rounded-md" style={{ background: 'var(--panel-2)' }}>
+                        <span>
+                          <b className={l.action === 'SELL' ? 't-red' : 't-green'}>{l.action}</b>{' '}
+                          <b className="t-text">{Math.round(l.strike)} {l.type}</b>
+                        </span>
+                        <span className="t-muted">₹{num(l.ltp, 2)}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-[10px] mt-2.5 pt-2 border-t num" style={{ borderColor: 'var(--panel-border)' }}>
+                    <div><span className="t-muted block">Max Profit</span><b className="t-green">{inr((c.maxProfitRs || 0) * lots)}</b></div>
+                    <div><span className="t-muted block">Max Loss</span><b className="t-red">{inr((c.maxLossRs || 0) * lots)}</b></div>
+                    <div className="text-right"><span className="t-muted block">Est. Margin</span><b className="t-text">{inr((c.estMarginRs || 0) * lots)}</b></div>
+                  </div>
+                  <div className="text-[10px] t-muted mt-2 num">
+                    Net Credit: <b className="t-text">{num(c.creditPts, 1)} pts</b> · Breakeven:{' '}
+                    <b className="t-text">{c.breakevenLow}{c.breakevenHigh ? ` – ${c.breakevenHigh}` : ' (downside)'}</b>
+                  </div>
+                </>
+              )}
+              <div className="text-[10px] t-muted mt-1.5">{c.reason}</div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Panel title="2022–2026 Real Backtest (fo_bhavcopy · 1 Lot = 65 Qty)">
+          <div className="overflow-x-auto">
+            <table className="table-crystal text-xs">
+              <thead><tr><th>Strategy</th><th className="text-right">N</th><th className="text-right">Win%</th><th className="text-right">PF</th><th className="text-right">5Y Net</th><th className="text-right">Max DD</th></tr></thead>
+              <tbody>
+                {bt.map((r) => (
+                  <tr key={r.code} style={r.avoid ? { background: 'color-mix(in srgb, var(--red) 8%, transparent)' } : undefined}>
+                    <td className={`font-bold ${r.avoid ? 't-red' : 't-text'}`}>{r.label}</td>
+                    <td className="num text-right">{r.trades}</td>
+                    <td className="num text-right">{num(r.winPct, 1)}%</td>
+                    <td className="num text-right font-bold">{num(r.pf, 2)}</td>
+                    <td className={`num text-right font-bold ${pnlClass(r.net)}`}>{signed(r.net)}</td>
+                    <td className="num text-right t-muted">{inr(r.maxDd)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="text-[10px] t-muted mt-2">{data.note}</div>
+        </Panel>
+
+        <Panel title="Year-by-Year P&L (1 Lot, Qty=65)">
+          <div className="overflow-x-auto">
+            <table className="table-crystal text-xs">
+              <thead><tr><th>Year</th><th className="text-right">M4 BPS</th><th className="text-right">M2 IC</th><th className="text-right">M1 Wide</th><th className="text-right">W1 Weekly (Avoid)</th></tr></thead>
+              <tbody>
+                {yearly.map((y) => (
+                  <tr key={y.year}>
+                    <td className="font-bold t-text">{y.year}</td>
+                    <td className={`num text-right font-bold ${pnlClass(y.m4)}`}>{signed(y.m4)}</td>
+                    <td className={`num text-right font-bold ${pnlClass(y.m2)}`}>{signed(y.m2)}</td>
+                    <td className={`num text-right ${pnlClass(y.m1)}`}>{signed(y.m1)}</td>
+                    <td className={`num text-right ${pnlClass(y.w1)}`}>{signed(y.w1)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
 export default function MoversPositions() {
   const qc = useQueryClient();
   const [desk, setDesk] = useState('CORE');
   const [busyScan, setBusyScan] = useState(false);
   const [refreshingLab, setRefreshingLab] = useState(false);
   const [refreshingCore, setRefreshingCore] = useState(false);
+  const [refreshingFno, setRefreshingFno] = useState(false);
   const [rebalancingCore, setRebalancingCore] = useState(false);
   const [capital, setCapital] = useState(1000000);
   const [riskPct, setRiskPct] = useState(0.5);
@@ -1281,6 +1443,11 @@ export default function MoversPositions() {
     queryKey: ['movers-core-paper'],
     queryFn: () => client.get('/movers/core/paper').then((r) => r.data),
     refetchInterval: 20000,
+  });
+  const fno = useQuery({
+    queryKey: ['movers-fno-monthly'],
+    queryFn: () => client.get('/movers/fno-monthly', { timeout: 120000 }).then((r) => r.data),
+    staleTime: 30 * 60000,
   });
 
   const d = st.data || {};
@@ -1338,6 +1505,16 @@ export default function MoversPositions() {
       qc.setQueryData(['movers-core'], fresh);
     } finally {
       setRefreshingCore(false);
+    }
+  }
+
+  async function refreshFno() {
+    setRefreshingFno(true);
+    try {
+      const fresh = await client.get('/movers/fno-monthly?refresh=true', { timeout: 120000 }).then((r) => r.data);
+      qc.setQueryData(['movers-fno-monthly'], fresh);
+    } finally {
+      setRefreshingFno(false);
     }
   }
 
@@ -1438,6 +1615,7 @@ export default function MoversPositions() {
             ['CORE', '🧠 10Y Core Ensemble'],
             ['POSITIONAL', `📈 Positional Swing 5–15D (${swingScans.filter((x) => x.status !== 'SKIPPED').length})`],
             ['INTRADAY', `⚡ Intraday MIS 09:20 (${intradayScans.filter((x) => x.status !== 'SKIPPED').length})`],
+            ['FNO', '📅 Monthly F&O (M4/M2)'],
             ['LAB', '🧪 2-Year OOS Backtest Lab'],
           ].map(([k, lbl]) => (
             <button
@@ -1507,6 +1685,15 @@ export default function MoversPositions() {
           paperBook={corePaper.data}
           onPaperRebalance={runCorePaperRebalance}
           rebalancing={rebalancingCore}
+        />
+      )}
+
+      {desk === 'FNO' && (
+        <MonthlyFnoTab
+          data={fno.data}
+          isLoading={fno.isLoading}
+          onRefresh={refreshFno}
+          refreshing={refreshingFno}
         />
       )}
 

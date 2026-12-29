@@ -20,6 +20,7 @@ public class MoverController {
 
     private final MoverService service;
     private final CoreEnsembleService coreService;
+    private final MonthlyFnoService fnoService;
 
     @GetMapping("/api/movers/status")
     public Map<String, Object> status() {
@@ -53,6 +54,11 @@ public class MoverController {
     @GetMapping("/api/movers/core/paper")
     public Map<String, Object> corePaper() {
         return coreService.paperBook();
+    }
+
+    @GetMapping("/api/movers/fno-monthly")
+    public Map<String, Object> fnoMonthly(@RequestParam(defaultValue = "false") boolean refresh) {
+        return fnoService.report(refresh);
     }
 
     @PostMapping("/api/movers/core/paper-rebalance")
