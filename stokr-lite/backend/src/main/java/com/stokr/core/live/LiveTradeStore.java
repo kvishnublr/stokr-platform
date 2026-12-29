@@ -45,10 +45,45 @@ public class LiveTradeStore implements TradeListener {
         this.calendar = calendar;
     }
 
+    private volatile boolean seededHistory;
+
     /** Recent rejections and notes, newest first, for the status page. */
     public List<Map<String, Object>> recentEvents() {
+        if (!seededHistory) seedRecentFromDb();
         synchronized (events) {
             return new ArrayList<>(events);
+        }
+    }
+
+    private synchronized void seedRecentFromDb() {
+        if (seededHistory) return;
+        seededHistory = true;
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT strategy_type, underlying, status, exit_reason, current_pnl, entered_at, exited_at, action "
+                    + "FROM live_positions WHERE engine_trade_id IS NOT NULL "
+                    + "ORDER BY coalesce(exited_at, entered_at) DESC LIMIT 12");
+            if (rows == null || rows.isEmpty()) return;
+            synchronized (events) {
+                if (!events.isEmpty()) return;
+                for (Map<String, Object> r : rows) {
+                    boolean closed = "CLOSED".equals(r.get("status")) || "EXITED".equals(r.get("status"));
+                    Object tsObj = closed ? r.get("exited_at") : r.get("entered_at");
+                    String at = tsObj == null ? "" : tsObj.toString().replace(' ', 'T');
+                    if (at.length() > 19) at = at.substring(0, 19);
+                    Map<String, Object> e = new LinkedHashMap<>();
+                    e.put("at", at);
+                    e.put("type", closed ? "CLOSE" : "OPEN");
+                    e.put("strategy", r.get("strategy_type"));
+                    String msg = closed
+                            ? r.get("underlying") + " " + r.get("exit_reason") + " net " + Math.round(((Number) r.get("current_pnl")).doubleValue())
+                            : r.get("underlying") + ": " + r.get("action");
+                    e.put("message", msg);
+                    events.add(e);
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("could not seed recent events: {}", ex.getMessage());
         }
     }
 

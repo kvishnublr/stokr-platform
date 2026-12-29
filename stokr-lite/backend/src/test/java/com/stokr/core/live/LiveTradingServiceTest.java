@@ -138,4 +138,19 @@ class LiveTradingServiceTest {
         realStore.onNote("DELTA_STRANGLE", "NIFTY: credit below 5");
         assertEquals(2, realStore.recentEvents().size());
     }
+
+    @Test
+    void storeSeedsRecentEventsFromDbWhenEmpty() {
+        LiveTradeStore realStore = new LiveTradeStore(jdbc, new com.fasterxml.jackson.databind.ObjectMapper());
+        when(jdbc.queryForList(contains("FROM live_positions"))).thenReturn(List.of(
+                Map.of("strategy_type", "DELTA_STRANGLE", "underlying", "NIFTY", "status", "CLOSED",
+                        "exit_reason", "TIME_EXIT", "current_pnl", -101.92,
+                        "entered_at", java.sql.Timestamp.valueOf("2026-12-28 09:30:00"),
+                        "exited_at", java.sql.Timestamp.valueOf("2026-12-28 15:10:00"),
+                        "action", "Winged strangle")));
+        var events = realStore.recentEvents();
+        assertEquals(1, events.size());
+        assertEquals("CLOSE", events.get(0).get("type"));
+        assertTrue(String.valueOf(events.get(0).get("message")).contains("TIME_EXIT"));
+    }
 }
