@@ -5,7 +5,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import client from '../../api/client';
 import { Empty, Pill } from '../../components/ui';
-import { inr, num } from '../../lib/format';
+import { inr, num, pnlClass } from '../../lib/format';
+
+function role() {
+  try {
+    return JSON.parse(atob(localStorage.getItem('token').split('.')[1])).role;
+  } catch {
+    return null;
+  }
+}
 
 const INDICES = [
   { v: 'NIFTY', label: 'NIFTY', cadence: 'Tue · weekly', ex: 'NSE', c1: '#6366f1', c2: '#22d3ee' },
@@ -338,11 +346,161 @@ function RecordChart({ history, selected, onPick }) {
   );
 }
 
-export default function ExpiryBookView() {
+function PairScannerCard({ upcoming }) {
+  const admin = role() === 'ADMIN';
+  const [dryIdx, setDryIdx] = useState(null);
+  const [dryOut, setDryOut] = useState(null);
+  const rep = useQuery({ queryKey: ['expiry-pairs-report'], queryFn: () => client.get('/research/expiry-pairs').then((r) => r.data), refetchInterval: 20000 });
+  const st = useQuery({ queryKey: ['expiry-pairs-status'], queryFn: () => client.get('/research/expiry-pairs/status').then((r) => r.data), refetchInterval: 60000 });
+  const rData = rep.data || {};
+  const sData = st.data || {};
+  const names = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'SENSEX'];
+
+  async function runDry(ix) {
+    setDryIdx(ix);
+    try {
+      const res = await client.post(`/admin/research/expiry-pairs/dry-run?index=${ix}`, null, { timeout: 60000 }).then((r) => r.data);
+      setDryOut({ index: ix, ...res });
+    } finally {
+      setDryIdx(null);
+    }
+  }
+
+  return (
+    <Card>
+      <Title
+        icon="🔒"
+        color="#10b981"
+        sub="Scans 14:30–15:29 on expiry days for locked Deep-ITM Call + Put pairs where (Put Strike − Call Strike) > (Call Ask + Put Ask + charges + ₹100)."
+        right={<Pill tone={sData.enabled !== false ? 'green' : 'amber'}>{sData.enabled !== false ? 'PAIR SCANNER LIVE · PAPER' : 'PAIR SCANNER OFF'}</Pill>}
+      >
+        Deep-ITM Locked Pair Arbitrage (14:30–15:29)
+      </Title>
+      <div className="overflow-x-auto">
+        <table className="table-crystal text-xs">
+          <thead>
+            <tr>
+              <th>Index</th>
+              <th>Next Expiry</th>
+              <th className="text-right">Lot</th>
+              <th className="text-right">Days Scanned</th>
+              <th className="text-right">Last Minutes</th>
+              <th className="text-right">Pairs Taken</th>
+              <th className="text-right">Net P&amp;L</th>
+              <th>Verdict</th>
+              {admin && <th className="text-right">Test Live</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {names.map((nm) => {
+              const info = sData[nm] || {};
+              const repRow = rData[nm] || {};
+              const days = repRow.days || [];
+              const last = days[days.length - 1];
+              const isToday = Boolean(upcoming?.[nm]?.expiresToday);
+              return (
+                <tr key={nm}>
+                  <td className="font-bold t-text">
+                    {nm} {isToday && <Pill tone="green" live>TODAY</Pill>}
+                  </td>
+                  <td className="text-xs t-muted">{info.nextExpiry || upcoming?.[nm]?.next || '—'}</td>
+                  <td className="num text-right">{info.lot || '—'}</td>
+                  <td className="num text-right">{repRow.expiryDays ?? 0}</td>
+                  <td className="num text-right">{last ? `${last.minutes}/60 (${last.d})` : '—'}</td>
+                  <td className="num text-right font-bold">{repRow.pairs ?? 0}</td>
+                  <td className={`num text-right font-bold ${pnlClass(repRow.totalNet)}`}>{signed(repRow.totalNet || 0)}</td>
+                  <td><Pill tone={String(repRow.verdict || '').startsWith('PASS') ? 'green' : String(repRow.verdict || '').startsWith('FAIL') ? 'red' : 'muted'}>{repRow.verdict || 'READY'}</Pill></td>
+                  {admin && (
+                    <td className="text-right">
+                      <button
+                        type="button"
+                        onClick={() => runDry(nm)}
+                        disabled={dryIdx === nm}
+                        className="px-2 py-1 rounded-lg text-[11px] font-bold btn-ghost cursor-pointer"
+                      >
+                        {dryIdx === nm ? 'Checking…' : 'Dry-run'}
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {dryOut && (
+        <div className="mt-3 rounded-xl p-3 text-xs space-y-1" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <b>Dry-run: {dryOut.index} ({dryOut.expiry || '—'}, {dryOut.optionsListed || 0} opts, lot {dryOut.lot || '—'})</b>
+            {dryOut.error && <span className="t-red font-bold">{dryOut.error}</span>}
+          </div>
+          {!dryOut.error && (
+            <div className="t-muted">
+              Spot <b className="t-text">{num(dryOut.spot, 2)}</b> · Calls {dryOut.calls} / Puts {dryOut.puts} · Best Edge <b className={pnlClass(dryOut.bestEdgePoints)}>{dryOut.bestEdgePoints != null ? `${num(dryOut.bestEdgePoints, 2)} pts (${dryOut.bestPair})` : '—'}</b> · Qualifying now: <b className="t-text">{dryOut.qualifying ?? 0}</b>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function ExpiryReplayBacktestCard() {
+  const [run, setRun] = useState(false);
+  const q = useQuery({ queryKey: ['expiry-book-backtest'], queryFn: () => client.get('/mispricing/expiry-book/backtest', { timeout: 120000 }).then((r) => r.data), enabled: run, staleTime: 600000 });
+  const vs = q.data?.variants || [];
+  return (
+    <Card>
+      <Title
+        icon="📊"
+        color="#6366f1"
+        sub="Replays all recorded expiry days across 6 filter & vol configurations to verify whether settlement-book buying pays after real spreads."
+        right={!run && <button type="button" className="btn btn-primary text-xs" onClick={() => setRun(true)}>Run Settlement Backtest</button>}
+      >
+        Settlement Book Historical Replay
+      </Title>
+      {!run ? (
+        <div className="text-xs t-muted">Click to replay every recorded expiry day under strict spreads (`15:10` vs `15:00` vs relook + measured vol).</div>
+      ) : q.isLoading ? (
+        <Empty>Running historical settlement replay…</Empty>
+      ) : q.isError ? (
+        <Empty>Could not run replay backtest.</Empty>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="table-crystal text-xs">
+            <thead>
+              <tr><th>Rule Variant</th><th className="text-right">Days</th><th className="text-right">Up Days</th><th className="text-right">Trades</th><th className="text-right">Wins</th><th className="text-right">Worst Day</th><th className="text-right">Net P&amp;L</th></tr>
+            </thead>
+            <tbody>
+              {vs.map((v) => (
+                <tr key={v.variant}>
+                  <td className="font-bold t-text">{v.variant}</td>
+                  <td className="num text-right">{v.days}</td>
+                  <td className="num text-right">{v.upDays}</td>
+                  <td className="num text-right">{v.trades}</td>
+                  <td className="num text-right">{v.wins}</td>
+                  <td className="num text-right t-red">{signed(v.worstDay)}</td>
+                  <td className={`num text-right font-black ${pnlClass(v.net)}`}>{signed(v.net)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+export default function ExpiryBookView({ focusIndex }) {
   const [day, setDay] = useState('');
-  const [und, setUnd] = useState('NIFTY');
+  const [und, setUnd] = useState(focusIndex || 'NIFTY');
   const [showAll, setShowAll] = useState(false);
   const [showRules, setShowRules] = useState(false);
+  useEffect(() => {
+    if (focusIndex) { setUnd(focusIndex); setDay(''); }
+  }, [focusIndex]);
+  const cp = useQuery({ queryKey: ['capital-plan-upcoming'], queryFn: () => client.get('/mispricing/capital-plan', { params: { weeks: 1 } }).then((r) => r.data), staleTime: 60000 });
+  const upcomingMap = useMemo(() => Object.fromEntries((cp.data?.upcoming || []).map((u) => [u.index, u])), [cp.data]);
   const q = useQuery({
     queryKey: ['expiry-book', und, day],
     queryFn: () => client.get('/mispricing/expiry-book', { params: { underlying: und, ...(day ? { day } : {}) } }).then((r) => r.data),
@@ -357,7 +515,17 @@ export default function ExpiryBookView() {
   const skipped = (d.decisions || []).filter((x) => !x.held);
   const open = taken.filter((p) => p.status === 'OPEN');
   const official = String(s.settlementSource || '');
-  const state = s.settled ? (official.includes('provisional') ? 'SETTLED · provisional' : 'SETTLED') : open.length ? 'HOLDING TO 15:30' : ls ? 'WINDOW LIVE' : 'WAITING FOR EXPIRY';
+  const bookEnabled = r.enabled !== false;
+  const activeIndices = r.activeIndices || ['SENSEX'];
+  const state = s.settled
+    ? (official.includes('provisional') ? 'SETTLED · provisional' : 'SETTLED')
+    : open.length
+      ? 'HOLDING TO 15:30'
+      : !bookEnabled
+        ? 'RECORD ONLY · BOOK OFF'
+        : ls
+          ? 'WINDOW LIVE'
+          : 'WAITING FOR EXPIRY';
   const result = s.settled ? s.net : s.atCentre;
   const used = Number(s.capitalUsed || 0);
   const roc = used > 0 && result != null ? (result / used) * 100 : null;
@@ -376,19 +544,35 @@ export default function ExpiryBookView() {
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2">
         {INDICES.map((x) => {
           const on = und === x.v;
+          const up = upcomingMap[x.v];
+          const expToday = Boolean(up?.expiresToday);
+          const idxBookOn = activeIndices.includes(x.v);
           return (
             <button key={x.v} type="button" onClick={() => { setUnd(x.v); setDay(''); }}
-              className="rounded-2xl p-3 text-left transition hover:-translate-y-0.5"
+              className="rounded-2xl p-3 text-left transition hover:-translate-y-0.5 cursor-pointer"
               style={on
                 ? { background: `linear-gradient(135deg, ${x.c1}, ${x.c2})`, color: '#fff', boxShadow: `0 10px 24px -10px ${x.c1}` }
-                : { background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
-              <div className="flex items-center justify-between">
+                : { background: 'var(--panel)', border: expToday ? `1px solid ${x.c1}` : '1px solid var(--panel-border)' }}>
+              <div className="flex items-center justify-between gap-1">
                 <span className="text-sm font-black tracking-tight" style={on ? undefined : { color: 'var(--text)' }}>{x.label}</span>
-                <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-md" style={on ? { background: 'rgba(255,255,255,0.22)' } : { background: 'var(--panel-2)', color: 'var(--muted)' }}>{x.ex}</span>
+                <div className="flex items-center gap-1">
+                  {expToday && (
+                    <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md uppercase"
+                      style={on ? { background: 'rgba(16,185,129,0.35)', color: '#fff' } : { background: 'var(--green-soft)', color: 'var(--green)' }}>
+                      TODAY
+                    </span>
+                  )}
+                  <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-md" style={on ? { background: 'rgba(255,255,255,0.22)' } : { background: 'var(--panel-2)', color: 'var(--muted)' }}>{x.ex}</span>
+                </div>
               </div>
-              <div className="flex items-center gap-1.5 mt-1">
-                <span className="w-2 h-2 rounded-full" style={{ background: on ? '#fff' : `linear-gradient(135deg, ${x.c1}, ${x.c2})` }} />
-                <span className="text-[11px] font-semibold" style={on ? { opacity: 0.9 } : { color: 'var(--muted)' }}>{x.cadence}</span>
+              <div className="flex items-center justify-between gap-1.5 mt-1.5">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full" style={{ background: on ? '#fff' : `linear-gradient(135deg, ${x.c1}, ${x.c2})` }} />
+                  <span className="text-[11px] font-semibold" style={on ? { opacity: 0.9 } : { color: 'var(--muted)' }}>{x.cadence}</span>
+                </span>
+                <span className="text-[9px] font-extrabold" style={on ? { opacity: 0.92 } : { color: idxBookOn ? 'var(--green)' : 'var(--muted)' }}>
+                  {idxBookOn ? 'BOOK ON' : 'REC ONLY'}
+                </span>
               </div>
             </button>
           );
@@ -420,7 +604,7 @@ export default function ExpiryBookView() {
                 <span className="text-xs" style={{ color: 'rgba(255,255,255,0.5)' }}>· {dayShort(d.day)}</span>
                 <span className="ml-auto flex gap-2">
                   <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold" style={{ background: 'rgba(255,255,255,0.12)' }}>PAPER</span>
-                  <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold flex items-center gap-1.5" style={{ background: s.settled ? 'rgba(16,185,129,0.22)' : open.length || ls ? 'rgba(245,158,11,0.25)' : 'rgba(255,255,255,0.12)', color: s.settled ? '#6ee7b7' : open.length || ls ? '#fcd34d' : '#fff' }}>
+                  <span className="px-2.5 py-1 rounded-full text-[10px] font-extrabold flex items-center gap-1.5" style={{ background: s.settled ? 'rgba(16,185,129,0.22)' : open.length || ls ? 'rgba(245,158,11,0.25)' : !bookEnabled ? 'rgba(245,158,11,0.20)' : 'rgba(255,255,255,0.12)', color: s.settled ? '#6ee7b7' : open.length || ls || !bookEnabled ? '#fcd34d' : '#fff' }}>
                     {(state === 'WINDOW LIVE' || state === 'HOLDING TO 15:30') && <span className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: '#fcd34d' }} />}{state}
                   </span>
                 </span>
@@ -449,7 +633,7 @@ export default function ExpiryBookView() {
                     </div>
                   </Glass>
                   <Glass label="Worst case" value={d.payoffRange ? signed(d.payoffRange.worst) : '—'} color={d.payoffRange ? (d.payoffRange.worst >= 0 ? '#34d399' : '#fb7185') : undefined}
-                    sub={`within ±150 pts · guard −${inr(r.worstCaseLimit)}`} />
+                    sub={`within ${r.guardRange || `±${r.worstCaseRange || 200} pts`} · guard −${inr(r.worstCaseLimit)}`} />
                   <Glass label="Lean per point" value={`${Number(s.exposurePerPoint) > 0 ? '+' : ''}${inr(s.exposurePerPoint)}`} sub={`limit ±${inr(r.maxPerPoint)}`}>
                     <div className="relative h-1.5 rounded-full mt-2" style={{ background: 'linear-gradient(90deg, #fb7185, rgba(255,255,255,0.15) 50%, #34d399)' }}>
                       <div className="absolute -top-1 w-1 h-3.5 rounded bg-white" style={{ left: `calc(${50 + Math.max(-1, Math.min(1, (Number(s.exposurePerPoint) || 0) / (r.maxPerPoint || 1))) * 50}% - 2px)` }} />
@@ -471,6 +655,20 @@ export default function ExpiryBookView() {
               )}
             </div>
           </section>
+
+          {/* honest off-switch banner when this index's settlement book is record-only */}
+          {!bookEnabled && (
+            <div className="rounded-2xl px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-2"
+              style={{ background: 'color-mix(in srgb, var(--amber) 10%, var(--panel))', border: '1px solid color-mix(in srgb, var(--amber) 35%, transparent)' }}>
+              <div>
+                <b className="t-amber">Settlement book is RECORD-ONLY for {und}.</b>{' '}
+                <span className="t-muted">
+                  Only <b>{activeIndices.join(', ') || 'SENSEX'}</b> executes 15:10–15:20 paper buys. {und} still streams and logs all qualifying setups as <b>SKIPPED (book off)</b> for replay validation — while <b>Deep-ITM Locked Pair Arbitrage (14:30–15:29)</b> below scans LIVE across all 5 indices.
+                </span>
+              </div>
+              {upcomingMap[und]?.expiresToday && <Pill tone="green" live>EXPIRES TODAY</Pill>}
+            </div>
+          )}
 
           {/* rules at a glance */}
           <Card>
@@ -651,6 +849,8 @@ export default function ExpiryBookView() {
               </div>
             </Card>
           )}
+          <PairScannerCard upcoming={upcomingMap} />
+          <ExpiryReplayBacktestCard />
         </>
       )}
     </div>

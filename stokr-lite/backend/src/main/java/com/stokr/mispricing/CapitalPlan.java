@@ -81,7 +81,7 @@ public class CapitalPlan {
         LocalDate thisMonday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
         LocalDate from = thisMonday.minusWeeks(Math.max(0, weeks - 1));
         if (from.isBefore(firstMonday)) from = firstMonday;
-        double tLiquid = 0, tExpiry = 0, tRev = 0, tBuy = 0;
+        double tLiquid = 0, tExpiry = 0, tRev = 0, tBuy = 0, tEngine = 0, tMovers = 0;
         for (LocalDate wk = from; !wk.isAfter(thisMonday); wk = wk.plusWeeks(1)) {
             LocalDate end = wk.plusDays(6);
             LocalDate accrueFrom = wk.isBefore(planStart) ? planStart : wk;
@@ -106,6 +106,17 @@ public class CapitalPlan {
                     SELECT COALESCE(SUM(net), 0) FROM buyback_paper
                     WHERE status = 'SETTLED' AND COALESCE(sell_date, settled_at::date) BETWEEN ? AND ?""",
                     Double.class, Date.valueOf(wk), Date.valueOf(end)));
+            // Options strategy engine (live_positions closed/exited in the week)
+            double enginePnl = num(jdbc.queryForObject("""
+                    SELECT COALESCE(SUM(current_pnl), 0) FROM live_positions
+                    WHERE status <> 'OPEN' AND exited_at >= ? AND exited_at < ?""",
+                    Double.class, java.sql.Timestamp.valueOf(wk.atStartOfDay()), java.sql.Timestamp.valueOf(end.plusDays(1).atStartOfDay())));
+            // Morning Movers (Intraday + Positional) closed paper trades in the week
+            double moversPnl = num(jdbc.queryForObject("""
+                    SELECT COALESCE(SUM(net), 0) FROM mover_trades
+                    WHERE status = 'CLOSED' AND day >= ? AND day <= ?""",
+                    Double.class, Date.valueOf(wk), Date.valueOf(end)));
+            double wkTotal = liquid + expiry + rev + buyb + enginePnl + moversPnl;
             Map<String, Object> v = new LinkedHashMap<>();
             v.put("week", wk.toString());
             v.put("liquidInterest", round(liquid));
@@ -114,23 +125,30 @@ public class CapitalPlan {
             v.put("expiryOpen", openExpiry);
             v.put("reversalsLocked", round(rev));
             v.put("buybacks", round(buyb));
-            v.put("total", round(liquid + expiry + rev + buyb));
-            v.put("returnPct", round((liquid + expiry + rev + buyb) / capital * 100));
+            v.put("strategyEngine", round(enginePnl));
+            v.put("morningMovers", round(moversPnl));
+            v.put("total", round(wkTotal));
+            v.put("returnPct", round(wkTotal / capital * 100));
             v.put("partial", end.isAfter(today));
             rows.add(0, v);
             tLiquid += liquid;
             tExpiry += expiry;
             tRev += rev;
             tBuy += buyb;
+            tEngine += enginePnl;
+            tMovers += moversPnl;
         }
         out.put("weeks", rows);
+        double grand = tLiquid + tExpiry + tRev + tBuy + tEngine + tMovers;
         Map<String, Object> tot = new LinkedHashMap<>();
         tot.put("liquidInterest", round(tLiquid));
         tot.put("expiryBooks", round(tExpiry));
         tot.put("reversalsLocked", round(tRev));
         tot.put("buybacks", round(tBuy));
-        tot.put("total", round(tLiquid + tExpiry + tRev + tBuy));
-        tot.put("returnPct", round((tLiquid + tExpiry + tRev + tBuy) / capital * 100));
+        tot.put("strategyEngine", round(tEngine));
+        tot.put("morningMovers", round(tMovers));
+        tot.put("total", round(grand));
+        tot.put("returnPct", round(grand / capital * 100));
         out.put("totals", tot);
         out.put("notes", List.of(
                 "Paper accounting. Liquid-fund interest is accrued on the whole capital at the plan rate; on expiry days the expiry slice is briefly in cash.",
@@ -160,10 +178,14 @@ public class CapitalPlan {
             nifty = tue;
             while (!MarketCalendar.isTradingDay(nifty)) nifty = nifty.minusDays(1);
         }
-        upcoming.add(Map.of("index", "NIFTY", "next", nifty + " " + nifty.getDayOfWeek().toString().substring(0, 3) + (nifty.equals(tue) ? " (weekly)" : " (weekly, moved: holiday)")));
+        upcoming.add(Map.of("index", "NIFTY",
+                "expiresToday", nifty.equals(today),
+                "next", nifty + " " + nifty.getDayOfWeek().toString().substring(0, 3) + (nifty.equals(tue) ? " (weekly)" : " (weekly, moved: holiday)")));
         try {
             for (var e : watchers.upcomingExpiries().entrySet()) {
-                upcoming.add(Map.of("index", e.getKey(), "next", e.getValue()));
+                upcoming.add(Map.of("index", e.getKey(),
+                        "expiresToday", String.valueOf(e.getValue()).startsWith(today.toString()),
+                        "next", e.getValue()));
             }
         } catch (Exception ignored) {
             // the schedule is a convenience; the plan stands without it

@@ -70,6 +70,8 @@ const SRC = [
   ['expiryBooks', 'Expiry books', 'var(--amber)'],
   ['reversalsLocked', 'Reversals', 'var(--green)'],
   ['buybacks', 'Buybacks', '#0ea5e9'],
+  ['strategyEngine', 'Options engine', '#8b5cf6'],
+  ['morningMovers', 'Morning movers', '#ec4899'],
 ];
 const WD = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' });
 const wk = (d) => WD.format(new Date(`${String(d).slice(0, 10)}T12:00:00+05:30`));
@@ -95,13 +97,14 @@ export function WeekByWeek({ weeks, totals, capital, notes }) {
   const best = list.reduce((a, w) => (a == null || Number(w.total) > Number(a.total) ? w : a), null);
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-2.5">
         {[
           ['Total so far', t.total, pnlClass(t.total), `${num(t.returnPct, 2)}% of ${inr(capital)}`],
-          ['Liquid ETF interest', t.liquidInterest, 't-accent', 'earned every day on all capital'],
-          ['Expiry books', t.expiryBooks, pnlClass(t.expiryBooks), 'settlement-window trades'],
-          ['Reversals locked', t.reversalsLocked, pnlClass(t.reversalsLocked), 'paid at their expiry'],
-          ['Buybacks', t.buybacks, pnlClass(t.buybacks), 'settled tender offers'],
+          ['Liquid ETF', t.liquidInterest, 't-accent', 'daily yield on capital'],
+          ['Expiry books', t.expiryBooks, pnlClass(t.expiryBooks), '15:10-15:20 settlement'],
+          ['Reversals', t.reversalsLocked, pnlClass(t.reversalsLocked), 'locked to expiry'],
+          ['Options engine', t.strategyEngine, pnlClass(t.strategyEngine), 'DELTA_STRANGLE'],
+          ['Movers / Buybacks', Number(t.morningMovers || 0) + Number(t.buybacks || 0), pnlClass(Number(t.morningMovers || 0) + Number(t.buybacks || 0)), 'stocks + tenders'],
         ].map(([label, v, cls, sub], i) => (
           <div key={label} className="rounded-2xl p-4 mp-up" style={{ animationDelay: `${i * 70}ms`, background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
             <div className="label">{label}</div>
@@ -162,7 +165,7 @@ export function WeekByWeek({ weeks, totals, capital, notes }) {
             </div>
             <div className="mt-3"><SplitBar w={w} max={max} /></div>
             <div className="flex justify-between text-[10px] t-muted mt-0.5"><span>← cost</span><span>earned →</span></div>
-            <div className="grid grid-cols-3 gap-2 mt-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mt-2">
               {SRC.map(([k, label, c]) => (
                 <div key={k} className="rounded-lg px-2 py-1.5" style={{ background: 'var(--panel-2)' }}>
                   <div className="text-[10px] font-bold uppercase tracking-wide" style={{ color: c }}>{label}</div>

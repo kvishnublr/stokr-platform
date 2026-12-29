@@ -385,7 +385,10 @@ function LivePositions() {
 export default function Positions() {
   const [mode, setMode] = useState('PAPER');
   const [tab, setTab] = useState('expiry');
+  const [expiryIdx, setExpiryIdx] = useState(null);
   const lv = useQuery({ queryKey: ['mispricing-live'], queryFn: () => client.get('/mispricing/live').then((r) => r.data), refetchInterval: 2000, enabled: mode === 'PAPER' && tab === 'reversals' });
+  const cp = useQuery({ queryKey: ['capital-plan-pulse'], queryFn: () => client.get('/mispricing/capital-plan', { params: { weeks: 4 } }).then((r) => r.data), refetchInterval: 30000, enabled: mode === 'PAPER' });
+  const revPos = useQuery({ queryKey: ['mispricing-positions-pulse'], queryFn: () => client.get('/mispricing/positions', { params: { days: 7 } }).then((r) => r.data), refetchInterval: 30000, enabled: mode === 'PAPER' });
   const coreSt = useQuery({ queryKey: ['core-status'], queryFn: () => client.get('/core/status').then((r) => r.data), refetchInterval: 15000, enabled: mode === 'PAPER' });
   const flowSt = useQuery({ queryKey: ['flow-status'], queryFn: () => client.get('/flow/status').then((r) => r.data), refetchInterval: 15000, enabled: mode === 'PAPER' });
   const moversSt = useQuery({ queryKey: ['movers-status'], queryFn: () => client.get('/movers/status').then((r) => r.data), refetchInterval: 15000, enabled: mode === 'PAPER' });
@@ -394,6 +397,9 @@ export default function Positions() {
   const flowLive = Boolean(flowSt.data?.feedLive);
   const moversOpen = (moversSt.data?.openTrades || []).length;
   const moversLive = Boolean(moversSt.data?.paperTrades && moversSt.data?.marketOpen);
+  const revOpen = (revPos.data?.positions || []).filter((p) => p.status === 'OPEN').length;
+  const expiringToday = (cp.data?.upcoming || []).filter((u) => u.expiresToday);
+  const planTotal = cp.data?.totals?.total;
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -405,10 +411,46 @@ export default function Positions() {
       </div>
       {mode === 'LIVE' ? <div key="live" className="stokr-tab-pane"><LivePositions /></div> : (
         <>
+          {(expiringToday.length > 0 || planTotal != null) && (
+            <div className="rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+              style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
+              <div className="flex flex-wrap items-center gap-2">
+                {expiringToday.length > 0 ? (
+                  <>
+                    <span className="font-extrabold t-green flex items-center gap-1.5">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      Expiring today (14:30 Pairs · 15:10–15:30 Settlement):
+                    </span>
+                    {expiringToday.map((u) => (
+                      <button
+                        key={u.index}
+                        type="button"
+                        onClick={() => { setTab('expiry'); setExpiryIdx(u.index); }}
+                        className="px-2 py-0.5 rounded-full text-[11px] font-bold cursor-pointer transition"
+                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                      >
+                        {u.index}
+                      </button>
+                    ))}
+                  </>
+                ) : (
+                  <span className="t-muted font-semibold">No index expiring today — Strategy Engine, Order Flow &amp; Morning Movers active</span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-3 num">
+                {revOpen > 0 && <span className="t-muted">Reversals: <b className="t-green">{revOpen} open</b></span>}
+                {planTotal != null && (
+                  <button type="button" onClick={() => setTab('plan')} className="t-muted hover:underline cursor-pointer">
+                    Account total: <b className={pnlClass(planTotal)}>{signed(planTotal)}</b>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           <Seg value={tab} onChange={setTab} items={[
             { v: 'plan', label: 'Weekly plan', icon: '📅' },
-            { v: 'expiry', label: 'Expiry books', icon: '⏱' },
-            { v: 'reversals', label: 'Reversals', icon: '⚡' },
+            { v: 'expiry', label: 'Expiry books', icon: '⏱', live: expiringToday.length > 0 },
+            { v: 'reversals', label: 'Reversals', icon: '⚡', count: revOpen || null },
             { v: 'buybacks', label: 'Buybacks', icon: '🎟' },
             { v: 'core', label: 'Strategy engine', icon: '🛡', count: coreOpen || null, live: coreOpen > 0 },
             { v: 'flow', label: 'Order flow', icon: '📊', live: flowLive },
@@ -417,7 +459,7 @@ export default function Positions() {
           ]} />
           <div key={tab} className="stokr-tab-pane">
             {tab === 'plan' && <WeeklyPlan />}
-            {tab === 'expiry' && <ExpiryBookView />}
+            {tab === 'expiry' && <ExpiryBookView focusIndex={expiryIdx} />}
             {tab === 'reversals' && <ReversalPositions live={live} />}
             {tab === 'buybacks' && <BuybackPositions />}
             {tab === 'core' && <CoreStrategies />}

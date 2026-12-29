@@ -902,6 +902,9 @@ public class ExpiryBook {
         Rules r = rules();
         Map<String, Object> rules = new LinkedHashMap<>();
         rules.put("enabled", on(u));
+        rules.put("activeIndices", enabled
+                ? List.of("NIFTY", "SENSEX", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "BANKEX")
+                : java.util.Arrays.stream((onFor == null ? "" : onFor).split(",")).map(String::trim).filter(x -> !x.isEmpty()).map(String::toUpperCase).toList());
         rules.put("window", r.from() + "-" + r.to());
         rules.put("capital", r.capital());
         rules.put("maxPerPoint", r.maxPerPoint());

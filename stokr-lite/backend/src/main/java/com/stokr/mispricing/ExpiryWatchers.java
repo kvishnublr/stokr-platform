@@ -263,7 +263,7 @@ public class ExpiryWatchers {
         private String token;
         private final List<double[]> path = new ArrayList<>();
         private final Map<String, Long> firstSeen = new HashMap<>();
-        private final Set<String> offered = new HashSet<>();
+        private final Map<String, Long> offeredAt = new HashMap<>();
         private double lastSpot = Double.NaN;
         private long spotChangedAt;
         private boolean closeSaved;
@@ -375,16 +375,18 @@ public class ExpiryWatchers {
                 }
                 signals++;
                 long first = firstSeen.computeIfAbsent(o.symbol(), x -> ms);
-                if (ms - first < confirmMs || offered.contains(o.symbol())) continue;
+                long relookMs = Math.max(15_000L, book.relookSeconds * 1000L);
+                Long prevOffer = offeredAt.get(o.symbol());
+                if (ms - first < confirmMs || (prevOffer != null && ms - prevOffer < relookMs)) continue;
                 // only offers inside the book's entry window count (earlier ones would be ignored by the book and never retried)
                 ExpiryBook.Rules br = book.rules();
                 if (t.isBefore(br.from()) || !t.isBefore(br.to())) continue;
-                offered.add(o.symbol());
+                offeredAt.put(o.symbol(), ms);
                 book.offerFor(spec.name(), new ExpiryBook.Candidate(null, now, o.symbol(), true, o.strike(), o.type(), b.ask(), shown, o.lot(), st.expected()),
                         new ExpiryRealism.Market(b.bid(), b.ask(), Math.max(0, ms - b.at()), (int) (b.askQty() / o.lot()), fair, st.sd()), k);
             }
             lv.put("signalsNow", signals);
-            lv.put("offered", offered.size());
+            lv.put("offered", offeredAt.size());
             live = lv;
         }
 
@@ -394,7 +396,7 @@ public class ExpiryWatchers {
             loadError = null;
             path.clear();
             firstSeen.clear();
-            offered.clear();
+            offeredAt.clear();
             lastSpot = Double.NaN;
             spotChangedAt = 0;
             closeSaved = false;
