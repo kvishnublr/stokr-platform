@@ -1,10 +1,15 @@
 package com.stokr.movers;
 
+import com.stokr.marketdata.MarketCalendar;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.sql.Date;
+import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -446,6 +451,153 @@ public class CoreEnsembleService {
         res.put("eqCurve", eqCurve);
         res.put("caveat", "Survivorship caveat: market_bars holds currently active liquid NSE symbols (~2–5%/yr typical inflation on 10Y momentum). Includes exact 0.1% STT each way + 15 bps RT slippage (0.372% total).");
         return res;
+    }
+
+    /** Weekly/bi-weekly scheduled paper-only refresh for Core Ensemble (Mon 09:26 IST if any open Core trade reached max_hold_day). */
+    @Scheduled(cron = "0 26 9 * * MON", zone = "Asia/Kolkata")
+    public void scheduledCorePaperCheck() {
+        try {
+            Long due = jdbc.queryForObject(
+                    "SELECT count(*) FROM mover_trades WHERE status = 'OPEN' AND horizon = 'CORE_ENS' AND max_hold_day <= ?",
+                    Long.class, Date.valueOf(LocalDate.now(MarketCalendar.IST)));
+            if (due != null && due > 0) {
+                log.info("Core Ensemble paper rebalance due ({} holdings reached 21D horizon) — running paper-only rebalance", due);
+                rebalancePaper(1_000_000.0, "CAP_8");
+            }
+        } catch (Exception e) {
+            log.warn("Core Ensemble scheduled paper check warning: {}", e.getMessage());
+        }
+    }
+
+    /** Paper-only Core Ensemble rebalance ledger inside `mover_trades` (`horizon = 'CORE_ENS'`, zero real orders). */
+    @SuppressWarnings("unchecked")
+    public synchronized Map<String, Object> rebalancePaper(double capital, String profile) {
+        double safeCap = Math.max(50_000.0, Math.min(50_000_000.0, capital));
+        String prof = (profile == null || profile.isBlank()) ? "CAP_8" : profile.toUpperCase();
+        Map<String, Object> rep = report(false);
+        List<Map<String, Object>> picks = (List<Map<String, Object>>) rep.getOrDefault("picks", List.of());
+        Map<String, Object> scales = (Map<String, Object>) rep.getOrDefault("capScalesPct", Map.of());
+        double scalePct = scales.containsKey(prof) ? ((Number) scales.get(prof)).doubleValue() : 100.0;
+
+        LocalDate today = LocalDate.now(MarketCalendar.IST);
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now(MarketCalendar.IST));
+        LocalDate nextRebal = today.plusDays(30); // ~21 trading days
+
+        Map<String, Map<String, Object>> targetBySym = new LinkedHashMap<>();
+        for (Map<String, Object> p : picks) {
+            String sym = (String) p.get("symbol");
+            double wt = ((Number) p.get("weightPct")).doubleValue() * scalePct / 100.0;
+            double ltp = ((Number) p.get("ltp")).doubleValue();
+            double amt = safeCap * (wt / 100.0);
+            int qty = ltp > 0 ? (int) Math.floor(amt / ltp) : 0;
+            if (qty >= 1 && ltp > 0) {
+                Map<String, Object> row = new LinkedHashMap<>(p);
+                row.put("scaledWt", round2(wt));
+                row.put("targetQty", qty);
+                targetBySym.put(sym, row);
+            }
+        }
+
+        List<Map<String, Object>> openRows = jdbc.queryForList(
+                "SELECT id, symbol, qty, entry::float8 AS entry FROM mover_trades WHERE status = 'OPEN' AND horizon = 'CORE_ENS'");
+        int closed = 0, opened = 0, kept = 0;
+        Map<String, Double> latestPx = latestPrices();
+        Map<String, Boolean> held = new HashMap<>();
+
+        for (Map<String, Object> o : openRows) {
+            long id = ((Number) o.get("id")).longValue();
+            String sym = (String) o.get("symbol");
+            if (targetBySym.containsKey(sym)) {
+                held.put(sym, true);
+                kept++;
+            } else {
+                int qty = ((Number) o.get("qty")).intValue();
+                double entry = ((Number) o.get("entry")).doubleValue();
+                double exitPx = round2(latestPx.getOrDefault(sym, entry));
+                double ch = MoverMath.cncOrderCost(true, entry, qty) + MoverMath.cncOrderCost(false, exitPx, qty);
+                double net = (exitPx - entry) * qty - ch;
+                jdbc.update("UPDATE mover_trades SET exit_at = ?, exit = ?, exit_reason = 'REBAL', charges = ?, net = ?, status = 'CLOSED' WHERE id = ?",
+                        now, exitPx, round2(ch), round2(net), id);
+                closed++;
+            }
+        }
+
+        for (Map.Entry<String, Map<String, Object>> e : targetBySym.entrySet()) {
+            String sym = e.getKey();
+            if (held.containsKey(sym)) continue;
+            Map<String, Object> p = e.getValue();
+            double ltp = round2(((Number) p.get("ltp")).doubleValue());
+            int qty = ((Number) p.get("targetQty")).intValue();
+            double sl = round2(ltp * 0.85); // soft portfolio-level reference stop (rebalance handles exits)
+            double tg = round2(ltp * 1.25);
+            String info = String.format("CORE_ENS [%s] wt=%.1f%% sh60=%.2f",
+                    prof, ((Number) p.get("scaledWt")).doubleValue(), ((Number) p.get("sharpe60")).doubleValue());
+            jdbc.update("INSERT INTO mover_trades (day, horizon, symbol, side, qty, entry_at, entry, initial_stop, stop, target, score, info, max_hold_day, high_water, status) "
+                            + "VALUES (?, 'CORE_ENS', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')",
+                    Date.valueOf(today), sym, qty, now, ltp, sl, sl, tg,
+                    ((Number) p.get("sharpe60")).doubleValue(), info, Date.valueOf(nextRebal), ltp);
+            opened++;
+        }
+
+        log.info("Core Ensemble PAPER rebalance [{} · ₹{}]: opened={}, kept={}, closed={}",
+                prof, Math.round(safeCap), opened, kept, closed);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("profile", prof);
+        out.put("capital", safeCap);
+        out.put("opened", opened);
+        out.put("kept", kept);
+        out.put("closed", closed);
+        out.put("paperBook", paperBook());
+        return out;
+    }
+
+    public Map<String, Object> paperBook() {
+        Map<String, Double> px = latestPrices();
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT id, to_char(day, 'YYYY-MM-DD') AS day, symbol, qty, entry::float8 AS entry, "
+                        + "exit::float8 AS exit, exit_reason, charges::float8 AS charges, net::float8 AS net, "
+                        + "status, info, to_char(max_hold_day, 'YYYY-MM-DD') AS max_hold_day "
+                        + "FROM mover_trades WHERE horizon = 'CORE_ENS' ORDER BY status DESC, entry_at DESC LIMIT 80");
+        double unrealized = 0, realized = 0;
+        int openCnt = 0, closedCnt = 0, wins = 0;
+        for (Map<String, Object> r : rows) {
+            if ("OPEN".equals(r.get("status"))) {
+                openCnt++;
+                String sym = (String) r.get("symbol");
+                int qty = ((Number) r.get("qty")).intValue();
+                double entry = ((Number) r.get("entry")).doubleValue();
+                double ltp = px.getOrDefault(sym, entry);
+                double ch = MoverMath.cncOrderCost(true, entry, qty) + MoverMath.cncOrderCost(false, ltp, qty);
+                double u = (ltp - entry) * qty - ch;
+                r.put("ltp", round2(ltp));
+                r.put("unrealized", round2(u));
+                unrealized += u;
+            } else {
+                closedCnt++;
+                double n = r.get("net") != null ? ((Number) r.get("net")).doubleValue() : 0.0;
+                realized += n;
+                if (n > 0) wins++;
+            }
+        }
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("openCount", openCnt);
+        m.put("closedCount", closedCnt);
+        m.put("wins", wins);
+        m.put("unrealized", round2(unrealized));
+        m.put("realized", round2(realized));
+        m.put("totalNet", round2(unrealized + realized));
+        m.put("rows", rows);
+        return m;
+    }
+
+    private Map<String, Double> latestPrices() {
+        Map<String, Double> out = new HashMap<>();
+        try {
+            jdbc.query("SELECT DISTINCT ON (symbol) symbol, close::float8 AS cl FROM market_bars "
+                            + "WHERE timeframe = 'day' AND symbol LIKE 'NSE:%' ORDER BY symbol, ts DESC",
+                    rs -> { out.put(rs.getString("symbol"), rs.getDouble("cl")); });
+        } catch (Exception ignored) {}
+        return out;
     }
 
     private record PickWeight(int j, double w) {}

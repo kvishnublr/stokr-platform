@@ -815,7 +815,9 @@ public class MoverService {
             double markPx = side > 0 ? (q.bid() > 0 ? q.bid() : q.ltp()) : (q.ask() > 0 ? q.ask() : q.ltp());
             String exitReason = null;
 
-            if ("POSITIONAL".equals(horizon)) {
+            if ("CORE_ENS".equals(horizon)) {
+                continue; // Managed solely by CoreEnsembleService rebalance (never auto-flattened at 15:10)
+            } else if ("POSITIONAL".equals(horizon)) {
                 double hw = o.get("high_water") != null ? Math.max(((Number) o.get("high_water")).doubleValue(), markPx) : markPx;
                 double riskUnit = Math.max(1.0, (entry - initStop) / sr.atrStopMult());
                 double trailed = MoverMath.round(Math.max(stop, hw - sr.atrStopMult() * sr.trailMult() * riskUnit));
@@ -1012,7 +1014,7 @@ public class MoverService {
                         int qty = ((Number) t.get("qty")).intValue();
                         double entry = ((Number) t.get("entry")).doubleValue();
                         double mark = side > 0 ? (q.bid() > 0 ? q.bid() : q.ltp()) : (q.ask() > 0 ? q.ask() : q.ltp());
-                        double chargesEst = "POSITIONAL".equals(t.get("horizon"))
+                        double chargesEst = ("POSITIONAL".equals(t.get("horizon")) || "CORE_ENS".equals(t.get("horizon")))
                                 ? MoverMath.cncOrderCost(true, entry, qty) + MoverMath.cncOrderCost(false, mark, qty)
                                 : MoverMath.misOrderCost(side > 0, entry, qty) + MoverMath.misOrderCost(side < 0, mark, qty);
                         double unrl = (mark - entry) * qty * side - chargesEst;

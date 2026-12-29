@@ -968,7 +968,7 @@ function CoreEquityChart({ curve = [] }) {
   );
 }
 
-function CoreEnsembleTab({ data, isLoading, capital, setCapital, onRefresh, refreshing }) {
+function CoreEnsembleTab({ data, isLoading, capital, setCapital, onRefresh, refreshing, paperBook, onPaperRebalance, rebalancing }) {
   const [ddProfile, setDdProfile] = useState('CAP_8');
   const [copied, setCopied] = useState(false);
   const admin = role() === 'ADMIN';
@@ -1053,13 +1053,24 @@ function CoreEnsembleTab({ data, isLoading, capital, setCapital, onRefresh, refr
       <Panel
         title={`Current Core Rebalance Portfolio · ${picks.length} Leaders (21D / 15D cadence)`}
         right={
-          <button
-            onClick={copyPlan}
-            className="px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer t-text"
-            style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}
-          >
-            {copied ? 'Copied Plan!' : 'Copy Rebalance Plan'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {admin && (
+              <button
+                onClick={() => onPaperRebalance(capital, ddProfile)}
+                disabled={rebalancing}
+                className="btn btn-primary text-[11px]"
+              >
+                {rebalancing ? 'Logging Paper…' : `Log Paper Rebalance (${ddProfile.replace('_', ' ')})`}
+              </button>
+            )}
+            <button
+              onClick={copyPlan}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer t-text"
+              style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}
+            >
+              {copied ? 'Copied Plan!' : 'Copy Rebalance Plan'}
+            </button>
+          </div>
         }
       >
         {!picks.length ? (
@@ -1110,6 +1121,43 @@ function CoreEnsembleTab({ data, isLoading, capital, setCapital, onRefresh, refr
                   <td className="num text-right">—</td>
                   <td className="num text-right">—</td>
                 </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+
+      {/* Core Ensemble Paper Book (Strictly Paper-Only) */}
+      <Panel
+        title="Core Ensemble Paper Book (Track Live vs Backtest)"
+        right={
+          <div className="flex items-center gap-2 text-xs">
+            <Pill tone="accent">{paperBook?.openCount || 0} open · {paperBook?.closedCount || 0} closed</Pill>
+            <span className={`font-black num ${pnlClass(paperBook?.totalNet)}`}>{signed(paperBook?.totalNet || 0)}</span>
+          </div>
+        }
+      >
+        {!paperBook?.rows?.length ? (
+          <Empty>No Core Ensemble paper rebalance logged yet — click <b>Log Paper Rebalance</b> above to snapshot today&apos;s target portfolio and track real fills vs 10Y backtest (paper-only).</Empty>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="table-crystal text-xs">
+              <thead><tr><th>Date</th><th>Stock</th><th className="text-right">Qty</th><th className="text-right">Entry ₹</th><th className="text-right">LTP / Exit ₹</th><th>Next Rebal</th><th>Note</th><th className="text-right">Net P&amp;L</th></tr></thead>
+              <tbody>
+                {paperBook.rows.map((r) => (
+                  <tr key={r.id}>
+                    <td>{r.day}</td>
+                    <td className="font-bold t-text">{String(r.symbol).replace('NSE:', '')}</td>
+                    <td className="num text-right">{r.qty}</td>
+                    <td className="num text-right">{num(r.entry, 2)}</td>
+                    <td className="num text-right">{num(r.status === 'OPEN' ? r.ltp : r.exit, 2)}</td>
+                    <td className="text-[11px] t-muted">{r.status === 'OPEN' ? r.max_hold_day : r.exit_reason}</td>
+                    <td className="text-[10px] t-muted">{r.info}</td>
+                    <td className={`num text-right font-bold ${pnlClass(r.status === 'OPEN' ? r.unrealized : r.net)}`}>
+                      {signed(r.status === 'OPEN' ? r.unrealized : r.net)}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -1200,10 +1248,11 @@ function CoreEnsembleTab({ data, isLoading, capital, setCapital, onRefresh, refr
 
 export default function MoversPositions() {
   const qc = useQueryClient();
-  const [desk, setDesk] = useState('POSITIONAL');
+  const [desk, setDesk] = useState('CORE');
   const [busyScan, setBusyScan] = useState(false);
   const [refreshingLab, setRefreshingLab] = useState(false);
   const [refreshingCore, setRefreshingCore] = useState(false);
+  const [rebalancingCore, setRebalancingCore] = useState(false);
   const [capital, setCapital] = useState(1000000);
   const [riskPct, setRiskPct] = useState(0.5);
   const admin = role() === 'ADMIN';
@@ -1227,6 +1276,11 @@ export default function MoversPositions() {
     queryKey: ['movers-core'],
     queryFn: () => client.get('/movers/core', { timeout: 120000 }).then((r) => r.data),
     staleTime: 30 * 60000,
+  });
+  const corePaper = useQuery({
+    queryKey: ['movers-core-paper'],
+    queryFn: () => client.get('/movers/core/paper').then((r) => r.data),
+    refetchInterval: 20000,
   });
 
   const d = st.data || {};
@@ -1284,6 +1338,17 @@ export default function MoversPositions() {
       qc.setQueryData(['movers-core'], fresh);
     } finally {
       setRefreshingCore(false);
+    }
+  }
+
+  async function runCorePaperRebalance(cap, prof) {
+    setRebalancingCore(true);
+    try {
+      const out = await client.post(`/movers/core/paper-rebalance?capital=${cap}&profile=${prof}`, null, { timeout: 60000 }).then((r) => r.data);
+      qc.setQueryData(['movers-core-paper'], out.paperBook);
+      await qc.invalidateQueries({ queryKey: ['movers-trades'] });
+    } finally {
+      setRebalancingCore(false);
     }
   }
 
@@ -1439,6 +1504,9 @@ export default function MoversPositions() {
           setCapital={setCapital}
           onRefresh={refreshCore}
           refreshing={refreshingCore}
+          paperBook={corePaper.data}
+          onPaperRebalance={runCorePaperRebalance}
+          rebalancing={rebalancingCore}
         />
       )}
 

@@ -50,6 +50,19 @@ public class MoverController {
         return coreService.report(refresh);
     }
 
+    @GetMapping("/api/movers/core/paper")
+    public Map<String, Object> corePaper() {
+        return coreService.paperBook();
+    }
+
+    @PostMapping("/api/movers/core/paper-rebalance")
+    @PreAuthorize("hasRole('ADMIN')")
+    public Map<String, Object> corePaperRebalance(
+            @RequestParam(defaultValue = "1000000") double capital,
+            @RequestParam(defaultValue = "CAP_8") String profile) {
+        return coreService.rebalancePaper(capital, profile);
+    }
+
     @PostMapping("/api/movers/scan-now")
     @PreAuthorize("hasRole('ADMIN')")
     public Map<String, Object> scanNow(@RequestParam(defaultValue = "ALL") String phase) {
