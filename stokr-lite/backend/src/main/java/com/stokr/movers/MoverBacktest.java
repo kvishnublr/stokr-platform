@@ -327,6 +327,8 @@ public final class MoverBacktest {
                 List<Trade> rev = new ArrayList<>(recent);
                 Collections.reverse(rev);
                 row.put("recentTrades", rev);
+                row.put("eqCurve", equityCurve(all));
+                row.put("bySymbol", symbolStats(all));
             }
             variantRows.put(e.getKey(), row);
         }
@@ -429,6 +431,7 @@ public final class MoverBacktest {
                 "SELECT symbol FROM ("
                         + "SELECT symbol, count(*) AS cnt, avg(close_price * total_qty)/1e7 AS cr "
                         + "FROM nse_delivery_data WHERE trade_date >= '2025-01-01' AND close_price > 20 "
+                        + "AND symbol NOT LIKE '%BEES' AND symbol NOT LIKE '%ETF' AND symbol NOT LIKE 'LIQUID%' AND symbol NOT LIKE 'GILT%' "
                         + "GROUP BY symbol HAVING count(*) >= 470 AND avg(close_price * total_qty)/1e7 >= 50.0 "
                         + "ORDER BY cr DESC LIMIT 180) t", String.class);
         Map<String, Object> out = new LinkedHashMap<>();
@@ -482,6 +485,8 @@ public final class MoverBacktest {
                 List<Trade> rev = new ArrayList<>(recent);
                 Collections.reverse(rev);
                 row.put("recentTrades", rev);
+                row.put("eqCurve", equityCurve(all));
+                row.put("bySymbol", symbolStats(all));
             }
             variantRows.put(e.getKey(), row);
         }
@@ -677,5 +682,35 @@ public final class MoverBacktest {
         m.put("worstDay", Math.round(Math.min(0, worst)));
         m.put("exits", exits);
         return m;
+    }
+
+    static List<Map<String, Object>> equityCurve(List<Trade> trades) {
+        List<Map<String, Object>> pts = new ArrayList<>(trades.size());
+        double eq = 0;
+        for (Trade t : trades) {
+            eq += t.net();
+            pts.add(Map.of("day", t.day().toString(), "eq", Math.round(eq), "net", Math.round(t.net()),
+                    "symbol", t.symbol().replace("NSE:", ""), "oos", !t.day().isBefore(SPLIT_DATE)));
+        }
+        return pts;
+    }
+
+    static Map<String, Map<String, Object>> symbolStats(List<Trade> trades) {
+        Map<String, int[]> cnt = new HashMap<>();
+        Map<String, Double> net = new HashMap<>();
+        for (Trade t : trades) {
+            int[] c = cnt.computeIfAbsent(t.symbol(), k -> new int[2]);
+            c[0]++;
+            if (t.net() > 0) c[1]++;
+            net.merge(t.symbol(), t.net(), Double::sum);
+        }
+        Map<String, Map<String, Object>> out = new LinkedHashMap<>();
+        for (Map.Entry<String, int[]> e : cnt.entrySet()) {
+            int[] c = e.getValue();
+            out.put(e.getKey(), Map.of("trades", c[0], "wins", c[1],
+                    "winPct", Math.round(100.0 * c[1] / c[0]),
+                    "net", Math.round(net.getOrDefault(e.getKey(), 0.0))));
+        }
+        return out;
     }
 }

@@ -437,24 +437,30 @@ public class MoverService {
                 double closeAligned = dir >= 0 ? cs : (1.0 - cs);
                 double score = MoverMath.score(Math.abs(gapSigma), Math.abs(excessGap), rvol, delivRatio, compression, closeAligned);
 
-                double trig = MoverMath.round(dir >= 0 ? b0.high() : b0.low());
-                double risk = Math.max(0.005 * livePx, Math.min(0.025 * livePx, r.atrStopMult() * atr14));
-                double sl = MoverMath.round(dir >= 0 ? livePx - risk : livePx + risk);
-                double t1 = MoverMath.round(dir >= 0 ? livePx + 1.5 * risk : livePx - 1.5 * risk);
-                double t2 = MoverMath.round(dir >= 0 ? livePx + r.targetR() * risk : livePx - r.targetR() * risk);
+                double orbLevel = dir >= 0 ? b0.high() : b0.low();
+                boolean orbBroken = dir >= 0 ? livePx >= orbLevel : livePx <= orbLevel;
+                double entryBase = orbBroken ? livePx : orbLevel;
+                double risk = Math.max(0.005 * entryBase, Math.min(0.025 * entryBase, r.atrStopMult() * atr14));
+                double sl = MoverMath.round(dir >= 0 ? entryBase - risk : entryBase + risk);
+                double t1 = MoverMath.round(dir >= 0 ? entryBase + 1.5 * risk : entryBase - 1.5 * risk);
+                double t2 = MoverMath.round(dir >= 0 ? entryBase + r.targetR() * risk : entryBase - r.targetR() * risk);
 
                 String reason = dir == 0
                         ? "Gap & ExcessGap disagree"
                         : skipReason(r, Math.abs(gapSigma), Math.abs(excessGap), rvol, delivRatio, compression, closeAligned, spreadPct, vix, false);
+                String status = reason == null ? "SIGNAL"
+                        : (dir != 0 && score >= 35.0 && (rvol >= 1.4 || Math.abs(gapSigma) >= 0.30) ? "CANDIDATE" : "SKIPPED");
+                String displayReason = reason == null
+                        ? (orbBroken ? "Passed all rules · ORB active" : "Passed all rules · Wait breakout above ORB")
+                        : ("CANDIDATE".equals(status) ? "Watch (" + reason + ")" : reason);
 
                 ScanRow row = new ScanRow(day, "OPEN_5M", "INTRADAY", sym, dir >= 0 ? "LONG" : "SHORT",
                         MoverMath.round(livePx), MoverMath.round(prevClose), MoverMath.round(vwap),
                         MoverMath.round(gapSigma), MoverMath.round(excessGap), MoverMath.round(rvol),
                         MoverMath.round(delivRatio), MoverMath.round(compression), MoverMath.round(cs),
                         MoverMath.round(spreadPct), MoverMath.round(turnCr), score,
-                        trig, sl, t1, t2, MoverMath.round(rs20), ema20, ema50,
-                        reason == null ? "SIGNAL" : "SKIPPED",
-                        reason == null ? "Passed all intraday rules" : reason);
+                        MoverMath.round(entryBase), sl, t1, t2, MoverMath.round(rs20), ema20, ema50,
+                        status, displayReason);
                 if (reason == null) eligible.add(new ScanCandidate(row, q, atr14, dir));
                 else allRows.add(row);
             }
@@ -512,6 +518,7 @@ public class MoverService {
                 "SELECT symbol FROM ("
                         + "SELECT symbol, count(*) AS cnt, avg(close_price * total_qty)/1e7 AS cr "
                         + "FROM nse_delivery_data WHERE trade_date >= ? AND close_price > 20 "
+                        + "AND symbol NOT LIKE '%BEES' AND symbol NOT LIKE '%ETF' AND symbol NOT LIKE 'LIQUID%' AND symbol NOT LIKE 'GILT%' "
                         + "GROUP BY symbol HAVING count(*) >= 75 AND avg(close_price * total_qty)/1e7 >= 50.0 "
                         + "ORDER BY cr DESC LIMIT 180) t", String.class, Date.valueOf(latestDelivDay.minusDays(200)));
         if (syms.isEmpty()) return 0;
@@ -570,7 +577,7 @@ public class MoverService {
                 trSum += Math.max(bj.high() - bj.low(), Math.max(Math.abs(bj.high() - pc), Math.abs(bj.low() - pc)));
             }
             double atr14 = trSum / 14.0;
-            if (atr14 <= 0 || b.close() <= 0) continue;
+            if (atr14 <= 0 || b.close() <= 0 || atr14 / b.close() < 0.007) continue;
 
             double prev20Hi = Double.NEGATIVE_INFINITY;
             double prev20VolSum = 0;
@@ -608,11 +615,11 @@ public class MoverService {
             KiteQuoteClient.Raw lq = qMap.get("NSE:" + sym);
             double ltp = (lq != null && lq.ltp() > 0) ? lq.ltp() : b.close();
             double chgPct = pb.close() > 0 ? (ltp - pb.close()) / pb.close() * 100.0 : 0;
-            double sl = MoverMath.round(ltp - sr.atrStopMult() * atr14);
-            double risk = Math.max(1.0, ltp - sl);
-            double t1 = MoverMath.round(ltp + 2.0 * risk);
-            double t2 = MoverMath.round(ltp + 3.5 * risk);
-            double trig = MoverMath.round(Math.max(prev20Hi, b.close()));
+            double trig = MoverMath.round(Math.max(prev20Hi, ltp));
+            double sl = MoverMath.round(trig - sr.atrStopMult() * atr14);
+            double risk = Math.max(1.0, trig - sl);
+            double t1 = MoverMath.round(trig + 2.0 * risk);
+            double t2 = MoverMath.round(trig + 3.5 * risk);
 
             String reason = null;
             if (!niftyBull) reason = "NIFTY <= EMA50 (regime caution)";
