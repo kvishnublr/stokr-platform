@@ -34,18 +34,26 @@ function tokenPayload() {
 }
 
 /** Banner while Zerodha (the market data source) is not connected. */
-function ZerodhaAlert({ isAdmin }) {
+function ZerodhaAlert({ isAdmin, path }) {
   const [connected, setConnected] = useState(true);
   const [calendar, setCalendar] = useState('');
   const [dismissed, setDismissed] = useState(false);
   const navigate = useNavigate();
   useEffect(() => {
     if (!isAdmin) return undefined;
-    const check = () => client.get('/zerodha/status').then((r) => { setConnected(!!r.data.connected); setCalendar(r.data.calendarWarning || ''); }).catch(() => {});
+    const check = () => client.get('/zerodha/status').then((r) => {
+      setConnected(!!r.data.connected);
+      setCalendar(r.data.calendarWarning || '');
+      if (r.data.connected) setDismissed(false);
+    }).catch(() => {});
     check();
-    const t = setInterval(check, 120000);
-    return () => clearInterval(t);
-  }, [isAdmin]);
+    window.addEventListener('zerodha-status-changed', check);
+    const t = setInterval(check, 60000);
+    return () => {
+      window.removeEventListener('zerodha-status-changed', check);
+      clearInterval(t);
+    };
+  }, [isAdmin, path]);
   if (!isAdmin || dismissed) return null;
   if (connected) return calendar ? (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-sm bg-amber-50 t-amber" style={{ borderBottom: '1px solid var(--panel-border)' }}>
@@ -118,7 +126,7 @@ export default function Layout() {
       {sidebar}
       {open && <div className="drawer-backdrop md:hidden" onClick={() => setOpen(false)} />}
       <div className="flex-1 min-w-0">
-        <ZerodhaAlert isAdmin={isAdmin} />
+        <ZerodhaAlert isAdmin={isAdmin} path={location.pathname} />
         <div className="md:hidden sticky top-0 z-40 flex items-center justify-between px-4 py-3 sidebar">
           <button onClick={() => setOpen(true)} aria-label="Menu" className="text-xl" style={{ color: "#fff" }}>☰</button>
           <span className="font-extrabold" style={{ color: "#fff" }}>Stokr</span>

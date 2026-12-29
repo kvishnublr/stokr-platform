@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import client from '../api/client';
@@ -14,7 +14,14 @@ export default function Zerodha() {
   const [msg, setMsg] = useState(null);
   const status = useQuery({ queryKey: ['zerodha'], queryFn: () => client.get('/zerodha/status').then((r) => r.data), enabled: admin });
   const s = status.data || {};
-  const refresh = () => qc.invalidateQueries({ queryKey: ['zerodha'] });
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['zerodha'] });
+    window.dispatchEvent(new Event('zerodha-status-changed'));
+  };
+
+  useEffect(() => {
+    if (params.get('zerodha') === 'connected') refresh();
+  }, [params]);
 
   const login = useMutation({
     mutationFn: () => client.get('/zerodha/login-url').then((r) => r.data.url),

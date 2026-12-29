@@ -1,6 +1,7 @@
 package com.stokr.zerodha;
 
 import com.stokr.config.SecurityUtils;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -53,17 +54,18 @@ public class ZerodhaController {
         return Map.of("url", session.loginUrl());
     }
 
-    /** Kite redirects here after the browser login (both paths, as registered in the Kite app). */
-    @GetMapping({"/api/broker/zerodha/callback", "/api/brokers/zerodha/callback"})
+    /** Kite redirects here after the browser login (all three paths, as registered in the Kite app). */
+    @GetMapping({"/api/broker/zerodha/callback", "/api/brokers/zerodha/callback", "/zerodha/callback"})
     public RedirectView callback(@RequestParam(value = "request_token", required = false) String requestToken,
-                                 @RequestParam(value = "status", required = false) String status) {
-        if (requestToken == null || "error".equalsIgnoreCase(status)) return back("error", "Zerodha login was cancelled");
+                                 @RequestParam(value = "status", required = false) String status,
+                                 HttpServletRequest req) {
+        if (requestToken == null || "error".equalsIgnoreCase(status)) return back("error", "Zerodha login was cancelled", req);
         try {
             session.completeLogin(requestToken, firstAdminId());
-            return back("connected", null);
+            return back("connected", null, req);
         } catch (Exception e) {
             log.warn("Zerodha callback failed: {}", e.getMessage());
-            return back("error", e.getMessage());
+            return back("error", e.getMessage(), req);
         }
     }
 
@@ -98,8 +100,10 @@ public class ZerodhaController {
                 jdbc.queryForObject("SELECT min(id) FROM users WHERE role = 'ADMIN'", Long.class));
     }
 
-    private static RedirectView back(String result, String message) {
-        String url = "/brokers?zerodha=" + result + (message == null ? "" : "&message=" + URLEncoder.encode(message, StandardCharsets.UTF_8));
+    private static RedirectView back(String result, String message, HttpServletRequest req) {
+        String host = req != null ? req.getServerName() : "";
+        String prefix = "www.stokr.in".equalsIgnoreCase(host) ? "https://stokr.in" : "";
+        String url = prefix + "/brokers?zerodha=" + result + (message == null ? "" : "&message=" + URLEncoder.encode(message, StandardCharsets.UTF_8));
         return new RedirectView(url);
     }
 }

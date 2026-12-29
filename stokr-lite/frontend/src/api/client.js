@@ -22,11 +22,13 @@ client.interceptors.response.use(
           error.config.headers.Authorization = `Bearer ${data.accessToken}`;
           return client(error.config);
         } catch {
-          localStorage.clear();
+          localStorage.removeItem('token');
+          localStorage.removeItem('refreshToken');
           window.location.href = '/login';
         }
       } else {
-        localStorage.clear();
+        localStorage.removeItem('token');
+        localStorage.removeItem('refreshToken');
         window.location.href = '/login';
       }
     }

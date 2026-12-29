@@ -44,6 +44,7 @@ public class SecurityConfig {
                         AntPathRequestMatcher.antMatcher(org.springframework.http.HttpMethod.POST, "/api/auth/register"),
                         AntPathRequestMatcher.antMatcher(org.springframework.http.HttpMethod.GET, "/api/brokers/*/callback"),
                         AntPathRequestMatcher.antMatcher(org.springframework.http.HttpMethod.GET, "/api/broker/*/callback"),
+                        AntPathRequestMatcher.antMatcher(org.springframework.http.HttpMethod.GET, "/zerodha/callback"),
                         AntPathRequestMatcher.antMatcher(org.springframework.http.HttpMethod.GET, "/actuator/health"),
                         AntPathRequestMatcher.antMatcher("/"),
                         AntPathRequestMatcher.antMatcher("/index.html"),

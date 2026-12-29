@@ -36,7 +36,7 @@ class SecurityConfigTest {
     @RestController
     static class StubController {
         @GetMapping({"/api/brokers", "/api/backtest/runs", "/api/admin/users", "/api/zerodha/status",
-                "/api/brokers/zerodha/callback", "/actuator/health", "/actuator/env"})
+                "/api/brokers/zerodha/callback", "/zerodha/callback", "/actuator/health", "/actuator/env"})
         String ok() { return "ok"; }
 
         @PostMapping({"/api/auth/login", "/api/admin/kill-switch/activate"})
@@ -78,6 +78,7 @@ class SecurityConfigTest {
     void publicEndpointsStayOpen() throws Exception {
         mvc.perform(post("/api/auth/login")).andExpect(status().isOk());
         mvc.perform(get("/api/brokers/zerodha/callback")).andExpect(status().isOk());
+        mvc.perform(get("/zerodha/callback")).andExpect(status().isOk());
         mvc.perform(get("/actuator/health")).andExpect(status().isOk());
     }
 
