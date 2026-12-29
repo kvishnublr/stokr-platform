@@ -511,9 +511,9 @@ public class MoverService {
         List<String> syms = jdbc.queryForList(
                 "SELECT symbol FROM ("
                         + "SELECT symbol, count(*) AS cnt, avg(close_price * total_qty)/1e7 AS cr "
-                        + "FROM nse_delivery_data WHERE trade_date >= ? - 200 AND close_price > 20 "
+                        + "FROM nse_delivery_data WHERE trade_date >= ? AND close_price > 20 "
                         + "GROUP BY symbol HAVING count(*) >= 75 AND avg(close_price * total_qty)/1e7 >= 50.0 "
-                        + "ORDER BY cr DESC LIMIT 180) t", String.class, Date.valueOf(latestDelivDay));
+                        + "ORDER BY cr DESC LIMIT 180) t", String.class, Date.valueOf(latestDelivDay.minusDays(200)));
         if (syms.isEmpty()) return 0;
 
         Map<LocalDate, Bar> niftyDaily = indexDailyMap("NIFTY_50", latestDelivDay.minusDays(220), latestDelivDay);
@@ -527,11 +527,11 @@ public class MoverService {
         jdbc.query("SELECT symbol, trade_date, open_price::float8 AS op, high_price::float8 AS hi, "
                         + "low_price::float8 AS lo, close_price::float8 AS cl, total_qty::bigint AS v, "
                         + "COALESCE(deliv_pct, 0)::float8 AS dp "
-                        + "FROM nse_delivery_data WHERE symbol = ANY(?) AND trade_date >= ? - 180 "
+                        + "FROM nse_delivery_data WHERE symbol = ANY(?) AND trade_date >= ? "
                         + "ORDER BY trade_date, symbol",
                 ps -> {
                     ps.setArray(1, ps.getConnection().createArrayOf("varchar", syms.toArray()));
-                    ps.setDate(2, Date.valueOf(latestDelivDay));
+                    ps.setDate(2, Date.valueOf(latestDelivDay.minusDays(180)));
                 },
                 rs -> {
                     map.computeIfAbsent(rs.getString("symbol"), k -> new ArrayList<>())
