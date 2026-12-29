@@ -893,11 +893,317 @@ function LabTable({ title, labSection, activeVariant, note }) {
   );
 }
 
+function CoreEquityChart({ curve = [] }) {
+  const [hover, setHover] = useState(null);
+  if (!curve.length) return null;
+  const W = 740, H = 220, P = { l: 52, r: 16, t: 20, b: 28 };
+  const allVals = curve.flatMap((p) => [p.core, p.cap8, p.cap5, p.nifty]).map(Number);
+  const yMin = Math.min(80, ...allVals);
+  const yMax = Math.max(120, ...allVals);
+  const span = yMax - yMin || 1;
+  const X = (i) => P.l + (i / Math.max(1, curve.length - 1)) * (W - P.l - P.r);
+  const Y = (v) => P.t + (1 - (v - yMin) / span) * (H - P.t - P.b);
+  const mk = (k) => curve.map((p, i) => `${i === 0 ? 'M' : 'L'}${X(i).toFixed(1)},${Y(Number(p[k])).toFixed(1)}`).join(' ');
+  const iVal = curve.findIndex((p) => String(p.mo) >= '2022-01');
+  const iOos = curve.findIndex((p) => String(p.mo) >= '2025-01');
+  const last = curve[curve.length - 1];
+
+  return (
+    <div className="panel panel-pad rounded-2xl">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+        <div>
+          <h4 className="text-sm font-extrabold t-text">10-Year Growth of ₹100 (2018 → Latest · After 0.372% RT Costs)</h4>
+          <div className="text-[11px] t-muted">
+            {hover ? (
+              <b className="t-text">
+                {hover.mo} · Core: ₹{num(hover.core, 0)} · Cap8%: ₹{num(hover.cap8, 0)} · Cap5%: ₹{num(hover.cap5, 0)} · NIFTYBEES: ₹{num(hover.nifty, 0)}
+              </b>
+            ) : (
+              'Hover chart to inspect monthly equity values across all 3 market regimes'
+            )}
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-3 text-[10px] font-bold">
+          <span style={{ color: '#10b981' }}>● Core Raw (₹{num(last.core, 0)})</span>
+          <span style={{ color: '#6366f1' }}>● DD-Cap 8% (₹{num(last.cap8, 0)})</span>
+          <span style={{ color: '#06b6d4' }}>● DD-Cap 5% (₹{num(last.cap5, 0)})</span>
+          <span className="t-muted">● NIFTYBEES (₹{num(last.nifty, 0)})</span>
+        </div>
+      </div>
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full h-auto"
+        onMouseMove={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          const relX = ((e.clientX - r.left) / r.width) * W - P.l;
+          const idx = Math.max(0, Math.min(curve.length - 1, Math.round((relX / (W - P.l - P.r)) * (curve.length - 1))));
+          setHover(curve[idx]);
+        }}
+        onMouseLeave={() => setHover(null)}
+      >
+        {[yMin, Math.round((yMin + yMax) / 2), yMax].map((v) => (
+          <g key={v}>
+            <line x1={P.l} x2={W - P.r} y1={Y(v)} y2={Y(v)} stroke="var(--panel-border)" strokeWidth="1" strokeDasharray="2 3" />
+            <text x={P.l - 6} y={Y(v) + 4} textAnchor="end" fontSize="10" fill="var(--muted)">₹{Math.round(v)}</text>
+          </g>
+        ))}
+        {iVal > 0 && (
+          <g>
+            <line x1={X(iVal)} x2={X(iVal)} y1={P.t} y2={H - P.b} stroke="#6366f1" strokeDasharray="4 4" strokeWidth="1" />
+            <text x={X(iVal) + 3} y={P.t + 10} fontSize="9" fontWeight="bold" fill="#6366f1">2022 VAL</text>
+          </g>
+        )}
+        {iOos > 0 && (
+          <g>
+            <line x1={X(iOos)} x2={X(iOos)} y1={P.t} y2={H - P.b} stroke="#f59e0b" strokeDasharray="4 4" strokeWidth="1" />
+            <text x={X(iOos) + 3} y={P.t + 10} fontSize="9" fontWeight="bold" fill="#f59e0b">2025 OOS</text>
+          </g>
+        )}
+        <path d={mk('nifty')} fill="none" stroke="#94a3b8" strokeWidth="1.6" strokeDasharray="4 3" />
+        <path d={mk('cap5')} fill="none" stroke="#06b6d4" strokeWidth="2.0" />
+        <path d={mk('cap8')} fill="none" stroke="#6366f1" strokeWidth="2.2" />
+        <path d={mk('core')} fill="none" stroke="#10b981" strokeWidth="2.5" />
+      </svg>
+    </div>
+  );
+}
+
+function CoreEnsembleTab({ data, isLoading, capital, setCapital, onRefresh, refreshing }) {
+  const [ddProfile, setDdProfile] = useState('CAP_8');
+  const [copied, setCopied] = useState(false);
+  const admin = role() === 'ADMIN';
+
+  if (isLoading) return <Empty>Computing 10-year NSE Core Ensemble across 217 stocks (2016 → latest)…</Empty>;
+  if (!data || data.error) return <Empty>{data?.error || '10Y Core Ensemble data unavailable.'}</Empty>;
+
+  const scalePct = Number(data.capScalesPct?.[ddProfile] ?? 100);
+  const picks = data.picks || [];
+  const pairs = data.pairs || [];
+  const profiles = data.profiles || [];
+  const yearly = data.yearly || [];
+  const sleeves = data.sleeves || {};
+  const scaledEqPct = (Number(data.equityAllocatedPct || 0) * scalePct) / 100;
+  const liquidPct = Math.max(0, 100 - scaledEqPct);
+
+  const copyPlan = () => {
+    const lines = picks.map((p) => {
+      const wt = (Number(p.weightPct) * scalePct) / 100;
+      const amt = capital * (wt / 100);
+      const qty = p.ltp > 0 ? Math.max(0, Math.floor(amt / p.ltp)) : 0;
+      return `${String(p.symbol).replace('NSE:', '')} | Wt ${num(wt, 1)}% | ₹${Math.round(amt)} | Qty ${qty} @ ₹${num(p.ltp, 2)}`;
+    });
+    lines.push(`LIQUIDBEES / Cash | Wt ${num(liquidPct, 1)}% | ₹${Math.round(capital * liquidPct / 100)}`);
+    navigator.clipboard?.writeText(`10Y Core Ensemble (${ddProfile}, ₹${capital})\n` + lines.join('\n'));
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Live Regime & Exposure Banner */}
+      <div
+        className="rounded-2xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
+        style={{
+          background: data.niftyBull200
+            ? 'color-mix(in srgb, var(--green) 10%, var(--panel))'
+            : 'color-mix(in srgb, var(--amber) 10%, var(--panel))',
+          border: `1px solid ${data.niftyBull200 ? 'color-mix(in srgb, var(--green) 42%, transparent)' : 'color-mix(in srgb, var(--amber) 42%, transparent)'}`,
+        }}
+      >
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-black t-text uppercase">10Y Regime ({data.asOfDate}):</span>
+            <Pill tone={data.niftyBull200 ? 'green' : 'amber'}>
+              NIFTYBEES ₹{num(data.niftyPrice, 1)} {data.niftyBull200 ? '>' : '<='} EMA200 (₹{num(data.niftyEma200, 1)})
+            </Pill>
+            <Pill tone={Number(data.breadth50Pct) > 45 ? 'green' : 'amber'}>
+              Breadth50: {num(data.breadth50Pct, 1)}% (10D {Number(data.breadthDelta10) >= 0 ? '+' : ''}{num(data.breadthDelta10, 1)})
+            </Pill>
+            <Pill tone={sleeves.sm60 === 'ON' ? 'green' : 'muted'}>SM60: {sleeves.sm60}</Pill>
+            <Pill tone={sleeves.breadth === 'ON' ? 'green' : 'muted'}>Breadth: {sleeves.breadth}</Pill>
+            <Pill tone={sleeves.sm90 === 'ON' ? 'green' : 'muted'}>SM90: {sleeves.sm90}</Pill>
+            <Pill tone={sleeves.pairsTriggered > 0 ? 'accent' : 'muted'}>Pairs |Z|≥2: {sleeves.pairsTriggered}</Pill>
+          </div>
+          <div className="text-[11px] t-muted">
+            Vol-scaled exposure for <b>{ddProfile.replace('_', ' ')}</b>: <b className="t-text">{num(scalePct, 0)}%</b> scale →{' '}
+            <b className="t-green">{num(scaledEqPct, 1)}% Equities ({inr(capital * scaledEqPct / 100)})</b> ·{' '}
+            <b className="t-text">{num(liquidPct, 1)}% LIQUIDBEES / Cash ({inr(capital * liquidPct / 100)})</b> · Realized 20D Core Vol: {num(data.coreVol20Pct, 1)}%
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+          <div className="inline-flex rounded-lg p-0.5 gap-0.5" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+            {[['CAP_5', 'DD 5%'], ['CAP_8', 'DD 8%'], ['CAP_12', 'DD 12%'], ['UNSCALED', 'Raw']].map(([k, lbl]) => (
+              <button key={k} onClick={() => setDdProfile(k)} className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${ddProfile === k ? 'btn-primary' : 't-muted'}`}>{lbl}</button>
+            ))}
+          </div>
+          <div className="inline-flex rounded-lg p-0.5 gap-0.5" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+            {[[100000, '₹1L'], [500000, '₹5L'], [1000000, '₹10L'], [2000000, '₹20L']].map(([val, lbl]) => (
+              <button key={val} onClick={() => setCapital(val)} className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${capital === val ? 'btn-primary' : 't-muted'}`}>{lbl}</button>
+            ))}
+          </div>
+          {admin && (
+            <button className="btn btn-primary text-xs" onClick={onRefresh} disabled={refreshing}>
+              {refreshing ? 'Computing…' : 'Refresh'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Actionable Rebalance Allocation Table */}
+      <Panel
+        title={`Current Core Rebalance Portfolio · ${picks.length} Leaders (21D / 15D cadence)`}
+        right={
+          <button
+            onClick={copyPlan}
+            className="px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer t-text"
+            style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}
+          >
+            {copied ? 'Copied Plan!' : 'Copy Rebalance Plan'}
+          </button>
+        }
+      >
+        {!picks.length ? (
+          <Empty>All momentum sleeves are currently in CASH / LIQUIDBEES (bear regime or weak breadth).</Empty>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="table-crystal text-xs">
+              <thead>
+                <tr>
+                  <th>Stock</th><th>Sector</th><th>Sleeves</th>
+                  <th className="text-right">LTP ₹</th><th className="text-right">Wt %</th>
+                  <th className="text-right">Alloc ₹</th><th className="text-right">Qty</th>
+                  <th className="text-right">60D Ret</th><th className="text-right">Vol (Ann)</th>
+                  <th className="text-right">Sharpe60</th><th className="text-right">% 52W Hi</th>
+                </tr>
+              </thead>
+              <tbody>
+                {picks.map((p) => {
+                  const wt = (Number(p.weightPct) * scalePct) / 100;
+                  const amt = capital * (wt / 100);
+                  const qty = p.ltp > 0 ? Math.floor(amt / p.ltp) : 0;
+                  return (
+                    <tr key={p.symbol}>
+                      <td className="font-bold t-text">{String(p.symbol).replace('NSE:', '')}</td>
+                      <td><Pill tone="muted">{p.sector}</Pill></td>
+                      <td className="text-[10px] font-bold t-muted">{(p.sleeves || []).join(' · ')}</td>
+                      <td className="num text-right">{num(p.ltp, 2)}</td>
+                      <td className="num text-right font-bold t-green">{num(wt, 1)}%</td>
+                      <td className="num text-right">{inr(amt)}</td>
+                      <td className="num text-right font-bold t-text">{qty}</td>
+                      <td className={`num text-right font-bold ${pnlClass(p.ret60Pct)}`}>{Number(p.ret60Pct) >= 0 ? '+' : ''}{num(p.ret60Pct, 1)}%</td>
+                      <td className="num text-right t-muted">{num(p.vol60Pct, 1)}%</td>
+                      <td className="num text-right font-bold t-text">{num(p.sharpe60, 2)}</td>
+                      <td className="num text-right t-muted">{num(p.near52Pct, 1)}%</td>
+                    </tr>
+                  );
+                })}
+                <tr style={{ background: 'var(--panel-2)' }}>
+                  <td className="font-bold t-text">LIQUIDBEES / Cash</td>
+                  <td><Pill tone="accent">SAFE</Pill></td>
+                  <td className="text-[10px] font-bold t-muted">IDLE / BRAKE</td>
+                  <td className="num text-right">—</td>
+                  <td className="num text-right font-bold t-text">{num(liquidPct, 1)}%</td>
+                  <td className="num text-right font-bold">{inr(capital * liquidPct / 100)}</td>
+                  <td className="num text-right">—</td>
+                  <td className="num text-right t-muted">~6%/yr</td>
+                  <td className="num text-right t-muted">~0.5%</td>
+                  <td className="num text-right">—</td>
+                  <td className="num text-right">—</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+
+      {/* 10-Year Multi-Line Equity Curve */}
+      <CoreEquityChart curve={data.eqCurve || []} />
+
+      {/* DD-Cap Comparison Table */}
+      <Panel title="10-Year Drawdown-Cap Profiles (2018 → Latest · Design 18–21 | Val 22–24 | OOS 25–26)" right={<span className="text-[11px] t-muted">{data.symbolsLoaded} stocks · {data.daysLoaded} days</span>}>
+        <div className="overflow-x-auto">
+          <table className="table-crystal text-xs">
+            <thead>
+              <tr>
+                <th>Profile</th><th className="text-right">CAGR</th><th className="text-right">Max DD</th>
+                <th className="text-right">Sharpe</th><th className="text-right">Sortino</th><th className="text-right">Calmar</th>
+                <th className="text-right">18–21</th><th className="text-right">22–24</th><th className="text-right">25–26 OOS</th>
+                <th className="text-right">Med Mo</th><th className="text-right">≥3% Mo</th>
+              </tr>
+            </thead>
+            <tbody>
+              {profiles.map((r) => (
+                <tr key={r.key} style={r.key === ddProfile ? { background: 'color-mix(in srgb, var(--accent) 9%, transparent)' } : undefined}>
+                  <td className="font-bold t-text">{r.label} {r.key === ddProfile && <Pill tone="accent">SELECTED</Pill>}</td>
+                  <td className={`num text-right font-bold ${pnlClass(r.cagr)}`}>{num(r.cagr, 1)}%</td>
+                  <td className="num text-right t-red">{num(r.mdd, 1)}%</td>
+                  <td className="num text-right font-bold">{num(r.sharpe, 2)}</td>
+                  <td className="num text-right">{num(r.sortino, 2)}</td>
+                  <td className="num text-right font-bold">{num(r.calmar, 2)}</td>
+                  <td className={`num text-right ${pnlClass(r.desCagr)}`}>{num(r.desCagr, 1)}%</td>
+                  <td className={`num text-right ${pnlClass(r.valCagr)}`}>{num(r.valCagr, 1)}%</td>
+                  <td className={`num text-right font-bold ${pnlClass(r.oosCagr)}`}>{num(r.oosCagr, 1)}%</td>
+                  <td className="num text-right">{num(r.medMo, 2)}%</td>
+                  <td className="num text-right t-muted">{num(r.pct3pMo, 1)}%</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="text-[11px] t-muted mt-2">{data.caveat}</div>
+      </Panel>
+
+      {/* Year-by-Year + Pairs Stat-Arb Radar */}
+      <div className="grid lg:grid-cols-2 gap-4">
+        <Panel title="Year-by-Year Consistency (2018–2026)">
+          <div className="overflow-x-auto">
+            <table className="table-crystal text-xs">
+              <thead>
+                <tr><th>Year</th><th className="text-right">Core Raw</th><th className="text-right">DD-Cap 8%</th><th className="text-right">DD-Cap 5%</th><th className="text-right">NIFTYBEES</th></tr>
+              </thead>
+              <tbody>
+                {yearly.map((y) => (
+                  <tr key={y.year}>
+                    <td className="font-bold t-text">{y.year}</td>
+                    <td className={`num text-right font-bold ${pnlClass(y.core?.ret)}`}>{Number(y.core?.ret) >= 0 ? '+' : ''}{num(y.core?.ret, 1)}% <span className="t-muted font-normal">({num(y.core?.mdd, 1)}%)</span></td>
+                    <td className={`num text-right font-bold ${pnlClass(y.cap8?.ret)}`}>{Number(y.cap8?.ret) >= 0 ? '+' : ''}{num(y.cap8?.ret, 1)}% <span className="t-muted font-normal">({num(y.cap8?.mdd, 1)}%)</span></td>
+                    <td className={`num text-right font-bold ${pnlClass(y.cap5?.ret)}`}>{Number(y.cap5?.ret) >= 0 ? '+' : ''}{num(y.cap5?.ret, 1)}% <span className="t-muted font-normal">({num(y.cap5?.mdd, 1)}%)</span></td>
+                    <td className={`num text-right ${pnlClass(y.nifty?.ret)}`}>{Number(y.nifty?.ret) >= 0 ? '+' : ''}{num(y.nifty?.ret, 1)}% <span className="t-muted font-normal">({num(y.nifty?.mdd, 1)}%)</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+
+        <Panel title="Pairs Stat-Arb Live Radar (15 Same-Sector NSE Pairs)" right={<Pill tone={sleeves.pairsTriggered > 0 ? 'green' : 'muted'}>{sleeves.pairsTriggered} Active |Z|≥2</Pill>}>
+          <div className="overflow-x-auto">
+            <table className="table-crystal text-xs">
+              <thead><tr><th>Pair</th><th className="text-right">LTP A / B</th><th className="text-right">60D Z</th><th>Signal</th></tr></thead>
+              <tbody>
+                {pairs.slice(0, 10).map((pr) => (
+                  <tr key={pr.pair} style={pr.triggered ? { background: 'var(--green-soft)' } : undefined}>
+                    <td className="font-bold t-text">{pr.pair}</td>
+                    <td className="num text-right t-muted">₹{num(pr.ltpA, 0)} / ₹{num(pr.ltpB, 0)}</td>
+                    <td className={`num text-right font-bold ${Math.abs(Number(pr.zScore)) >= 2 ? 't-green' : 't-muted'}`}>{Number(pr.zScore) >= 0 ? '+' : ''}{num(pr.zScore, 2)}σ</td>
+                    <td><Pill tone={pr.triggered ? 'green' : 'muted'}>{pr.signal}</Pill></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+      </div>
+    </div>
+  );
+}
+
 export default function MoversPositions() {
   const qc = useQueryClient();
   const [desk, setDesk] = useState('POSITIONAL');
   const [busyScan, setBusyScan] = useState(false);
   const [refreshingLab, setRefreshingLab] = useState(false);
+  const [refreshingCore, setRefreshingCore] = useState(false);
   const [capital, setCapital] = useState(1000000);
   const [riskPct, setRiskPct] = useState(0.5);
   const admin = role() === 'ADMIN';
@@ -915,6 +1221,11 @@ export default function MoversPositions() {
   const bt = useQuery({
     queryKey: ['movers-backtest'],
     queryFn: () => client.get('/movers/backtest', { timeout: 120000 }).then((r) => r.data),
+    staleTime: 30 * 60000,
+  });
+  const core = useQuery({
+    queryKey: ['movers-core'],
+    queryFn: () => client.get('/movers/core', { timeout: 120000 }).then((r) => r.data),
     staleTime: 30 * 60000,
   });
 
@@ -963,6 +1274,16 @@ export default function MoversPositions() {
       await qc.invalidateQueries({ queryKey: ['movers-status'] });
     } finally {
       setRefreshingLab(false);
+    }
+  }
+
+  async function refreshCore() {
+    setRefreshingCore(true);
+    try {
+      const fresh = await client.get('/movers/core?refresh=true', { timeout: 120000 }).then((r) => r.data);
+      qc.setQueryData(['movers-core'], fresh);
+    } finally {
+      setRefreshingCore(false);
     }
   }
 
@@ -1049,6 +1370,7 @@ export default function MoversPositions() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex p-1 rounded-2xl gap-1" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
           {[
+            ['CORE', '🧠 10Y Core Ensemble'],
             ['POSITIONAL', `📈 Positional Swing 5–15D (${swingScans.filter((x) => x.status !== 'SKIPPED').length})`],
             ['INTRADAY', `⚡ Intraday MIS 09:20 (${intradayScans.filter((x) => x.status !== 'SKIPPED').length})`],
             ['LAB', '🧪 2-Year OOS Backtest Lab'],
@@ -1066,7 +1388,9 @@ export default function MoversPositions() {
           ))}
         </div>
         <div className="text-xs t-muted">
-          {desk === 'POSITIONAL'
+          {desk === 'CORE'
+            ? '217 NSE stocks · 2018–2026 · Sharpe-Mom + Breadth + Pairs + 6% Cash (DD Caps 5–12%)'
+            : desk === 'POSITIONAL'
             ? 'Top 180 NSE stocks (≥ ₹50 Cr/day, ETFs excluded) · Official NSE Delivery data'
             : desk === 'INTRADAY'
               ? '45 liquid F&O stocks · 09:08 pre-open gap & 09:20 5-min RVOL confirmation'
@@ -1105,6 +1429,17 @@ export default function MoversPositions() {
             </table>
           </div>
         </Panel>
+      )}
+
+      {desk === 'CORE' && (
+        <CoreEnsembleTab
+          data={core.data}
+          isLoading={core.isLoading}
+          capital={capital}
+          setCapital={setCapital}
+          onRefresh={refreshCore}
+          refreshing={refreshingCore}
+        />
       )}
 
       {desk === 'POSITIONAL' && (

@@ -13,12 +13,13 @@ import java.time.LocalTime;
 import java.util.List;
 import java.util.Map;
 
-/** Morning Movers (Intraday MIS) & Positional Swing (5-15D CNC) quant scanner, OOS lab & paper book. */
+/** Morning Movers (Intraday MIS), Positional Swing (5-15D CNC) & 10Y Core Ensemble scanner, OOS lab & paper book. */
 @RestController
 @RequiredArgsConstructor
 public class MoverController {
 
     private final MoverService service;
+    private final CoreEnsembleService coreService;
 
     @GetMapping("/api/movers/status")
     public Map<String, Object> status() {
@@ -42,6 +43,11 @@ public class MoverController {
     @GetMapping("/api/movers/backtest")
     public Map<String, Object> backtest(@RequestParam(defaultValue = "false") boolean refresh) {
         return service.labReport(refresh);
+    }
+
+    @GetMapping("/api/movers/core")
+    public Map<String, Object> core(@RequestParam(defaultValue = "false") boolean refresh) {
+        return coreService.report(refresh);
     }
 
     @PostMapping("/api/movers/scan-now")
