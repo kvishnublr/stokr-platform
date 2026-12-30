@@ -234,7 +234,7 @@ public class MoverService {
         runPreopenScan(today);
     }
 
-    @Scheduled(cron = "8 20,22 9 * * MON-FRI", zone = "Asia/Kolkata")
+    @Scheduled(cron = "8 20-44/2 9 * * MON-FRI", zone = "Asia/Kolkata")
     public void scheduledOpen5m() {
         LocalDate today = LocalDate.now(MarketCalendar.IST);
         if (!enabled || !MarketCalendar.isTradingDay(today) || !zerodha.ready()) return;
@@ -425,6 +425,7 @@ public class MoverService {
             MoverBacktest.Rules r = MoverBacktest.activeRules();
             List<ScanCandidate> eligible = new ArrayList<>();
             List<ScanRow> allRows = new ArrayList<>();
+            int waitingOrb = 0;
 
             for (String sym : syms) {
                 String tok = tokens.get(sym);
@@ -493,6 +494,7 @@ public class MoverService {
                                 : String.format("[CONFIRMED] ORB active · RS20 %+.1f%% · No early VWAP exit", rs20);
                     } else {
                         status = "CANDIDATE";
+                        waitingOrb++;
                         displayReason = String.format("[WAIT ORB] Needs %s ₹%.2f before 09:45%s",
                                 dir > 0 ? "break above" : "break below", orbLevel, rsAligned ? " · RS20 A+" : "");
                     }
@@ -521,12 +523,17 @@ public class MoverService {
                 if (aPlus != bPlus) return aPlus ? -1 : 1;
                 return Double.compare(b.row().score(), a.row().score());
             });
+            LocalTime nowIst = LocalTime.now(MarketCalendar.IST);
             boolean canTrade = allowPaperEntry && paperLive()
-                    && LocalTime.now(MarketCalendar.IST).isBefore(LocalTime.of(9, 45));
+                    && nowIst.isBefore(LocalTime.of(9, 45));
+            Integer existingIntraday = jdbc.queryForObject(
+                    "SELECT count(*) FROM mover_trades WHERE day = ? AND horizon = 'INTRADAY'",
+                    Integer.class, Date.valueOf(day));
+            int alreadyTaken = existingIntraday == null ? 0 : existingIntraday;
             int taken = 0;
             for (ScanCandidate c : eligible) {
                 ScanRow row = c.row();
-                if (taken < r.maxPositions() && !hasTradeToday(day, row.symbol(), "INTRADAY")) {
+                if (alreadyTaken + taken < r.maxPositions() && !hasTradeToday(day, row.symbol(), "INTRADAY")) {
                     if (canTrade) {
                         openPaperTrade(day, c, r);
                         row = row.withStatus("TAKEN", "[CONFIRMED] Paper trade opened (" + MoverBacktest.ACTIVE_VARIANT + ")");
@@ -537,16 +544,19 @@ public class MoverService {
                                 ? prefix + " Ready (09:20-09:45 ORB window)"
                                 : prefix + " Record-only (OOS gate inactive)");
                     }
-                } else if (taken >= r.maxPositions()) {
+                } else if (alreadyTaken + taken >= r.maxPositions()) {
                     row = row.withStatus("SKIPPED", "Max " + r.maxPositions() + " morning positions reached");
                 }
                 allRows.add(row);
             }
 
             upsertScans(allRows);
-            openScanDoneDay = day;
-            log.info("Morning Movers OPEN_5M scan {} finished: {} scanned, {} eligible, {} paper opened",
-                    day, allRows.size(), eligible.size(), taken);
+            boolean doneForDay = (alreadyTaken + taken >= r.maxPositions())
+                    || waitingOrb == 0
+                    || !nowIst.isBefore(LocalTime.of(9, 44));
+            if (doneForDay) openScanDoneDay = day;
+            log.info("Morning Movers OPEN_5M scan {} finished: {} scanned, {} eligible, {} waiting ORB, {} paper opened (done={})",
+                    day, allRows.size(), eligible.size(), waitingOrb, taken, doneForDay);
             return allRows.size();
         } catch (Exception e) {
             lastProblem = e.getMessage();
@@ -971,6 +981,9 @@ public class MoverService {
                     } catch (Exception ignored) {}
                 }
                 if (!batch.isEmpty()) {
+                    if (isDuplicateOfPriorDeliveryDay(d, batch)) {
+                        continue;
+                    }
                     jdbc.batchUpdate("INSERT INTO nse_delivery_data "
                             + "(trade_date, symbol, open_price, high_price, low_price, close_price, prev_close, total_qty, deliv_qty, deliv_pct) "
                             + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
@@ -983,6 +996,42 @@ public class MoverService {
             } catch (Exception ignored) {}
         }
         return inserted;
+    }
+
+    /** Detects NSE holiday responses where NSE serves the previous trading day's bhavcopy file verbatim. */
+    private boolean isDuplicateOfPriorDeliveryDay(LocalDate d, List<Object[]> batch) {
+        try {
+            LocalDate prior = jdbc.query(
+                    "SELECT max(trade_date) FROM nse_delivery_data WHERE trade_date < ?",
+                    rs -> rs.next() && rs.getDate(1) != null ? rs.getDate(1).toLocalDate() : null,
+                    Date.valueOf(d));
+            if (prior == null) return false;
+            Map<String, String> priorSig = new HashMap<>();
+            jdbc.query("SELECT symbol, close_price::float8 AS cl, total_qty::bigint AS tq, deliv_qty::bigint AS dq "
+                            + "FROM nse_delivery_data WHERE trade_date = ?",
+                    rs -> {
+                        priorSig.put(rs.getString("symbol"),
+                                rs.getDouble("cl") + "|" + rs.getLong("tq") + "|" + rs.getLong("dq"));
+                    }, Date.valueOf(prior));
+            if (priorSig.isEmpty()) return false;
+            int compared = 0, matched = 0;
+            for (Object[] row : batch) {
+                String sym = (String) row[1];
+                String prev = priorSig.get(sym);
+                if (prev == null) continue;
+                compared++;
+                String cur = ((Number) row[5]).doubleValue() + "|" + ((Number) row[7]).longValue() + "|" + ((Number) row[8]).longValue();
+                if (prev.equals(cur)) matched++;
+            }
+            if (compared >= 50 && (double) matched / compared >= 0.85) {
+                log.warn("Skipping NSE holiday/duplicate delivery file for {}: {}/{} rows match prior day {}",
+                        d, matched, compared, prior);
+                return true;
+            }
+        } catch (Exception e) {
+            log.debug("Holiday duplicate check skipped for {}: {}", d, e.getMessage());
+        }
+        return false;
     }
 
     // ------------------------------------------------------------------ query API
@@ -1051,8 +1100,15 @@ public class MoverService {
         m.put("openUnrealized", MoverMath.round(totalUnrealized));
 
         LocalDate latestIntradayDay = latestDayForPhase("OPEN_5M", "PREOPEN");
+        String intradayPhase = null;
+        if (latestIntradayDay != null) {
+            Integer openCnt = jdbc.queryForObject(
+                    "SELECT count(*) FROM mover_scans WHERE day = ? AND phase = 'OPEN_5M'",
+                    Integer.class, Date.valueOf(latestIntradayDay));
+            intradayPhase = (openCnt != null && openCnt > 0) ? "OPEN_5M" : "PREOPEN";
+        }
         m.put("scanDay", latestIntradayDay != null ? latestIntradayDay.toString() : today.toString());
-        m.put("scans", latestIntradayDay != null ? scans(latestIntradayDay, null, "INTRADAY") : List.of());
+        m.put("scans", latestIntradayDay != null ? scans(latestIntradayDay, intradayPhase, "INTRADAY") : List.of());
 
         LocalDate latestSwingDay = latestDayForPhase("SWING_EOD", "SWING_EOD");
         m.put("swingDay", latestSwingDay != null ? latestSwingDay.toString() : today.toString());

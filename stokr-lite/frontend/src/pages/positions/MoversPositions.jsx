@@ -250,7 +250,20 @@ function distToTrigPct(row) {
     : ((trig - ltp) / ltp) * 100;
 }
 
-function parseVerdict(row, horizon = 'POSITIONAL') {
+function isIntradayWindowClosed(dayLabel, horizon) {
+  if (horizon === 'POSITIONAL') return false;
+  const nowIst = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+  const y = nowIst.getFullYear();
+  const m = String(nowIst.getMonth() + 1).padStart(2, '0');
+  const d = String(nowIst.getDate()).padStart(2, '0');
+  const todayStr = `${y}-${m}-${d}`;
+  const scanStr = String(dayLabel || '').slice(0, 10);
+  if (scanStr && /^\d{4}-\d{2}-\d{2}$/.test(scanStr) && scanStr < todayStr) return true;
+  if (scanStr === todayStr) return nowIst.getHours() * 60 + nowIst.getMinutes() >= 9 * 60 + 45;
+  return false;
+}
+
+function parseVerdict(row, horizon = 'POSITIONAL', windowClosed = false) {
   const reason = String(row.reason || '');
   const status = String(row.status || '');
   const isPos = horizon === 'POSITIONAL';
@@ -260,13 +273,25 @@ function parseVerdict(row, horizon = 'POSITIONAL') {
   if (reason.startsWith('[CONFIRMED · A+]')) return { key: 'CONFIRMED_APLUS', label: 'BUY · A+', tone: 'green', rank: 0, isConfirmed: true, isAPlus: true, dist };
   if (reason.startsWith('[CONFIRMED]')) return { key: 'CONFIRMED', label: 'BUY NOW', tone: 'green', rank: 1, isConfirmed: true, dist };
   if (status === 'SIGNAL') return { key: 'CONFIRMED', label: 'BUY NOW', tone: 'green', rank: 1, isConfirmed: true, dist };
-  if (reason.startsWith('[WAIT ORB]')) return { key: 'WAIT_ORB', label: 'WAIT ORB', tone: 'accent', rank: 2, isWaitOrb: true, isNear: true, dist };
+  if (reason.startsWith('[WAIT ORB]')) {
+    if (windowClosed) return { key: 'EXPIRED', label: 'EXPIRED', tone: 'muted', rank: 3, isExpired: true, isWatch: true, dist };
+    return { key: 'WAIT_ORB', label: 'WAIT ORB', tone: 'accent', rank: 2, isWaitOrb: true, isNear: true, dist };
+  }
   if (reason.startsWith('[WATCH]') || status === 'CANDIDATE') {
     if (isPos && dist <= 3.0 && delivOk) {
       return { key: 'NEAR_BREAK', label: 'NEAR TRIG', tone: 'amber', rank: 2, isNear: true, isWatch: true, dist };
     }
-    if (!isPos && dist <= 1.0) {
-      return { key: 'NEAR_BREAK', label: 'NEAR ORB', tone: 'amber', rank: 2, isNear: true, isWatch: true, dist };
+    if (!isPos) {
+      if (!delivOk) {
+        return { key: 'BLOCKED', label: 'BLOCKED', tone: 'red', rank: 3, isBlocked: true, isWatch: true, dist };
+      }
+      if (windowClosed) {
+        return { key: 'EXPIRED', label: 'CLOSED', tone: 'muted', rank: 3, isExpired: true, isWatch: true, dist };
+      }
+      if (dist <= 1.0) {
+        return { key: 'NEAR_BREAK', label: 'NEAR ORB', tone: 'amber', rank: 2, isNear: true, isWatch: true, dist };
+      }
+      return { key: 'BLOCKED', label: 'BLOCKED', tone: 'red', rank: 3, isBlocked: true, isWatch: true, dist };
     }
     return { key: 'FAR_WATCH', label: 'TOO FAR', tone: 'muted', rank: 3, isWatch: true, isFar: true, dist };
   }
@@ -303,13 +328,13 @@ function computePositionSize({ trig, sl, capital, riskPct, isPos }) {
 }
 
 /** Top 3 actionable cards with PriceLadder, dynamic capital/risk sizing, 6 confirmation pills & 2Y edge record. */
-function TopPickCards({ rows, horizon, bySymbol = {}, sectorMap = {}, capital, riskPct }) {
+function TopPickCards({ rows, horizon, windowClosed = false, bySymbol = {}, sectorMap = {}, capital, riskPct }) {
   const [copiedKey, setCopiedKey] = useState(null);
   const isPos = horizon === 'POSITIONAL';
   const picks = useMemo(() => {
     const sorted = [...rows].sort((a, b) => {
-      const va = parseVerdict(a, horizon);
-      const vb = parseVerdict(b, horizon);
+      const va = parseVerdict(a, horizon, windowClosed);
+      const vb = parseVerdict(b, horizon, windowClosed);
       if (va.rank !== vb.rank) return va.rank - vb.rank;
       const ha = bySymbol[a.symbol];
       const hb = bySymbol[b.symbol];
@@ -320,7 +345,7 @@ function TopPickCards({ rows, horizon, bySymbol = {}, sectorMap = {}, capital, r
       return Number(b.score || 0) - Number(a.score || 0);
     });
     return sorted.slice(0, 3);
-  }, [rows, horizon, bySymbol]);
+  }, [rows, horizon, windowClosed, bySymbol]);
 
   if (!picks.length) return null;
 
@@ -333,7 +358,7 @@ function TopPickCards({ rows, horizon, bySymbol = {}, sectorMap = {}, capital, r
         const t1 = Number(r.target_1 || ltp * 1.02);
         const t2 = Number(r.target_2 || ltp * 1.04);
         const size = computePositionSize({ trig, sl, capital, riskPct, isPos });
-        const v = parseVerdict(r, horizon);
+        const v = parseVerdict(r, horizon, windowClosed);
         const hist = bySymbol[r.symbol];
         const negEdge = hist && hist.trades >= 2 && Number(hist.net) < 0;
         const orbBroken = r.direction === 'SHORT' ? ltp <= trig : ltp >= trig;
@@ -341,13 +366,17 @@ function TopPickCards({ rows, horizon, bySymbol = {}, sectorMap = {}, capital, r
 
         const actionLine = v.isConfirmed
           ? `ENTER NOW (${r.direction}) · ${size.qty} sh · SL ₹${num(sl, 1)}`
-          : v.isWaitOrb
-            ? `WAIT ${r.direction === 'SHORT' ? 'BREAK <' : 'BREAK >'} ₹${num(trig, 1)} before 09:45`
-            : v.isNear
-              ? `SET ALERT ${r.direction === 'SHORT' ? '<' : '>'} ₹${num(trig, 1)} (${num(Math.max(0, v.dist), 1)}% away)`
-              : v.isFar
-                ? `DO NOT BUY — ${num(Math.max(0, v.dist), 1)}% below trigger`
-                : 'SKIP — fails rules';
+          : v.isBlocked
+            ? `BLOCKED — ${cleanReason(r.reason) || 'fails rules'}`
+            : v.isExpired
+              ? 'WINDOW CLOSED (09:20–09:45 IST)'
+              : v.isWaitOrb
+                ? `WAIT ${r.direction === 'SHORT' ? 'BREAK <' : 'BREAK >'} ₹${num(trig, 1)} before 09:45`
+                : v.isNear
+                  ? `SET ALERT ${r.direction === 'SHORT' ? '<' : '>'} ₹${num(trig, 1)} (${num(Math.max(0, v.dist), 1)}% away)`
+                  : v.isFar
+                    ? `DO NOT BUY — ${num(Math.max(0, v.dist), 1)}% below trigger`
+                    : 'SKIP — fails rules';
 
         const chips = isPos
           ? [
@@ -412,14 +441,16 @@ function TopPickCards({ rows, horizon, bySymbol = {}, sectorMap = {}, capital, r
 
             <div
               className={`mt-2.5 px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold num ${
-                v.isConfirmed ? 't-green' : v.isNear ? 't-amber' : 't-muted'
+                v.isConfirmed ? 't-green' : v.isBlocked ? 't-red' : v.isNear ? 't-amber' : 't-muted'
               }`}
               style={{
                 background: v.isConfirmed
                   ? 'var(--green-soft)'
-                  : v.isNear
-                    ? 'color-mix(in srgb, var(--amber) 14%, transparent)'
-                    : 'var(--panel-2)',
+                  : v.isBlocked
+                    ? 'color-mix(in srgb, var(--red) 12%, transparent)'
+                    : v.isNear
+                      ? 'color-mix(in srgb, var(--amber) 14%, transparent)'
+                      : 'var(--panel-2)',
               }}
             >
               {actionLine}
@@ -485,37 +516,40 @@ function ScannerDesk({
   const [expanded, setExpanded] = useState(null);
   const admin = role() === 'ADMIN';
   const isPos = horizon === 'POSITIONAL';
+  const windowClosed = isIntradayWindowClosed(dayLabel, horizon);
 
   const counts = useMemo(() => {
-    let confirmed = 0, aplus = 0, near = 0, far = 0, waitOrb = 0;
+    let confirmed = 0, aplus = 0, near = 0, far = 0, blocked = 0, expired = 0, waitOrb = 0;
     for (const r of rows) {
-      const v = parseVerdict(r, horizon);
+      const v = parseVerdict(r, horizon, windowClosed);
       if (v.isConfirmed) confirmed++;
       if (v.isAPlus) aplus++;
       if (v.isWaitOrb) waitOrb++;
       if (v.isNear) near++;
       if (v.isFar) far++;
+      if (v.isBlocked) blocked++;
+      if (v.isExpired) expired++;
     }
-    return { confirmed, aplus, near, far, waitOrb, actionable: confirmed + near };
-  }, [rows, horizon]);
+    return { confirmed, aplus, near, far, blocked, expired, waitOrb, actionable: confirmed + near };
+  }, [rows, horizon, windowClosed]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toUpperCase();
     return rows
       .filter((r) => {
         if (q && !String(r.symbol).toUpperCase().includes(q)) return false;
-        const v = parseVerdict(r, horizon);
+        const v = parseVerdict(r, horizon, windowClosed);
         if (filter === 'CONFIRMED') return v.isConfirmed;
-        if (filter === 'ACTIONABLE') return v.isConfirmed || v.isNear;
-        if (filter === 'FAR') return v.isFar;
+        if (filter === 'ACTIONABLE') return v.isConfirmed || v.isNear || (!isPos && (v.isBlocked || v.isExpired) && r.status === 'CANDIDATE');
+        if (filter === 'FAR') return v.isFar || v.isBlocked;
         if (filter === 'LONG') return r.direction === 'LONG';
         if (filter === 'SHORT') return r.direction === 'SHORT';
         return true;
       })
       .sort((a, b) => {
         if (sortBy === 'verdict') {
-          const va = parseVerdict(a, horizon);
-          const vb = parseVerdict(b, horizon);
+          const va = parseVerdict(a, horizon, windowClosed);
+          const vb = parseVerdict(b, horizon, windowClosed);
           if (va.rank !== vb.rank) return va.rank - vb.rank;
           const ha = bySymbol?.[a.symbol];
           const hb = bySymbol?.[b.symbol];
@@ -558,7 +592,9 @@ function ScannerDesk({
             <Pill tone={counts.near > 0 ? 'amber' : 'muted'}>
               {counts.near} {isPos ? 'NEAR ≤3%' : 'WAIT ORB'}
             </Pill>
-            <Pill tone="muted">{counts.far} TOO FAR</Pill>
+            {!isPos && counts.blocked > 0 && <Pill tone="red">{counts.blocked} BLOCKED</Pill>}
+            {!isPos && windowClosed && <Pill tone="muted">WINDOW CLOSED</Pill>}
+            {isPos && <Pill tone="muted">{counts.far} TOO FAR</Pill>}
             {niftyBull != null && (
               <Pill tone={niftyBull200 ? 'green' : niftyBull ? 'accent' : 'amber'}>
                 {niftyBull200 ? 'NIFTY > EMA50 & 200' : niftyBull ? 'NIFTY > EMA50' : 'NIFTY <= EMA50'}
@@ -571,7 +607,9 @@ function ScannerDesk({
               ? 'Take BUY · A+ setups first using the exact risk-capped Qty shown below.'
               : isPos
                 ? '0 stocks closed above their 20D High today. Only set price alerts on the few NEAR TRIG stocks (≤3% away, Deliv ≥ 1.0x) — ignore TOO FAR rows.'
-                : 'Wait for a 09:15 High/Low ORB breakout before 09:45 IST. If nothing breaks, take ZERO trades.'}
+                : windowClosed
+                  ? '09:20–09:45 ORB entry window is closed for this session. Do not chase entries — review why watches were blocked below.'
+                  : 'Wait for a 09:15 High/Low ORB breakout before 09:45 IST. If nothing breaks, take ZERO trades.'}
           </div>
         </div>
 
@@ -608,7 +646,7 @@ function ScannerDesk({
         </div>
       </div>
 
-      <TopPickCards rows={rows} horizon={horizon} bySymbol={bySymbol} sectorMap={sectorMap} capital={capital} riskPct={riskPct} />
+      <TopPickCards rows={rows} horizon={horizon} windowClosed={windowClosed} bySymbol={bySymbol} sectorMap={sectorMap} capital={capital} riskPct={riskPct} />
 
       {/* Crystal-clear SL / Target / Watchlist Formula Strip */}
       <div
@@ -663,9 +701,9 @@ function ScannerDesk({
       >
         <div className="flex flex-wrap gap-1.5 mb-3">
           {[
-            ['ACTIONABLE', `Actionable (${counts.actionable})`],
+            ['ACTIONABLE', !isPos ? `Watch / Actionable (${counts.confirmed + counts.near + counts.blocked + counts.expired})` : `Actionable (${counts.actionable})`],
             ['CONFIRMED', `Buy Now (${counts.confirmed})`],
-            ['FAR', `Too Far (${counts.far})`],
+            ['FAR', !isPos ? `Blocked (${counts.blocked})` : `Too Far (${counts.far})`],
             ['ALL', `All (${rows.length})`],
             ...(!isPos ? [['LONG', 'Longs'], ['SHORT', 'Shorts']] : []),
           ].map(([k, lbl]) => (
@@ -677,7 +715,9 @@ function ScannerDesk({
               {lbl}
             </button>
           ))}
-          <span className="text-[11px] t-muted ml-auto self-center">Default shows ONLY Buy Now + Near Trigger (≤3%)</span>
+          <span className="text-[11px] t-muted ml-auto self-center">
+            {isPos ? 'Default shows ONLY Buy Now + Near Trigger (≤3%)' : 'Shows active signals & morning candidates (blocked reasons labeled)'}
+          </span>
         </div>
 
         {!filtered.length ? (
@@ -710,7 +750,7 @@ function ScannerDesk({
                 {filtered.map((r) => {
                   const symKey = `${r.phase}-${r.symbol}`;
                   const isExp = expanded === symKey;
-                  const v = parseVerdict(r, horizon);
+                  const v = parseVerdict(r, horizon, windowClosed);
                   const delivThresh = isPos ? 1.0 : 1.2;
                   const delivOk = Number(r.deliv_ratio) >= delivThresh;
                   const hist = bySymbol?.[r.symbol];
@@ -1636,7 +1676,7 @@ export default function MoversPositions() {
             : desk === 'POSITIONAL'
             ? 'Top 180 NSE stocks (≥ ₹50 Cr/day, ETFs excluded) · Official NSE Delivery data'
             : desk === 'INTRADAY'
-              ? '45 liquid F&O stocks · 09:08 pre-open gap & 09:20 5-min RVOL confirmation'
+              ? `${intradayScans.length || 45} liquid F&O stocks · 09:08 pre-open gap & 09:20–09:44 ORB polling`
               : 'Real 2025 Design vs untouched 2026 Check after full MIS/CNC taxes + 10 bps RT slippage'}
         </div>
       </div>
