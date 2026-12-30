@@ -8,6 +8,8 @@ import com.stokr.rotation.RotationService;
 import com.stokr.zerodha.ZerodhaSession;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -43,6 +45,7 @@ public class BuybackService {
     private final KiteQuoteClient quotes;
     private final KiteHistoricalClient history;
     private final ZerodhaSession zerodha;
+    private final BuybackNseSync nseSync;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
     private final Map<String, String> tokens = new ConcurrentHashMap<>();
     private final Map<Long, Map<String, Object>> checks = new ConcurrentHashMap<>();
@@ -55,16 +58,78 @@ public class BuybackService {
     private volatile LocalDate instrumentsDay;
     private volatile String lastRun = "not run yet";
 
-    public BuybackService(JdbcTemplate jdbc, KiteQuoteClient quotes, KiteHistoricalClient history, ZerodhaSession zerodha) {
+    @org.springframework.beans.factory.annotation.Autowired
+    public BuybackService(JdbcTemplate jdbc, KiteQuoteClient quotes, KiteHistoricalClient history,
+                          ZerodhaSession zerodha, BuybackNseSync nseSync) {
         this.jdbc = jdbc;
         this.quotes = quotes;
         this.history = history;
         this.zerodha = zerodha;
+        this.nseSync = nseSync;
+    }
+
+    BuybackService(JdbcTemplate jdbc, KiteQuoteClient quotes, KiteHistoricalClient history, ZerodhaSession zerodha) {
+        this(jdbc, quotes, history, zerodha, new BuybackNseSync(jdbc));
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void onReady() {
+        try {
+            List<String> saved = jdbc.queryForList(
+                    "SELECT value FROM core_settings WHERE setting_key = 'buyback.last_run'", String.class);
+            if (!saved.isEmpty() && saved.get(0) != null && !saved.get(0).isBlank()) {
+                lastRun = saved.get(0);
+            }
+        } catch (Exception ignored) {}
+        Thread t = new Thread(() -> {
+            try {
+                nseSync.sync();
+                run(false);
+            } catch (Exception e) {
+                log.warn("Buyback startup sync warning: {}", e.getMessage());
+            }
+        }, "buyback-init");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void saveLastRun(String msg) {
+        lastRun = msg;
+        try {
+            jdbc.update("INSERT INTO core_settings (setting_key, enabled, value, updated_at) VALUES ('buyback.last_run', true, ?, NOW()) "
+                    + "ON CONFLICT (setting_key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()", msg);
+        } catch (Exception ignored) {}
+    }
+
+    public Map<String, Object> syncNse() {
+        Map<String, Object> out = nseSync.sync();
+        clearChecks();
+        return out;
+    }
+
+    @Scheduled(cron = "0 30 8,18 * * MON-FRI", zone = "Asia/Kolkata")
+    public void scheduledNseSync() {
+        if (!MarketCalendar.isTradingDayToday()) return;
+        syncNse();
+    }
+
+    @Scheduled(cron = "0 30 9,14 * * MON-FRI", zone = "Asia/Kolkata")
+    public void scheduledPreCheck() {
+        if (!MarketCalendar.isTradingDayToday()) return;
+        try {
+            run(false);
+        } catch (Exception e) {
+            log.warn("buyback pre-check: {}", e.getMessage());
+        }
     }
 
     /** Forget cached replays (an offer was edited). */
     public void clearChecks() {
         checks.clear();
+    }
+
+    public Map<String, Object> lastSync() {
+        return nseSync == null ? null : nseSync.lastSync();
     }
 
     public String lastRun() {
@@ -78,7 +143,7 @@ public class BuybackService {
             run(false);
         } catch (Exception e) {
             log.warn("buyback paper run: {}", e.getMessage());
-            lastRun = java.time.LocalDateTime.now(MarketCalendar.IST) + " failed: " + e.getMessage();
+            saveLastRun(java.time.LocalDateTime.now(MarketCalendar.IST).withNano(0) + " failed: " + e.getMessage());
         }
     }
 
@@ -106,7 +171,8 @@ public class BuybackService {
                 done.add(o.get("symbol") + " failed: " + e.getMessage());
             }
         }
-        lastRun = java.time.LocalDateTime.now(MarketCalendar.IST).withNano(0) + (done.isEmpty() ? " nothing due" : " " + String.join("; ", done));
+        saveLastRun(java.time.LocalDateTime.now(MarketCalendar.IST).withNano(0)
+                + (done.isEmpty() ? " nothing due" : " " + String.join("; ", done)));
         return done;
     }
 
@@ -118,6 +184,7 @@ public class BuybackService {
         if (q == null || q.ltp() <= 0) return o.get("symbol") + ": no live price, not bought";
         double px = q.ask() > 0 ? q.ask() : q.ltp();
         double bb = ((Number) o.get("buyback_price")).doubleValue();
+        if (bb <= 0) return o.get("symbol") + ": buyback price not entered yet (verify from NSE PDF)";
         Map<String, Object> plan = BuybackCalculator.evaluate(px, bb, dbl(o.get("entitlement_small")), dbl(o.get("est_acceptance_small")), today,
                 date(o.get("record_date")), date(o.get("close_date")), date(o.get("payout_date")));
         BuybackCalculator.Scenario exp = (BuybackCalculator.Scenario) plan.get("expected"), worst = (BuybackCalculator.Scenario) plan.get("worst");
@@ -200,6 +267,11 @@ public class BuybackService {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("_at", System.currentTimeMillis());
         LocalDate today = LocalDate.now(MarketCalendar.IST), rec = date(o.get("record_date"));
+        double bbCheck = o.get("buyback_price") != null ? ((Number) o.get("buyback_price")).doubleValue() : 0.0;
+        if (bbCheck <= 0) {
+            m.put("error", "buyback price not entered yet — verify from NSE PDF");
+            return m;
+        }
         if (rec == null) {
             m.put("error", "record date missing");
             return m;

@@ -67,8 +67,8 @@ public class BuybackController {
             LocalDate sell = BuybackCalculator.sellDay(close, pay);
             v.put("sellDay", sell == null ? null : sell.toString());
             v.put("ltp", r == null ? null : r.ltp());
-            // the plan at today's price only while the offer can still be entered: after the buy day it would be fiction
-            if (r != null && r.ltp() > 0 && ("BEFORE".equals(phase) || "BUY_DAY".equals(phase) || "DATES_MISSING".equals(phase))) {
+            // the plan at today's price only while the offer can still be entered and buyback_price is verified (> 0)
+            if (bb > 0 && r != null && r.ltp() > 0 && ("BEFORE".equals(phase) || "BUY_DAY".equals(phase) || "DATES_MISSING".equals(phase))) {
                 v.put("calc", BuybackCalculator.evaluate(r.ask() > 0 ? r.ask() : r.ltp(), bb, BuybackService.dbl(o.get("entitlement_small")),
                         BuybackService.dbl(o.get("est_acceptance_small")), today, rec, close, pay));
             }
@@ -88,6 +88,7 @@ public class BuybackController {
         out.put("quoteError", quoteError);
         out.put("summary", summary());
         out.put("lastRun", service.lastRun());
+        out.put("lastSync", service.lastSync());
         out.put("rules", Map.of(
                 "smallHolderLimit", BuybackCalculator.SMALL_HOLDER_LIMIT,
                 "tax", "Buybacks announced from 1 Apr 2026: capital gains on the gain only (short-term 20% if held under a year). Earlier offers: the whole payout was taxed as dividend. Confirm with a tax adviser before real money.",
@@ -122,6 +123,7 @@ public class BuybackController {
         m.put("positions", out);
         m.put("summary", summary());
         m.put("lastRun", service.lastRun());
+        m.put("lastSync", service.lastSync());
         return m;
     }
 
@@ -239,11 +241,17 @@ public class BuybackController {
         return Map.of("ok", true, "done", service.run(true));
     }
 
+    /** Trigger official NSE Corporate Actions + Announcements buyback sync now (admin, read-only). */
+    @PostMapping("/api/admin/buybacks/sync")
+    public Map<String, Object> sync() {
+        return Map.of("ok", true, "sync", service.syncNse());
+    }
+
     private List<Map<String, Object>> paperRows(long offerId, KiteQuoteClient.Raw r, double bb, Map<String, Object> o) {
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> p : jdbc.queryForList("SELECT * FROM buyback_paper WHERE offer_id = ? ORDER BY id", offerId)) {
             Map<String, Object> v = new LinkedHashMap<>(p);
-            if ("OPEN".equals(p.get("status"))) mark(v, r, bb, o);
+            if ("OPEN".equals(p.get("status")) && bb > 0) mark(v, r, bb, o);
             out.add(v);
         }
         return out;
@@ -251,7 +259,7 @@ public class BuybackController {
 
     /** Live mark of an open position: settled now at the plan's acceptance (actual once entered), the rest at the bid. */
     private static void mark(Map<String, Object> v, KiteQuoteClient.Raw r, double bb, Map<String, Object> o) {
-        if (r == null || r.ltp() <= 0) return;
+        if (r == null || r.ltp() <= 0 || bb <= 0) return;
         int n = ((Number) v.get("shares")).intValue();
         double buy = ((Number) v.get("buy_price")).doubleValue();
         Double actual = BuybackService.dbl(o.get("actual_acceptance"));

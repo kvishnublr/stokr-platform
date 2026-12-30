@@ -88,11 +88,11 @@ public final class BuybackCalculator {
         return d;
     }
 
-    /** Acceptance used for the plan: our estimate, never below the entitlement; a cautious default when neither is known. */
+    /** Acceptance used for the plan: our estimate (or historical 20% base when only entitlement floor is known), never below entitlement. */
     public static double baseAcceptance(Double entitlement, Double estimate) {
         if (estimate != null && entitlement != null) return Math.max(estimate, entitlement);
         if (estimate != null) return estimate;
-        if (entitlement != null) return entitlement;
+        if (entitlement != null) return Math.max(entitlement, ASSUMED_ACCEPTANCE);
         return ASSUMED_ACCEPTANCE;
     }
 

@@ -172,7 +172,8 @@ function Offer({ o, admin, onEdit }) {
   const ph = PHASE[o.phase] || PHASE.DATES_MISSING;
   const c = o.calc;
   const ltp = o.ltp;
-  const premium = ltp ? ((Number(o.buyback_price) - ltp) / ltp) * 100 : null;
+  const bb = Number(o.buyback_price || 0);
+  const premium = bb > 0 && ltp ? ((bb - ltp) / ltp) * 100 : null;
   const d = daysTo(o.buyBy);
   const take = useMutation({ mutationFn: () => client.post(`/admin/buybacks/${o.id}/paper`), onSuccess: () => { qc.invalidateQueries({ queryKey: ['buybacks'] }); qc.invalidateQueries({ queryKey: ['buyback-paper'] }); } });
   const past = ['MISSED', 'SKIPPED', 'HOLDING', 'SELL_DUE', 'SETTLED'].includes(o.phase);
@@ -185,11 +186,11 @@ function Offer({ o, admin, onEdit }) {
           <span className="text-xs px-2 py-0.5 rounded-md" style={{ background: 'rgba(255,255,255,0.18)' }}>{o.exchange}:{o.symbol}</span>
           <span className="text-xs px-2 py-0.5 rounded-md" style={{ background: o.verified ? 'rgba(16,185,129,0.35)' : 'rgba(245,158,11,0.35)' }}>{o.verified ? 'verified' : 'verify on NSE/BSE'}</span>
           <span className="ml-auto text-xs font-extrabold px-2.5 py-1 rounded-full" style={{ background: ph.color, color: '#fff' }}>
-            {ph.label}{o.phase === 'BEFORE' && d != null ? ` · in ${d}d` : ''}
+            {bb <= 0 ? 'NEEDS PRICE' : `${ph.label}${o.phase === 'BEFORE' && d != null ? ` · in ${d}d` : ''}`}
           </span>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-4">
-          {[['Buyback price', `₹${num(o.buyback_price, 2)}`], ['Market now', ltp ? `₹${num(ltp, 2)}` : '—'], ['Gap now', premium != null ? `${num(premium, 1)}%` : '—'],
+          {[['Buyback price', bb > 0 ? `₹${num(bb, 2)}` : 'Verify PDF'], ['Market now', ltp ? `₹${num(ltp, 2)}` : '—'], ['Gap now', premium != null ? `${num(premium, 1)}%` : '—'],
             ['Entitlement', o.entitlement_small != null ? pctOf(o.entitlement_small) : 'not entered']].map(([k, v]) => (
             <div key={k} className="rounded-xl px-3 py-2" style={{ background: 'rgba(255,255,255,0.10)' }}>
               <div className="text-[10px] uppercase tracking-wider" style={{ color: 'rgba(255,255,255,0.7)' }}>{k}</div>
@@ -204,7 +205,8 @@ function Offer({ o, admin, onEdit }) {
           <span className="w-2 h-2 rounded-full mt-1 shrink-0" style={{ background: ph.color }} /><span className="font-bold">{ph.hint}</span>
         </div>
         {c && <Plan c={c} />}
-        {!c && (o.phase === 'BEFORE' || o.phase === 'BUY_DAY') && <Empty>No live price for {o.exchange}:{o.symbol} (Zerodha not connected or symbol not found).</Empty>}
+        {!c && bb <= 0 && <Empty>Buyback price not entered yet — click “source ↗” (NSE PDF) to verify, then click Edit to enter the exact price.</Empty>}
+        {!c && bb > 0 && (o.phase === 'BEFORE' || o.phase === 'BUY_DAY') && <Empty>No live price for {o.exchange}:{o.symbol} (Zerodha not connected or symbol not found).</Empty>}
         {paper.length > 0 && <div className="space-y-2 mt-3">{paper.map((p) => <PositionCard key={p.id} p={{ ...p, buyback_price: o.buyback_price }} compact />)}</div>}
         {past && <Replay o={o} />}
         {result && <ResultForm o={o} onDone={() => setResult(false)} />}
@@ -247,6 +249,7 @@ export default function Buybacks() {
   };
   const q = useQuery({ queryKey: ['buybacks'], queryFn: () => client.get('/buybacks').then((r) => r.data), refetchInterval: 30000 });
   const run = useMutation({ mutationFn: () => client.post('/admin/buybacks/run').then((r) => r.data), onSuccess: () => { qc.invalidateQueries({ queryKey: ['buybacks'] }); qc.invalidateQueries({ queryKey: ['buyback-paper'] }); } });
+  const sync = useMutation({ mutationFn: () => client.post('/admin/buybacks/sync').then((r) => r.data), onSuccess: () => { qc.invalidateQueries({ queryKey: ['buybacks'] }); qc.invalidateQueries({ queryKey: ['buyback-paper'] }); qc.invalidateQueries({ queryKey: ['buyback-history'] }); } });
   const d = q.data || {};
   const offers = d.offers || [];
   const s = d.summary || {};
@@ -264,6 +267,7 @@ export default function Buybacks() {
         </div>
         {admin && (
           <div className="flex gap-2">
+            <button type="button" className="btn text-xs" disabled={sync.isPending} onClick={() => sync.mutate()}>{sync.isPending ? 'Syncing NSE…' : 'Sync NSE now'}</button>
             <button type="button" className="btn text-xs" disabled={run.isPending} onClick={() => run.mutate()}>{run.isPending ? 'Checking…' : 'Run check now'}</button>
             <button type="button" className="btn btn-primary text-xs" onClick={() => setForm(form ? null : EMPTY)}>{form ? 'Close' : '+ Add buyback'}</button>
           </div>
@@ -302,7 +306,7 @@ export default function Buybacks() {
             {d.quoteError && <Pill tone="amber">live prices unavailable: {String(d.quoteError).slice(0, 60)}</Pill>}
           </div>
         )}
-        {d.lastRun && <span className="text-xs t-muted ml-auto">auto check: {d.lastRun}</span>}
+        <span className="text-xs t-muted ml-auto">{d.lastSync?.syncedAt ? `NSE sync: ${d.lastSync.syncedAt} · ` : ''}{d.lastRun ? `auto check: ${d.lastRun}` : ''}</span>
       </div>
       {run.data && <div className="text-xs t-muted">Check: {(run.data.done || []).join('; ') || 'nothing due'}</div>}
 
