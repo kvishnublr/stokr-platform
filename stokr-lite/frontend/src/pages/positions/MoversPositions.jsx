@@ -304,6 +304,38 @@ function cleanReason(reason) {
     .trim();
 }
 
+function rowBlockers(row, horizon = 'POSITIONAL') {
+  const isPos = horizon === 'POSITIONAL';
+  const ltp = Number(row.ltp || 0);
+  const trig = Number(row.trigger_price || ltp);
+  const deliv = Number(row.deliv_ratio || 0);
+  const rvol = Number(row.rvol_5m || 0);
+  const comp = Number(row.range_compression || 0);
+  const gap = Number(row.gap_sigma || 0);
+  const rs = Number(row.rs_20d_pct || 0);
+  const orbBroken = row.direction === 'SHORT' ? ltp <= trig : ltp >= trig;
+  const misses = [];
+
+  if (isPos) {
+    if (Number(row.ema_20 || 0) <= Number(row.ema_50 || 0)) misses.push('EMA20≤50');
+    if (ltp <= trig) misses.push(`Below 20D (${num(Math.max(0, distToTrigPct(row)), 1)}%)`);
+    if (deliv < 1.0) misses.push(`Deliv ${num(deliv, 2)}x`);
+    if (rs < 2.0) misses.push(`RS ${num(rs, 1)}%`);
+    if (gap > 2.2) misses.push(`Ext ${num(gap, 1)} ATR`);
+  } else {
+    if (deliv < 1.2) misses.push(`Deliv ${num(deliv, 2)}x`);
+    if (row.phase !== 'PREOPEN' && rvol < 1.6) misses.push(`RVOL ${num(rvol, 1)}x`);
+    if (comp > 1.05) misses.push(`Comp ${num(comp, 2)}`);
+    if (Math.abs(gap) < 0.3 || Math.abs(gap) > 1.6) misses.push(`Gap ${num(gap, 2)}σ`);
+    if (!orbBroken) misses.push('ORB wait');
+  }
+  if (!misses.length && row.status !== 'SIGNAL' && row.status !== 'TAKEN') {
+    const cr = cleanReason(row.reason);
+    if (cr) misses.push(cr.slice(0, 26));
+  }
+  return { misses, count: misses.length };
+}
+
 function computePositionSize({ trig, sl, capital, riskPct, isPos }) {
   if (!trig || trig <= 0) return { qty: 0, notional: 0, margin: 0, riskRs: 0, slPct: 0, riskPctActual: 0, cappedBySlot: false };
   const riskPerShare = Math.abs(trig - sl);
@@ -551,6 +583,11 @@ function ScannerDesk({
           const va = parseVerdict(a, horizon, windowClosed);
           const vb = parseVerdict(b, horizon, windowClosed);
           if (va.rank !== vb.rank) return va.rank - vb.rank;
+          if (va.isBlocked && vb.isBlocked) {
+            const ma = rowBlockers(a, horizon).count;
+            const mb = rowBlockers(b, horizon).count;
+            if (ma !== mb) return ma - mb;
+          }
           const ha = bySymbol?.[a.symbol];
           const hb = bySymbol?.[b.symbol];
           const negA = ha && ha.trades >= 2 && Number(ha.net) < 0 ? 1 : 0;
@@ -744,6 +781,7 @@ function ScannerDesk({
                   <th className="text-right">Deliv</th>
                   <th style={{ minWidth: 78 }}>Score</th>
                   <th>Action</th>
+                  <th style={{ minWidth: 155 }}>Blocked By / Note</th>
                 </tr>
               </thead>
               <tbody>
@@ -751,6 +789,8 @@ function ScannerDesk({
                   const symKey = `${r.phase}-${r.symbol}`;
                   const isExp = expanded === symKey;
                   const v = parseVerdict(r, horizon, windowClosed);
+                  const bl = rowBlockers(r, horizon);
+                  const multiMiss = v.isBlocked && bl.count >= 2;
                   const delivThresh = isPos ? 1.0 : 1.2;
                   const delivOk = Number(r.deliv_ratio) >= delivThresh;
                   const hist = bySymbol?.[r.symbol];
@@ -765,7 +805,7 @@ function ScannerDesk({
                   const dist = v.dist;
                   return (
                     <Fragment key={symKey}>
-                      <tr onClick={() => setExpanded(isExp ? null : symKey)} className="cursor-pointer transition-colors">
+                      <tr onClick={() => setExpanded(isExp ? null : symKey)} className="cursor-pointer transition-colors" style={{ opacity: multiMiss ? 0.68 : 1 }}>
                         <td className="font-bold t-text">
                           {String(r.symbol).replace('NSE:', '')}
                           {negEdge && <span title={`Negative 2Y history: ${signed(hist.net)}`} className="ml-1 text-[10px] t-red">⚠</span>}
@@ -799,10 +839,40 @@ function ScannerDesk({
                           </div>
                         </td>
                         <td><Pill tone={v.tone}>{v.label}</Pill></td>
+                        <td>
+                          {v.isConfirmed ? (
+                            <span className="text-[10px] font-bold t-green">All gates passed</span>
+                          ) : bl.misses.length ? (
+                            <div className="flex flex-wrap items-center gap-1">
+                              {bl.count >= 1 && !v.isConfirmed && (
+                                <span
+                                  className="text-[9px] font-extrabold px-1.5 py-0.5 rounded uppercase"
+                                  style={{
+                                    background: bl.count === 1 ? 'color-mix(in srgb, var(--amber) 18%, transparent)' : 'var(--panel-2)',
+                                    color: bl.count === 1 ? 'var(--amber)' : 'var(--muted)',
+                                  }}
+                                >
+                                  {bl.count} miss
+                                </span>
+                              )}
+                              {bl.misses.slice(0, 3).map((m) => (
+                                <span
+                                  key={m}
+                                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded num whitespace-nowrap"
+                                  style={{ background: 'color-mix(in srgb, var(--red) 10%, transparent)', color: 'var(--red)' }}
+                                >
+                                  {m}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-[10px] t-muted">{cleanReason(r.reason) || '—'}</span>
+                          )}
+                        </td>
                       </tr>
                       {isExp && (
                         <tr>
-                          <td colSpan={12} style={{ background: 'var(--panel-2)' }}>
+                          <td colSpan={13} style={{ background: 'var(--panel-2)' }}>
                             <div className="p-3 rounded-xl space-y-2">
                               <div className="flex flex-wrap justify-between items-center gap-2 text-xs">
                                 <span className="font-extrabold t-text">{String(r.symbol)} · {horizon} Blueprint ({size.qty} sh · Risk {inr(size.riskRs)})</span>

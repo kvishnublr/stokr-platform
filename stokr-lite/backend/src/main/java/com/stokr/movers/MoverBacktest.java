@@ -122,6 +122,8 @@ public final class MoverBacktest {
     public static Map<String, Rules> variants() {
         Map<String, Rules> m = new LinkedHashMap<>();
         m.put("D6_ORB_EOD_RIDE", new Rules("BOTH", 0.30, 1.60, 1.6, 0.5, 1.20, 1.05, 0.60, 0.65, 99.0, 1.0, false, true, -999.0, 3, 100_000, 5.0, 22.0));
+        m.put("D7_ORB_DELIV_110", new Rules("BOTH", 0.30, 1.60, 1.6, 0.5, 1.10, 1.05, 0.60, 0.65, 99.0, 1.0, false, true, -999.0, 3, 100_000, 5.0, 22.0));
+        m.put("D8_ORB_DELIV_100", new Rules("BOTH", 0.30, 1.60, 1.6, 0.5, 1.00, 1.05, 0.60, 0.65, 99.0, 1.0, false, true, -999.0, 3, 100_000, 5.0, 22.0));
         m.put("D3_ORB_NOVWAP_BOTH", new Rules("BOTH", 0.30, 1.60, 1.6, 0.5, 1.20, 1.05, 0.60, 0.65, 2.5, 1.0, false, true, -999.0, 3, 100_000, 5.0, 22.0));
         m.put("D4_ORB_NOVWAP_RS", new Rules("BOTH", 0.30, 1.60, 1.6, 0.5, 1.20, 1.05, 0.60, 0.65, 2.5, 1.0, false, true, 0.0, 3, 100_000, 5.0, 22.0));
         m.put("D5_0920_NOVWAP_LONG", new Rules("LONG", 0.30, 1.60, 1.6, 0.5, 1.20, 1.05, 0.60, 0.65, 2.5, 1.0, false, false, -999.0, 3, 100_000, 5.0, 22.0));

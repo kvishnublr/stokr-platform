@@ -1123,12 +1123,12 @@ public class MoverService {
                 + "rs_20d_pct, ema_20, ema_50, status, reason, to_char(updated_at, 'YYYY-MM-DD HH24:MI:SS') AS updated_at "
                 + "FROM mover_scans WHERE day = ? ";
         if (phase != null && !phase.isBlank()) {
-            return jdbc.queryForList(sqlBase + "AND phase = ? ORDER BY score DESC LIMIT 60", Date.valueOf(day), phase);
+            return jdbc.queryForList(sqlBase + "AND phase = ? ORDER BY score DESC LIMIT 200", Date.valueOf(day), phase);
         }
         if (horizon != null && !horizon.isBlank()) {
-            return jdbc.queryForList(sqlBase + "AND horizon = ? ORDER BY phase DESC, score DESC LIMIT 60", Date.valueOf(day), horizon);
+            return jdbc.queryForList(sqlBase + "AND horizon = ? ORDER BY phase DESC, score DESC LIMIT 200", Date.valueOf(day), horizon);
         }
-        return jdbc.queryForList(sqlBase + "ORDER BY phase DESC, score DESC LIMIT 80", Date.valueOf(day));
+        return jdbc.queryForList(sqlBase + "ORDER BY phase DESC, score DESC LIMIT 250", Date.valueOf(day));
     }
 
     public List<Map<String, Object>> trades(int days) {
