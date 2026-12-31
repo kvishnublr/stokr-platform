@@ -46,6 +46,18 @@ public class ArbitrageController {
         return calendarArb.scan(refresh);
     }
 
+    @org.springframework.web.bind.annotation.PostMapping("/api/arbitrage/calendar-paper")
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
+    public Map<String, Object> openCalendarPaper(@RequestParam String id, @RequestParam(defaultValue = "1") int lots) {
+        return calendarArb.openCalendarPaper(id, lots);
+    }
+
+    @org.springframework.web.bind.annotation.PostMapping("/api/arbitrage/calendar-paper/{posId}/close")
+    @org.springframework.security.access.prepost.PreAuthorize("hasRole('ADMIN')")
+    public Map<String, Object> closeCalendarPaper(@org.springframework.web.bind.annotation.PathVariable String posId) {
+        return calendarArb.closeCalendarPaper(posId);
+    }
+
     @GetMapping("/api/arbitrage/basis-overview")
     public Map<String, Object> basisOverview(@RequestParam(defaultValue = "false") boolean refresh) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -70,6 +82,7 @@ public class ArbitrageController {
         out.put("mispricingPositions", mPos);
         out.put("runningSummary", calendarArb.runningSummary());
         out.put("calendarScan", calendarArb.scan(refresh));
+        out.put("calendarPaper", calendarArb.calendarPaperBook());
 
         // 2. Detector track record (real tick-level paper/sim ledger)
         List<Map<String, Object>> detStats = jdbc.queryForList("""

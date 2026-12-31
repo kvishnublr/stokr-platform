@@ -39,6 +39,7 @@ public class CalendarArbService {
     private final KiteInstruments instruments;
     private final ObjectMapper mapper = new ObjectMapper();
 
+    private static final String CAL_BOOK_NAME = "calendar_arb_paper";
     private volatile Map<String, Object> scanCache;
     private volatile long scanCachedAt = 0;
 
@@ -234,6 +235,175 @@ public class CalendarArbService {
         out.put("taxRatePct", TAX_RATE * 100.0);
         out.put("carryRatePct", CARRY_RATE * 100.0);
         return out;
+    }
+
+    // ------------------------------------------------------------------ PAPER-ONLY CALENDAR ARB BOOK (`paper_books`)
+
+    @SuppressWarnings("unchecked")
+    public synchronized Map<String, Object> calendarPaperBook() {
+        Map<String, Object> st = loadCalState();
+        List<Map<String, Object>> open = (List<Map<String, Object>>) st.getOrDefault("open", List.of());
+        List<Map<String, Object>> closed = (List<Map<String, Object>>) st.getOrDefault("closed", List.of());
+        double realized = numVal(st.getOrDefault("realizedNet", 0.0));
+        double totalUnreal = 0.0;
+        List<Map<String, Object>> marked = new ArrayList<>();
+        if (!open.isEmpty()) {
+            List<String> keys = new ArrayList<>();
+            for (Map<String, Object> p : open) {
+                List<Map<String, Object>> legs = (List<Map<String, Object>>) p.getOrDefault("legs", List.of());
+                for (Map<String, Object> l : legs) keys.add("NFO:" + l.get("symbol"));
+            }
+            Map<String, KiteQuoteClient.Raw> qm = Map.of();
+            try {
+                if (!keys.isEmpty()) qm = quotes.quotes(keys.stream().distinct().toList());
+            } catch (Exception ignored) {}
+            for (Map<String, Object> p : open) {
+                Map<String, Object> copy = new LinkedHashMap<>(p);
+                List<Map<String, Object>> legs = (List<Map<String, Object>>) p.getOrDefault("legs", List.of());
+                int qty = ((Number) p.getOrDefault("totalQty", 1)).intValue();
+                double pnl = 0.0;
+                boolean allQuoted = true;
+                for (Map<String, Object> l : legs) {
+                    KiteQuoteClient.Raw q = qm.get("NFO:" + l.get("symbol"));
+                    if (q == null || q.ltp() <= 0) { allQuoted = false; break; }
+                    boolean buy = "BUY".equalsIgnoreCase(String.valueOf(l.get("action")));
+                    double entry = numVal(l.get("price"));
+                    double mark = (q.bid() > 0 && q.ask() > q.bid()) ? (buy ? q.bid() : q.ask()) : q.ltp();
+                    pnl += (buy ? (mark - entry) : (entry - mark)) * qty;
+                }
+                if (allQuoted) {
+                    double chg = numVal(p.getOrDefault("chargesRs", 0.0));
+                    double unrl = Math.round(pnl - chg);
+                    copy.put("unrealizedNet", unrl);
+                    totalUnreal += unrl;
+                }
+                marked.add(copy);
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("open", marked);
+        out.put("closed", closed);
+        out.put("realizedNet", Math.round(realized));
+        out.put("unrealizedNet", Math.round(totalUnreal));
+        out.put("totalNet", Math.round(realized + totalUnreal));
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    public synchronized Map<String, Object> openCalendarPaper(String oppId, int lots) {
+        int safeLots = Math.max(1, Math.min(10, lots));
+        Map<String, Object> s = scan(false);
+        List<Map<String, Object>> opps = (List<Map<String, Object>>) s.getOrDefault("opportunities", List.of());
+        Map<String, Object> opp = opps.stream().filter(o -> oppId.equals(String.valueOf(o.get("id")))).findFirst().orElse(null);
+        if (opp == null) {
+            return Map.of("ok", false, "error", "Opportunity expired or changed — click Refresh Live Scan and retry.");
+        }
+        Map<String, Object> st = loadCalState();
+        List<Map<String, Object>> open = new ArrayList<>((List<Map<String, Object>>) st.getOrDefault("open", List.of()));
+        boolean exists = open.stream().anyMatch(p -> oppId.equals(String.valueOf(p.get("oppId"))));
+        if (exists) {
+            return Map.of("ok", false, "error", "Already tracking this exact spread on paper.", "paperBook", calendarPaperBook());
+        }
+        int lotSize = ((Number) opp.get("lotSize")).intValue();
+        int totalQty = lotSize * safeLots;
+        Map<String, Object> pos = new LinkedHashMap<>();
+        pos.put("id", "CAL-" + System.currentTimeMillis());
+        pos.put("oppId", oppId);
+        pos.put("symbol", opp.get("symbol"));
+        pos.put("type", opp.get("type"));
+        pos.put("strategy", opp.get("strategy"));
+        pos.put("expiries", opp.get("expiries"));
+        pos.put("lots", safeLots);
+        pos.put("lotSize", lotSize);
+        pos.put("totalQty", totalQty);
+        pos.put("enteredAt", LocalDateTime.now(MarketCalendar.IST).withNano(0).toString().replace('T', ' '));
+        pos.put("legs", opp.get("legs"));
+        pos.put("edgePts", opp.get("edgePts"));
+        pos.put("grossRs", Math.round(numVal(opp.get("grossRs")) * safeLots));
+        pos.put("chargesRs", Math.round(numVal(opp.get("chargesRs")) * safeLots));
+        pos.put("expectedAfterCharges", Math.round(numVal(opp.get("netAfterCharges")) * safeLots));
+        pos.put("expectedAfterTax", Math.round(numVal(opp.get("netAfterTax")) * safeLots));
+        pos.put("estMargin", Math.round(numVal(opp.get("estMargin")) * safeLots));
+        pos.put("locked", opp.get("locked"));
+        pos.put("riskNote", opp.get("riskNote"));
+        pos.put("taxBreakdown", opp.get("taxBreakdown"));
+        pos.put("payoff", opp.get("payoff"));
+        pos.put("xLabel", opp.get("xLabel"));
+        pos.put("status", "OPEN");
+        open.add(0, pos);
+        st.put("open", open);
+        saveCalState(st);
+        log.info("Calendar Arb PAPER opened: {} {} ({}L, expAfterTax=₹{})",
+                pos.get("symbol"), pos.get("strategy"), safeLots, pos.get("expectedAfterTax"));
+        return Map.of("ok", true, "opened", pos, "paperBook", calendarPaperBook());
+    }
+
+    @SuppressWarnings("unchecked")
+    public synchronized Map<String, Object> closeCalendarPaper(String posId) {
+        Map<String, Object> st = loadCalState();
+        List<Map<String, Object>> open = new ArrayList<>((List<Map<String, Object>>) st.getOrDefault("open", List.of()));
+        List<Map<String, Object>> closed = new ArrayList<>((List<Map<String, Object>>) st.getOrDefault("closed", List.of()));
+        Map<String, Object> target = open.stream().filter(p -> posId.equals(String.valueOf(p.get("id")))).findFirst().orElse(null);
+        if (target == null) return Map.of("ok", false, "error", "Paper position not found.");
+
+        List<Map<String, Object>> legs = (List<Map<String, Object>>) target.getOrDefault("legs", List.of());
+        List<String> keys = legs.stream().map(l -> "NFO:" + l.get("symbol")).toList();
+        int qty = ((Number) target.getOrDefault("totalQty", 1)).intValue();
+        double pnl = 0.0;
+        try {
+            Map<String, KiteQuoteClient.Raw> qm = quotes.quotes(keys);
+            for (Map<String, Object> l : legs) {
+                KiteQuoteClient.Raw q = qm.get("NFO:" + l.get("symbol"));
+                if (q == null || q.ltp() <= 0) {
+                    return Map.of("ok", false, "error", "Live exit quote unavailable for " + l.get("symbol"));
+                }
+                boolean buy = "BUY".equalsIgnoreCase(String.valueOf(l.get("action")));
+                double entry = numVal(l.get("price"));
+                double exitPx = (q.bid() > 0 && q.ask() > q.bid()) ? (buy ? q.bid() : q.ask()) : q.ltp();
+                pnl += (buy ? (exitPx - entry) : (entry - exitPx)) * qty;
+            }
+        } catch (Exception e) {
+            return Map.of("ok", false, "error", "Quote error: " + e.getMessage());
+        }
+        double chg = numVal(target.getOrDefault("chargesRs", 0.0));
+        double net = Math.round(pnl - chg);
+        Map<String, Object> done = new LinkedHashMap<>(target);
+        done.put("status", "CLOSED");
+        done.put("closedAt", LocalDateTime.now(MarketCalendar.IST).withNano(0).toString().replace('T', ' '));
+        done.put("netRs", net);
+        open.removeIf(p -> posId.equals(String.valueOf(p.get("id"))));
+        closed.add(0, done);
+        double realized = numVal(st.getOrDefault("realizedNet", 0.0)) + net;
+        st.put("open", open);
+        st.put("closed", closed);
+        st.put("realizedNet", realized);
+        saveCalState(st);
+        log.info("Calendar Arb PAPER closed: {} {} netRs={}", done.get("symbol"), done.get("strategy"), net);
+        return Map.of("ok", true, "closed", done, "paperBook", calendarPaperBook());
+    }
+
+    private Map<String, Object> loadCalState() {
+        try {
+            List<String> rows = jdbc.queryForList("SELECT book FROM paper_books WHERE name = ?", String.class, CAL_BOOK_NAME);
+            if (!rows.isEmpty() && rows.get(0) != null && !rows.get(0).isBlank()) {
+                return new LinkedHashMap<>(mapper.readValue(rows.get(0), new TypeReference<Map<String, Object>>() {}));
+            }
+        } catch (Exception ignored) {}
+        Map<String, Object> e = new LinkedHashMap<>();
+        e.put("open", new ArrayList<>());
+        e.put("closed", new ArrayList<>());
+        e.put("realizedNet", 0.0);
+        return e;
+    }
+
+    private void saveCalState(Map<String, Object> st) {
+        try {
+            String json = mapper.writeValueAsString(st);
+            jdbc.update("INSERT INTO paper_books (name, book, updated_at) VALUES (?, ?, NOW()) "
+                    + "ON CONFLICT (name) DO UPDATE SET book = EXCLUDED.book, updated_at = NOW()", CAL_BOOK_NAME, json);
+        } catch (Exception e) {
+            log.warn("saveCalState failed: {}", e.getMessage());
+        }
     }
 
     /** Exact Zerodha itemized charge & 20% tax breakdown for any list of legs (entry + exit estimate). */
