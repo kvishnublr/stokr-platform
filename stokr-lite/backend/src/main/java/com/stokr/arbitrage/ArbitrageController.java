@@ -26,6 +26,7 @@ public class ArbitrageController {
     private static final double IDX_RT_COST_PCT = 0.0012; // approx round-trip index basis cost (0.12%)
 
     private final ArbitrageService arbitrage;
+    private final CalendarArbService calendarArb;
     private final JdbcTemplate jdbc;
     private final KiteQuoteClient quotes;
     private final KiteInstruments instruments;
@@ -40,12 +41,17 @@ public class ArbitrageController {
         return arbitrage.history(days);
     }
 
+    @GetMapping("/api/arbitrage/calendar-scan")
+    public Map<String, Object> calendarScan(@RequestParam(defaultValue = "false") boolean refresh) {
+        return calendarArb.scan(refresh);
+    }
+
     @GetMapping("/api/arbitrage/basis-overview")
-    public Map<String, Object> basisOverview() {
+    public Map<String, Object> basisOverview(@RequestParam(defaultValue = "false") boolean refresh) {
         Map<String, Object> out = new LinkedHashMap<>();
 
-        // 1. Live & expired CONVERSION / REVERSAL paper positions from Mispricing Monitor
-        List<Map<String, Object>> mPos = jdbc.queryForList("""
+        // 1. Live & expired CONVERSION / REVERSAL paper positions enriched with parsed legs, taxes & expiry payoff
+        List<Map<String, Object>> mPosRaw = jdbc.queryForList("""
                 SELECT id, detector, kind, strike, to_char(expiry, 'YYYY-MM-DD') AS expiry, lots, lot,
                        to_char(entry_at, 'YYYY-MM-DD HH24:MI') AS entry_at,
                        ROUND(entry_net::numeric, 2)::float8 AS entry_net,
@@ -60,7 +66,10 @@ public class ArbitrageController {
                 ORDER BY (status = 'OPEN') DESC, entry_at DESC
                 LIMIT 20
                 """);
+        List<Map<String, Object>> mPos = mPosRaw.stream().map(calendarArb::enrichMispricingPosition).toList();
         out.put("mispricingPositions", mPos);
+        out.put("runningSummary", calendarArb.runningSummary());
+        out.put("calendarScan", calendarArb.scan(refresh));
 
         // 2. Detector track record (real tick-level paper/sim ledger)
         List<Map<String, Object>> detStats = jdbc.queryForList("""
