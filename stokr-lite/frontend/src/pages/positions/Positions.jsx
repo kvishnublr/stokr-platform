@@ -15,6 +15,7 @@ import BuybackPositions from './BuybackPositions';
 import OrderFlowPositions from './OrderFlowPositions';
 import MoversPositions from './MoversPositions';
 import EtfPortfolios from './EtfPortfolios';
+import BasisArbPositions from './BasisArbPositions';
 
 const signed = (v) => (v == null ? '—' : `${Number(v) > 0 ? '+' : ''}${inr(v)}`);
 
@@ -455,6 +456,7 @@ export default function Positions() {
             { v: 'flow', label: 'Order flow', icon: '📊', live: flowLive },
             { v: 'movers', label: 'Morning movers', icon: '🚀', count: moversOpen || null, live: moversLive },
             { v: 'etf', label: 'ETF portfolios', icon: '🧺' },
+            { v: 'basis', label: 'Basis & Arb', icon: '⚖' },
           ]} />
           <div key={tab} className="stokr-tab-pane">
             {tab === 'plan' && <WeeklyPlan />}
@@ -465,6 +467,7 @@ export default function Positions() {
             {tab === 'flow' && <OrderFlowPositions />}
             {tab === 'movers' && <MoversPositions />}
             {tab === 'etf' && <EtfPortfolios />}
+            {tab === 'basis' && <BasisArbPositions />}
           </div>
         </>
       )}
