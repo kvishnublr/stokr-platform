@@ -378,7 +378,30 @@ public class CalendarArbService {
                 }
                 payoff.add(Map.of("spot", Math.round(sp), "net", Math.round(legPnl - impliedCharges)));
             }
-            m.put("parsedLegs", parsed);
+            // Live quotes per leg for OPEN positions so user sees BOTH Entry fill & real-time Live LTP!
+            Map<String, KiteQuoteClient.Raw> legQuotes = Map.of();
+            if ("OPEN".equals(row.get("status")) && quotes != null && !parsed.isEmpty()) {
+                try {
+                    List<String> lKeys = parsed.stream().map(l -> "NFO:" + l.get("symbol")).distinct().toList();
+                    legQuotes = quotes.quotes(lKeys);
+                } catch (Exception ignored) {}
+            }
+            List<Map<String, Object>> enrichedLegs = new ArrayList<>();
+            for (Map<String, Object> l : parsed) {
+                Map<String, Object> lc = new LinkedHashMap<>(l);
+                boolean buy = Boolean.TRUE.equals(l.get("buy"));
+                double ent = numVal(l.get("entry"));
+                KiteQuoteClient.Raw lq = legQuotes.get("NFO:" + l.get("symbol"));
+                if (lq != null && lq.ltp() > 0) {
+                    double liveMark = (lq.bid() > 0 && lq.ask() > lq.bid()) ? (buy ? lq.bid() : lq.ask()) : lq.ltp();
+                    lc.put("liveLtp", round2(lq.ltp()));
+                    lc.put("liveBid", round2(lq.bid()));
+                    lc.put("liveAsk", round2(lq.ask()));
+                    lc.put("legPnl", Math.round((buy ? (liveMark - ent) : (ent - liveMark)) * qty));
+                }
+                enrichedLegs.add(lc);
+            }
+            m.put("parsedLegs", enrichedLegs);
             m.put("taxBreakdown", taxBreak);
             m.put("payoff", payoff);
             m.put("netAfterTax", netAfterTax);

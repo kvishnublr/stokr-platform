@@ -156,12 +156,12 @@ function PayoffChart({ payoff, lots = 1, xLabel = 'Expiry Spot', locked = false 
   );
 }
 
-function LegsBox({ legs, qty, lots = 1, onCopy, copied }) {
+function LegsBox({ legs, qty, lots = 1, onCopy, copied, isPosition = false }) {
   if (!legs?.length) return null;
   return (
     <div className="rounded-2xl p-3.5 space-y-2 text-xs" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
       <div className="flex items-center justify-between gap-2">
-        <span className="font-extrabold t-text">Maker-First Legs (base {qty * lots} qty)</span>
+        <span className="font-extrabold t-text">{isPosition ? `Position Legs (${qty * lots} qty · Entry vs Live)` : `Maker-First Legs (base ${qty * lots} qty)`}</span>
         {onCopy && (
           <button type="button" onClick={onCopy} className="text-[10px] font-bold px-2 py-0.5 rounded-md cursor-pointer" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)', color: 'var(--text)' }}>
             {copied ? '✓ Copied!' : 'Copy Plan'}
@@ -172,16 +172,27 @@ function LegsBox({ legs, qty, lots = 1, onCopy, copied }) {
         const isBuy = l.buy === true || String(l.action).toUpperCase() === 'BUY';
         const px = l.price ?? l.entry;
         const mult = l.qtyMult && l.qtyMult > 1 ? `×${l.qtyMult} ` : '';
+        const hasLive = l.liveLtp != null;
         return (
           <div key={idx} className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl num" style={{ background: 'var(--panel-2)', borderLeft: `3px solid ${isBuy ? '#10b981' : '#f43f5e'}` }}>
             <div className="flex items-center gap-2 min-w-0">
               <Pill tone={isBuy ? 'green' : 'red'}>{isBuy ? 'BUY' : 'SELL'}</Pill>
               <span className="font-bold t-text truncate">{mult}{l.symbol}</span>
             </div>
-            <span className="font-extrabold t-text whitespace-nowrap">
-              ₹{Number(px || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              <span className="ml-1 text-[9px] font-bold t-muted uppercase">{isBuy ? 'ask' : 'bid'}</span>
-            </span>
+            <div className="text-right whitespace-nowrap">
+              <div className="font-extrabold t-text">
+                ₹{Number(px || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                <span className="ml-1 text-[9px] font-bold t-muted uppercase">{isPosition ? 'entry' : (isBuy ? 'ask' : 'bid')}</span>
+              </div>
+              {hasLive && (
+                <div className="text-[10px] t-muted">
+                  Live <b className="t-text">₹{Number(l.liveLtp).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+                  {l.legPnl != null && (
+                    <span className={`ml-1.5 font-bold ${pnlClass(l.legPnl)}`}>{signed(l.legPnl)}</span>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         );
       })}
@@ -417,9 +428,9 @@ export default function BasisArbPositions() {
                 </div>
                 {isExp && (
                   <div className="px-4 pb-4 pt-2 border-t grid lg:grid-cols-3 gap-3.5" style={{ borderColor: 'var(--panel-border)' }}>
-                    <LegsBox legs={p.parsedLegs} qty={Number(p.lots) * Number(p.lot)} lots={1} />
+                    <LegsBox legs={p.parsedLegs} qty={Number(p.lots) * Number(p.lot)} lots={1} isPosition />
                     <PayoffChart payoff={p.payoff} lots={1} xLabel="Expiry Settlement Spot" locked />
-                    <TaxBreakdownCard tb={p.taxBreakdown} lots={1} taxPct={taxPct} setTaxPct={setTaxPct} estMargin={Number(p.margin || 0)} title="Entry+Exit Zerodha Fees" />
+                    <TaxBreakdownCard tb={p.taxBreakdown} lots={1} taxPct={taxPct} setTaxPct={setTaxPct} estMargin={Number(p.margin || 0)} title="Entry & Expiry Zerodha Fees" />
                   </div>
                 )}
               </div>
