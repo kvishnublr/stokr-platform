@@ -61,6 +61,17 @@ public class MoverController {
         return fnoService.report(refresh);
     }
 
+    @GetMapping("/api/movers/fno-monthly/paper")
+    public Map<String, Object> fnoMonthlyPaper() {
+        return fnoService.paperBook();
+    }
+
+    @PostMapping("/api/movers/fno-monthly/paper-enter")
+    @PreAuthorize("hasRole('ADMIN')")
+    public Map<String, Object> fnoMonthlyPaperEnter(@RequestParam(defaultValue = "1") int lots) {
+        return fnoService.enterM4Paper(lots, false);
+    }
+
     @PostMapping("/api/movers/core/paper-rebalance")
     @PreAuthorize("hasRole('ADMIN')")
     public Map<String, Object> corePaperRebalance(

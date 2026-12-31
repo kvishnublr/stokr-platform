@@ -1,6 +1,6 @@
 // Positions › Morning movers: Intraday (MIS) + Positional Swing (CNC 5-15D) quant desks with live Equity Curve & per-stock backtest history.
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import client from '../../api/client';
 import { Empty, Panel, Pill } from '../../components/ui';
 import { inr, num, pnlClass } from '../../lib/format';
@@ -1359,7 +1359,22 @@ function CoreEnsembleTab({ data, isLoading, capital, setCapital, onRefresh, refr
 function MonthlyFnoTab({ data, isLoading, onRefresh, refreshing }) {
   const [lots, setLots] = useState(1);
   const [copiedCode, setCopiedCode] = useState(null);
+  const [pbMsg, setPbMsg] = useState(null);
+  const qc = useQueryClient();
   const admin = role() === 'ADMIN';
+  const paperQ = useQuery({
+    queryKey: ['movers-fno-monthly-paper'],
+    queryFn: () => client.get('/movers/fno-monthly/paper').then((r) => r.data),
+    refetchInterval: 60000,
+  });
+  const enterMut = useMutation({
+    mutationFn: () => client.post(`/movers/fno-monthly/paper-enter?lots=${lots}`).then((r) => r.data),
+    onSuccess: (res) => {
+      setPbMsg(res?.ok ? { ok: true, text: `Opened M4 paper spread (${lots} lot${lots > 1 ? 's' : ''}) for ${res.opened?.expiry}` } : { ok: false, text: res?.error || 'Could not open' });
+      qc.invalidateQueries({ queryKey: ['movers-fno-monthly-paper'] });
+    },
+    onError: (e) => setPbMsg({ ok: false, text: String(e?.response?.data?.message || e?.message || e) }),
+  });
 
   if (isLoading) return <Empty>Loading live NIFTY monthly chain &amp; 2022–2026 fo_bhavcopy backtest…</Empty>;
   if (!data || data.error) return <Empty>{data?.error || 'Monthly F&O data unavailable.'}</Empty>;
@@ -1367,9 +1382,59 @@ function MonthlyFnoTab({ data, isLoading, onRefresh, refreshing }) {
   const cards = data.liveCards || [];
   const bt = data.backtest || [];
   const yearly = data.yearly || [];
+  const pb = paperQ.data || {};
+  const pbOpen = pb.open || [];
+  const pbClosed = pb.closed || [];
 
   return (
     <div className="space-y-4">
+      <Panel
+        title="M4 Monthly Bull Put Spread · Paper Book"
+        right={(
+          <div className="flex items-center gap-2 text-xs">
+            <Pill tone="green">PAPER ONLY</Pill>
+            {admin && (
+              <button
+                className="btn btn-primary text-xs"
+                onClick={() => enterMut.mutate()}
+                disabled={enterMut.isPending}
+              >
+                {enterMut.isPending ? 'Opening…' : `Start M4 Paper (${lots} lot${lots > 1 ? 's' : ''})`}
+              </button>
+            )}
+          </div>
+        )}
+      >
+        <div className="flex flex-wrap gap-4 text-xs mb-2 num">
+          <span className="t-muted">Open: <b className="t-text">{pbOpen.length}</b></span>
+          <span className="t-muted">Unrealized: <b className={pnlClass(pb.unrealizedNet)}>{signed(pb.unrealizedNet || 0)}</b></span>
+          <span className="t-muted">Realized: <b className={pnlClass(pb.realizedNet)}>{signed(pb.realizedNet || 0)}</b></span>
+          <span className="t-muted">Closed: <b className="t-text">{pbClosed.length}</b> ({pb.wins || 0} wins)</span>
+        </div>
+        {pbMsg && (
+          <div className="text-xs mb-2 font-semibold" style={{ color: pbMsg.ok ? 'var(--green)' : 'var(--red)' }}>{pbMsg.text}</div>
+        )}
+        {pbOpen.length === 0 ? (
+          <div className="text-xs t-muted">No open M4 paper spread yet. Auto-opens 1 lot at 09:40 IST when NIFTY &gt; EMA50 and DTE 20–36, or click Start M4 Paper above.</div>
+        ) : (
+          <div className="grid md:grid-cols-2 gap-2.5">
+            {pbOpen.map((p) => (
+              <div key={p.id} className="rounded-xl p-3 text-xs num" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-black t-text">{p.id} · {p.lots} lot{p.lots > 1 ? 's' : ''}</span>
+                  <span className="font-extrabold" style={{ color: (p.unrealizedRs || 0) >= 0 ? 'var(--green)' : 'var(--red)' }}>{signed(p.unrealizedRs || 0)}</span>
+                </div>
+                <div className="text-[11px] t-muted mt-1">
+                  Entry {p.entryDate} · Credit {num(p.creditPts, 2)} pts · Mark debit {p.markDebitPts != null ? num(p.markDebitPts, 2) : '—'} pts · {p.dteLeft ?? '—'} DTE left
+                </div>
+                <div className="text-[11px] t-muted mt-0.5">
+                  Max Profit <b className="t-green">{inr(p.maxProfitRs)}</b> · Max Loss <b className="t-red">{inr(p.maxLossRs)}</b> · BE ₹{num(p.breakevenLow, 0)}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
       <div
         className="rounded-2xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-3"
         style={{

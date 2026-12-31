@@ -434,7 +434,7 @@ export default function Positions() {
                     ))}
                   </>
                 ) : (
-                  <span className="t-muted font-semibold">No index expiring today — Strategy Engine, Order Flow &amp; Morning Movers active</span>
+                  <span className="t-muted font-semibold">No index expiring today — Positional Swing, Reversals, Monthly F&amp;O &amp; ETF Portfolios active</span>
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-3 num">
@@ -452,7 +452,6 @@ export default function Positions() {
             { v: 'expiry', label: 'Expiry books', icon: '⏱', live: expiringToday.length > 0 },
             { v: 'reversals', label: 'Reversals', icon: '⚡', count: revOpen || null },
             { v: 'buybacks', label: 'Buybacks', icon: '🎟' },
-            { v: 'core', label: 'Strategy engine', icon: '🛡', count: coreOpen || null, live: coreOpen > 0 },
             { v: 'flow', label: 'Order flow', icon: '📊', live: flowLive },
             { v: 'movers', label: 'Morning movers', icon: '🚀', count: moversOpen || null, live: moversLive },
             { v: 'etf', label: 'ETF portfolios', icon: '🧺' },

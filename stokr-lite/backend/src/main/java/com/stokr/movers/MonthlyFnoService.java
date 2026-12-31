@@ -1,8 +1,11 @@
 package com.stokr.movers;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stokr.marketdata.MarketCalendar;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -32,8 +35,10 @@ public class MonthlyFnoService {
     static final int LOT_SIZE = 65;
     static final double COST_2LEG = 180.0;
     static final double COST_4LEG = 340.0;
+    static final String PAPER_BOOK_NAME = "fno_monthly_M4";
 
     private final JdbcTemplate jdbc;
+    private final ObjectMapper mapper = new ObjectMapper();
     private volatile Map<String, Object> cache;
     private volatile long cachedAt = 0;
 
@@ -178,6 +183,195 @@ public class MonthlyFnoService {
         out.put("yearly", mergeYearly(m4Bt.byYear, m2Bt.byYear, m1Bt.byYear, w1Bt.byYear));
         out.put("note", "All prices from real NSE fo_bhavcopy (1 lot = 65 qty, conservative RT cost ₹180 for 2-leg / ₹340 for 4-leg). Paper/Sandbox only — never auto-places live orders.");
         return out;
+    }
+
+    // ------------------------------------------------------------------ PAPER-ONLY M4 BOOK (stored in paper_books)
+
+    @Scheduled(cron = "0 40 9 * * MON-FRI", zone = "Asia/Kolkata")
+    public void scheduledPaperTick() {
+        try {
+            if (!MarketCalendar.isTradingDayToday()) return;
+            settleExpiredIfDue();
+            Map<String, Object> pb = loadPaperState();
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> open = (List<Map<String, Object>>) pb.getOrDefault("open", new ArrayList<>());
+            if (open.isEmpty()) {
+                Map<String, Object> rep = report(false);
+                if (Boolean.TRUE.equals(rep.get("dteWindow")) && Boolean.TRUE.equals(rep.get("niftyBull50"))) {
+                    enterM4Paper(1, false);
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Monthly F&O paper tick warning: {}", e.getMessage());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public synchronized Map<String, Object> paperBook() {
+        settleExpiredIfDue();
+        Map<String, Object> st = loadPaperState();
+        List<Map<String, Object>> open = (List<Map<String, Object>>) st.getOrDefault("open", List.of());
+        List<Map<String, Object>> closed = (List<Map<String, Object>>) st.getOrDefault("closed", List.of());
+        double realizedNet = ((Number) st.getOrDefault("realizedNet", 0.0)).doubleValue();
+        double totalUnreal = 0.0;
+        List<Map<String, Object>> marked = new ArrayList<>();
+        for (Map<String, Object> pos : open) {
+            Map<String, Object> copy = new LinkedHashMap<>(pos);
+            markSpread(copy);
+            totalUnreal += ((Number) copy.getOrDefault("unrealizedRs", 0.0)).doubleValue();
+            marked.add(copy);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("open", marked);
+        out.put("closed", closed);
+        out.put("realizedNet", Math.round(realizedNet));
+        out.put("unrealizedNet", Math.round(totalUnreal));
+        out.put("totalNet", Math.round(realizedNet + totalUnreal));
+        out.put("wins", closed.stream().filter(c -> ((Number) c.getOrDefault("netRs", 0)).doubleValue() > 0).count());
+        out.put("mode", "PAPER_ONLY");
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    public synchronized Map<String, Object> enterM4Paper(int lots, boolean force) {
+        int safeLots = Math.max(1, Math.min(5, lots));
+        Map<String, Object> rep = report(false);
+        List<Map<String, Object>> cards = (List<Map<String, Object>>) rep.getOrDefault("liveCards", List.of());
+        Map<String, Object> m4 = cards.stream().filter(c -> "M4".equals(c.get("code"))).findFirst().orElse(null);
+        if (m4 == null || m4.get("legs") == null) {
+            return Map.of("ok", false, "error", "M4 monthly strikes unavailable in fo_bhavcopy");
+        }
+        if (!force && !Boolean.TRUE.equals(m4.get("ready"))) {
+            return Map.of("ok", false, "error", String.valueOf(m4.getOrDefault("reason", "M4 entry conditions not met")));
+        }
+        String exp = String.valueOf(m4.get("expiry"));
+        Map<String, Object> st = loadPaperState();
+        List<Map<String, Object>> open = new ArrayList<>((List<Map<String, Object>>) st.getOrDefault("open", List.of()));
+        boolean exists = open.stream().anyMatch(p -> exp.equals(String.valueOf(p.get("expiry"))));
+        if (exists) {
+            return Map.of("ok", false, "error", "M4 paper spread already OPEN for expiry " + exp, "paperBook", paperBook());
+        }
+        Map<String, Object> pos = new LinkedHashMap<>();
+        pos.put("id", "M4-" + exp);
+        pos.put("code", "M4");
+        pos.put("title", m4.get("title"));
+        pos.put("expiry", exp);
+        pos.put("entryDate", String.valueOf(rep.get("quoteDate")));
+        pos.put("lots", safeLots);
+        pos.put("lotSize", LOT_SIZE);
+        pos.put("legs", m4.get("legs"));
+        pos.put("creditPts", m4.get("creditPts"));
+        pos.put("maxProfitRs", ((Number) m4.get("maxProfitRs")).longValue() * safeLots);
+        pos.put("maxLossRs", ((Number) m4.get("maxLossRs")).longValue() * safeLots);
+        pos.put("estMarginRs", ((Number) m4.get("estMarginRs")).longValue() * safeLots);
+        pos.put("breakevenLow", m4.get("breakevenLow"));
+        pos.put("status", "OPEN");
+        open.add(pos);
+        st.put("open", open);
+        savePaperState(st);
+        log.info("Monthly F&O PAPER opened: M4 expiry={} lots={} credit={} pts", exp, safeLots, m4.get("creditPts"));
+        return Map.of("ok", true, "opened", pos, "paperBook", paperBook());
+    }
+
+    @SuppressWarnings("unchecked")
+    private void settleExpiredIfDue() {
+        Map<String, Object> st = loadPaperState();
+        List<Map<String, Object>> open = new ArrayList<>((List<Map<String, Object>>) st.getOrDefault("open", List.of()));
+        if (open.isEmpty()) return;
+        List<Map<String, Object>> closed = new ArrayList<>((List<Map<String, Object>>) st.getOrDefault("closed", List.of()));
+        double realized = ((Number) st.getOrDefault("realizedNet", 0.0)).doubleValue();
+        List<Map<String, Object>> keep = new ArrayList<>();
+        boolean changed = false;
+        for (Map<String, Object> pos : open) {
+            LocalDate exp = LocalDate.parse(String.valueOf(pos.get("expiry")));
+            Double sExp = jdbc.query(
+                    "SELECT close::float8 FROM market_bars WHERE symbol='NIFTY_50' AND timeframe='day' AND ts::date = ? LIMIT 1",
+                    rs -> rs.next() ? rs.getDouble(1) : null, java.sql.Date.valueOf(exp));
+            if (sExp == null || LocalDate.now(MarketCalendar.IST).isBefore(exp)) {
+                keep.add(pos);
+                continue;
+            }
+            List<Map<String, Object>> legs = (List<Map<String, Object>>) pos.getOrDefault("legs", List.of());
+            double cred = ((Number) pos.getOrDefault("creditPts", 0.0)).doubleValue();
+            int lots = ((Number) pos.getOrDefault("lots", 1)).intValue();
+            double shortK = 0, longK = 0;
+            for (Map<String, Object> l : legs) {
+                if ("SELL".equals(l.get("action"))) shortK = ((Number) l.get("strike")).doubleValue();
+                else longK = ((Number) l.get("strike")).doubleValue();
+            }
+            double lossPts = intrinsic(sExp, shortK, "PE") - intrinsic(sExp, longK, "PE");
+            double netRs = Math.round(((cred - lossPts) * LOT_SIZE - COST_2LEG) * lots);
+            Map<String, Object> done = new LinkedHashMap<>(pos);
+            done.put("status", "SETTLED");
+            done.put("expirySpot", round2(sExp));
+            done.put("netRs", netRs);
+            closed.add(0, done);
+            realized += netRs;
+            changed = true;
+            log.info("Monthly F&O PAPER settled: M4 expiry={} spot={} netRs={}", exp, sExp, netRs);
+        }
+        if (changed) {
+            st.put("open", keep);
+            st.put("closed", closed);
+            st.put("realizedNet", realized);
+            savePaperState(st);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void markSpread(Map<String, Object> pos) {
+        try {
+            LocalDate exp = LocalDate.parse(String.valueOf(pos.get("expiry")));
+            List<Map<String, Object>> legs = (List<Map<String, Object>>) pos.getOrDefault("legs", List.of());
+            double cred = ((Number) pos.getOrDefault("creditPts", 0.0)).doubleValue();
+            int lots = ((Number) pos.getOrDefault("lots", 1)).intValue();
+            double debitNow = 0.0;
+            String markDate = null;
+            for (Map<String, Object> l : legs) {
+                double k = ((Number) l.get("strike")).doubleValue();
+                String ot = String.valueOf(l.get("type"));
+                Map<String, Object> row = jdbc.query(
+                        "SELECT trade_date, close::float8 AS c FROM fo_bhavcopy "
+                                + "WHERE symbol='NIFTY' AND expiry=? AND strike=? AND option_type=? ORDER BY trade_date DESC LIMIT 1",
+                        rs -> rs.next() ? Map.of("d", rs.getDate("trade_date").toString(), "c", rs.getDouble("c")) : null,
+                        java.sql.Date.valueOf(exp), k, ot);
+                if (row == null) return;
+                double c = ((Number) row.get("c")).doubleValue();
+                markDate = String.valueOf(row.get("d"));
+                debitNow += "SELL".equals(l.get("action")) ? c : -c;
+            }
+            double unrl = Math.round(((cred - debitNow) * LOT_SIZE - COST_2LEG) * lots);
+            pos.put("markDate", markDate);
+            pos.put("markDebitPts", round2(Math.max(0.0, debitNow)));
+            pos.put("unrealizedRs", unrl);
+            pos.put("dteLeft", Math.max(0, ChronoUnit.DAYS.between(LocalDate.now(MarketCalendar.IST), exp)));
+        } catch (Exception ignored) {}
+    }
+
+    private Map<String, Object> loadPaperState() {
+        try {
+            List<String> rows = jdbc.queryForList("SELECT book FROM paper_books WHERE name = ?", String.class, PAPER_BOOK_NAME);
+            if (!rows.isEmpty() && rows.get(0) != null && !rows.get(0).isBlank()) {
+                return new LinkedHashMap<>(mapper.readValue(rows.get(0), new TypeReference<Map<String, Object>>() {}));
+            }
+        } catch (Exception e) {
+            log.debug("loadPaperState fno_monthly_M4: {}", e.getMessage());
+        }
+        Map<String, Object> empty = new LinkedHashMap<>();
+        empty.put("open", new ArrayList<>());
+        empty.put("closed", new ArrayList<>());
+        empty.put("realizedNet", 0.0);
+        return empty;
+    }
+
+    private void savePaperState(Map<String, Object> st) {
+        try {
+            String json = mapper.writeValueAsString(st);
+            jdbc.update("INSERT INTO paper_books (name, book, updated_at) VALUES (?, ?, NOW()) "
+                    + "ON CONFLICT (name) DO UPDATE SET book = EXCLUDED.book, updated_at = NOW()", PAPER_BOOK_NAME, json);
+        } catch (Exception e) {
+            log.warn("savePaperState fno_monthly_M4 failed: {}", e.getMessage());
+        }
     }
 
     static LocalDate pickTargetMonthlyExpiry(List<LocalDate> monthlyExps, LocalDate asOf) {
