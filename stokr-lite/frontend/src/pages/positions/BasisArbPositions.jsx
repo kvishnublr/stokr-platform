@@ -145,7 +145,8 @@ function PayoffChart({ payoff, lots = 1, xLabel = 'Settlement Spot', locked = fa
     [payoff, lots],
   );
   if (!data.length) return <div className="text-xs t-muted p-4">Payoff curve unavailable.</div>;
-  const maxAbs = Math.max(500, ...data.map((d) => Math.abs(d.net)));
+  const maxAbs = Math.max(1000, ...data.map((d) => Math.abs(d.net)));
+  const niceMax = Math.ceil(maxAbs / 1000) * 1000;
   const allPos = data.every((d) => d.net >= 0);
   const color = allPos ? '#10b981' : locked ? '#0ea5e9' : '#6366f1';
 
@@ -166,7 +167,17 @@ function PayoffChart({ payoff, lots = 1, xLabel = 'Settlement Spot', locked = fa
             </defs>
             <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.16)" />
             <XAxis dataKey="x" tick={{ fontSize: 10, fill: 'var(--muted)' }} />
-            <YAxis tick={{ fontSize: 10, fill: 'var(--muted)' }} domain={[-maxAbs * 1.15, maxAbs * 1.15]} tickFormatter={(v) => `₹${Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(1)}k` : v}`} />
+            <YAxis
+              width={48}
+              tick={{ fontSize: 10, fill: 'var(--muted)' }}
+              domain={[-niceMax, niceMax]}
+              ticks={[-niceMax, Math.round(-niceMax / 2), 0, Math.round(niceMax / 2), niceMax]}
+              tickFormatter={(v) => {
+                const n = Math.round(Number(v));
+                if (n === 0) return '₹0';
+                return `${n < 0 ? '-' : ''}₹${Math.abs(n) >= 1000 ? `${(Math.abs(n) / 1000).toFixed(Math.abs(n) % 1000 === 0 ? 0 : 1)}k` : Math.abs(n)}`;
+              }}
+            />
             <Tooltip
               contentStyle={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', borderRadius: 12, fontSize: 11, boxShadow: '0 10px 30px -12px rgba(0,0,0,0.45)' }}
               formatter={(v) => [signed(v), 'Net After Charges']}
@@ -207,7 +218,10 @@ function LegsBox({ legs, qty, lots = 1, onCopy, copied }) {
               <Pill tone={isBuy ? 'green' : 'red'}>{isBuy ? 'BUY' : 'SELL'}</Pill>
               <span className="font-bold t-text truncate">{l.symbol}</span>
             </div>
-            <span className="font-extrabold t-text whitespace-nowrap">₹{num(px, 2)}</span>
+            <span className="font-extrabold t-text whitespace-nowrap">
+              ₹{Number(px || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              <span className="ml-1 text-[9px] font-bold t-muted uppercase">{isBuy ? 'ask' : 'bid'}</span>
+            </span>
           </div>
         );
       })}
@@ -617,8 +631,7 @@ export default function BasisArbPositions() {
                     <div className="space-y-2.5">
                       <LegsBox legs={o.legs} qty={o.lotSize} lots={lots} onCopy={() => handleCopy(o)} copied={copiedId === o.id} />
                       <div className="rounded-xl p-3 text-[11px] t-muted" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
-                        <b>Execution rule:</b> Strictly uses live Kite <b>ask</b> to BUY and <b>bid</b> to SELL.
-                        {isDivWarning(o) ? ' When a near-month stock future trades below fair carry vs next month, check NSE corporate announcements for an upcoming interim dividend before trading.' : ''}
+                        <b>Why two expiries can show the same price:</b> These are real live Kite executable quotes (<b>bid</b> to sell near-month, <b>ask</b> to buy next-month). When M2 ≈ M1 (or cheaper than fair carry), the market is typically pricing in an <b>upcoming interim dividend / corporate action</b> between expiries — verify on NSE before entering!
                       </div>
                     </div>
                     <PayoffChart payoff={o.payoff} lots={lots} xLabel={o.xLabel} locked={o.locked} />
