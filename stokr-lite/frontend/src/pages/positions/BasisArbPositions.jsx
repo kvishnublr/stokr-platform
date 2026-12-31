@@ -1,10 +1,22 @@
-// Positions › Basis & Arb: PURE TRUE NO-ARBITRAGE COMMAND CENTER (NFO + BFO).
-// Zero dividend-trapped stock calendars, zero BOX losers, zero ETF clutter.
-// Live Credit Butterfly, Vertical Width Violation, Locked Conv/Rev, Early-Unwind 75% Recycle Tracker & Zerodha 2026 Taxes.
+// Positions › Basis & Arb: Minimum-Risk / Fixed-or-Extended-Gains Radar (NFO + BFO).
+// 4 Sub-Tabs: Live Radar | Prime Window Log | Open & Recycle | Fixed / Extended.
+// Strictly read-only / paper-only. Live executable bid/ask only. Exact Zerodha 2026 taxes.
 import { Fragment, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, ReferenceLine, CartesianGrid } from 'recharts';
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  BarChart,
+  Bar,
+  Cell,
+  XAxis,
+  YAxis,
+  Tooltip,
+  ReferenceLine,
+  CartesianGrid,
+} from 'recharts';
 import client from '../../api/client';
 import { Empty, Panel, Pill } from '../../components/ui';
 import { inr, num, pnlClass } from '../../lib/format';
@@ -24,8 +36,48 @@ const TYPE_META = {
   CREDIT_BUTTERFLY: { label: 'BUTTERFLY', color: '#10b981', hint: 'Zero futures leg · guaranteed ≥ ₹0 floor' },
   LOCKED_CONV_REV: { label: 'CONV / REV', color: '#0ea5e9', hint: 'Put-Call-Futures parity lock' },
   VERTICAL_WIDTH: { label: 'WIDTH ARB', color: '#8b5cf6', hint: 'Zero futures leg · credit > spread width' },
+  BROKEN_WING_FLY: { label: 'PUT BWB', color: '#06b6d4', hint: 'Zero upside risk · extended tent peak' },
   INDEX_FUT_CALENDAR: { label: 'INDEX CARRY', color: '#f59e0b', hint: 'Cash-settled carry (not risk-free)' },
 };
+
+const BADGE_STYLE = {
+  'BEST ROI': { bg: 'rgba(250,204,21,0.18)', fg: '#facc15', bd: 'rgba(250,204,21,0.45)' },
+  'ZERO FUTURES': { bg: 'rgba(16,185,129,0.16)', fg: '#34d399', bd: 'rgba(16,185,129,0.4)' },
+  'FLOOR ≥ ₹0': { bg: 'rgba(16,185,129,0.2)', fg: '#6ee7b7', bd: 'rgba(16,185,129,0.5)' },
+  'CASH PARK ≥8%': { bg: 'rgba(56,189,248,0.18)', fg: '#7dd3fc', bd: 'rgba(56,189,248,0.42)' },
+  'NO UPSIDE RISK': { bg: 'rgba(6,182,212,0.18)', fg: '#67e8f9', bd: 'rgba(6,182,212,0.42)' },
+  'EXTENDED PEAK': { bg: 'rgba(139,92,246,0.18)', fg: '#c4b5fd', bd: 'rgba(139,92,246,0.42)' },
+  'CASH-SETTLED': { bg: 'rgba(148,163,184,0.14)', fg: '#cbd5e1', bd: 'rgba(148,163,184,0.3)' },
+};
+
+function ShapeSparkline({ shape = 'FLAT', color = '#10b981' }) {
+  return (
+    <svg width="54" height="22" viewBox="0 0 54 22" className="shrink-0" aria-label={`Payoff shape ${shape}`}>
+      <line x1="2" y1="15" x2="52" y2="15" stroke="rgba(148,163,184,0.35)" strokeDasharray="2 2" strokeWidth="1" />
+      {shape === 'FLAT' && (
+        <>
+          <rect x="2" y="6" width="50" height="9" fill={color} fillOpacity="0.14" rx="1" />
+          <path d="M2 6 L52 6" stroke={color} strokeWidth="2.2" strokeLinecap="round" fill="none" />
+        </>
+      )}
+      {shape === 'TENT' && (
+        <>
+          <path d="M2 13 L18 13 L27 3 L36 13 L52 13 L52 15 L2 15 Z" fill={color} fillOpacity="0.18" />
+          <path d="M2 13 L18 13 L27 3 L36 13 L52 13" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        </>
+      )}
+      {shape === 'EXTENDED' && (
+        <>
+          <path d="M2 20 L14 14 L25 3 L34 10 L52 10" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+          <path d="M25 3 L34 10 L52 10 L52 15 L14 15 Z" fill={color} fillOpacity="0.16" />
+        </>
+      )}
+      {shape === 'SLOPE' && (
+        <path d="M2 19 L52 4" stroke={color} strokeWidth="2" strokeLinecap="round" fill="none" />
+      )}
+    </svg>
+  );
+}
 
 function copyOppPlan(opp, lots, taxPct) {
   const qty = Number(opp.lotSize || 1) * lots;
@@ -35,7 +87,7 @@ function copyOppPlan(opp, lots, taxPct) {
   const lines = [
     `${opp.symbol} (${opp.exchange || 'NFO'}) | ${opp.strategy} | ${opp.expiries} | ${lots}L (${qty} qty base)`,
     ...(opp.legs || []).map((l) => {
-      const m = l.qtyMult ? ` ×${l.qtyMult}` : '';
+      const m = l.qtyMult && l.qtyMult > 1 ? ` ×${l.qtyMult}` : '';
       return `${l.action || (l.buy ? 'BUY' : 'SELL')}${m} ${l.symbol} @ ₹${num(l.price ?? l.entry, 2)}`;
     }),
     `Gross: ${signed(Math.round(Number(opp.grossRs || 0) * lots))} | Fees: -${inr(chg)} | After Fees: ${signed(netC)} | After ${taxPct}% Tax: ${signed(netT)}`,
@@ -106,25 +158,26 @@ function TaxBreakdownCard({ tb, lots = 1, taxPct = 20, setTaxPct, estMargin = 0,
   );
 }
 
-function PayoffChart({ payoff, lots = 1, xLabel = 'Expiry Spot', locked = false }) {
+function PayoffChart({ payoff, lots = 1, xLabel = 'Expiry Spot', locked = false, shape = 'FLAT' }) {
   const data = useMemo(() => (payoff || []).map((pt) => ({ x: pt.spot, net: Math.round(Number(pt.net || 0) * lots) })), [payoff, lots]);
   if (!data.length) return <div className="text-xs t-muted p-4">Payoff curve unavailable.</div>;
   const maxAbs = Math.max(1000, ...data.map((d) => Math.abs(d.net)));
   const niceMax = Math.ceil(maxAbs / 1000) * 1000;
   const allPos = data.every((d) => d.net >= 0);
-  const color = allPos ? '#10b981' : locked ? '#0ea5e9' : '#8b5cf6';
+  const color = allPos ? '#10b981' : shape === 'EXTENDED' ? '#06b6d4' : locked ? '#0ea5e9' : '#8b5cf6';
+  const gradId = `ta-grad-${allPos ? 'g' : shape === 'EXTENDED' ? 'c' : 'b'}`;
 
   return (
     <div className="rounded-2xl p-3.5 flex flex-col" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
       <div className="flex items-center justify-between mb-2">
-        <span className="text-xs font-extrabold t-text">{allPos ? 'Free-Roll Expiry Payoff' : locked ? 'Locked Expiry Payoff' : 'Scenario Payoff'}</span>
+        <span className="text-xs font-extrabold t-text">{allPos ? 'Free-Roll Expiry Payoff' : shape === 'EXTENDED' ? 'Extended Peak Payoff' : locked ? 'Locked Expiry Payoff' : 'Scenario Payoff'}</span>
         <Pill tone={allPos ? 'green' : 'accent'}>{allPos ? 'FLOOR ≥ ₹0' : xLabel}</Pill>
       </div>
       <div style={{ width: '100%', height: 210 }}>
         <ResponsiveContainer>
           <AreaChart data={data} margin={{ top: 10, right: 12, left: 2, bottom: 0 }}>
             <defs>
-              <linearGradient id={`ta-grad-${allPos ? 'g' : 'b'}`} x1="0" y1="0" x2="0" y2="1">
+              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
                 <stop offset="5%" stopColor={color} stopOpacity={0.38} />
                 <stop offset="95%" stopColor={color} stopOpacity={0.03} />
               </linearGradient>
@@ -132,7 +185,7 @@ function PayoffChart({ payoff, lots = 1, xLabel = 'Expiry Spot', locked = false 
             <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.16)" />
             <XAxis dataKey="x" tick={{ fontSize: 10, fill: 'var(--muted)' }} />
             <YAxis
-              width={50}
+              width={52}
               tick={{ fontSize: 10, fill: 'var(--muted)' }}
               domain={[-niceMax, niceMax]}
               ticks={[-niceMax, Math.round(-niceMax / 2), 0, Math.round(niceMax / 2), niceMax]}
@@ -148,7 +201,7 @@ function PayoffChart({ payoff, lots = 1, xLabel = 'Expiry Spot', locked = false 
               labelFormatter={(l) => `${xLabel}: ${l}`}
             />
             <ReferenceLine y={0} stroke="rgba(244,63,94,0.65)" strokeDasharray="4 4" />
-            <Area type="monotone" dataKey="net" stroke={color} strokeWidth={2.75} fill={`url(#ta-grad-${allPos ? 'g' : 'b'})`} />
+            <Area type="monotone" dataKey="net" stroke={color} strokeWidth={2.75} fill={`url(#${gradId})`} />
           </AreaChart>
         </ResponsiveContainer>
       </div>
@@ -200,11 +253,48 @@ function LegsBox({ legs, qty, lots = 1, onCopy, copied, isPosition = false }) {
   );
 }
 
+function OppBadges({ badges = [] }) {
+  if (!badges?.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1">
+      {badges.map((b) => {
+        const st = BADGE_STYLE[b] || BADGE_STYLE['CASH-SETTLED'];
+        return (
+          <span key={b} className="text-[9px] font-black px-1.5 py-0.5 rounded-md tracking-wide" style={{ background: st.bg, color: st.fg, border: `1px solid ${st.bd}` }}>
+            {b}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
+function BlueprintDrawer({ o, lots, taxPct, setTaxPct, onCopy, copied, onClose }) {
+  return (
+    <div className="rounded-3xl p-4 md:p-5 space-y-3" style={{ background: 'var(--panel-2)', border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)' }}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-base font-black t-text">{o.symbol} · {o.strategy}</span>
+          <Pill tone={o.locked ? 'green' : 'accent'}>{o.riskNote}</Pill>
+        </div>
+        <button type="button" onClick={onClose} className="text-xs t-muted font-bold cursor-pointer">Close ✕</button>
+      </div>
+      <div className="grid lg:grid-cols-3 gap-3.5">
+        <LegsBox legs={o.legs} qty={o.lotSize} lots={lots} onCopy={() => onCopy(o)} copied={copied} />
+        <PayoffChart payoff={o.payoff} lots={lots} xLabel={o.xLabel} locked={o.locked} shape={o.shape} />
+        <TaxBreakdownCard tb={o.taxBreakdown} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} estMargin={Number(o.estMargin || 0) * lots} days={o.days} title={`Taxes & Return (${lots}L)`} />
+      </div>
+    </div>
+  );
+}
+
 export default function BasisArbPositions() {
   const qc = useQueryClient();
   const admin = role() === 'ADMIN';
+  const [subTab, setSubTab] = useState('live');
   const [expandedPosId, setExpandedPosId] = useState(null);
   const [expandedOppId, setExpandedOppId] = useState(null);
+  const [expandedExtId, setExpandedExtId] = useState(null);
   const [scanFilter, setScanFilter] = useState('OVER1K');
   const [viewMode, setViewMode] = useState('cards');
   const [lots, setLots] = useState(1);
@@ -222,7 +312,7 @@ export default function BasisArbPositions() {
   const openPaperMut = useMutation({
     mutationFn: ({ id, l }) => client.post(`/arbitrage/calendar-paper?id=${encodeURIComponent(id)}&lots=${l}`).then((r) => r.data),
     onSuccess: (res) => {
-      setMsg(res?.ok ? { ok: true, text: `Opened True Arb paper trade: ${res.opened?.symbol} ${res.opened?.strategy} (${res.opened?.lots}L)` } : { ok: false, text: res?.error || 'Could not open' });
+      setMsg(res?.ok ? { ok: true, text: `Opened paper trade: ${res.opened?.symbol} ${res.opened?.strategy} (${res.opened?.lots}L)` } : { ok: false, text: res?.error || 'Could not open' });
       qc.invalidateQueries({ queryKey: ['basis-arb-overview'] });
     },
     onError: (e) => setMsg({ ok: false, text: String(e?.response?.data?.message || e?.message || e) }),
@@ -248,20 +338,26 @@ export default function BasisArbPositions() {
   }
 
   if (q.isLoading) return <Empty>Polling live NFO + BFO depth for True No-Arbitrage violations…</Empty>;
+
   const d = q.data || {};
+  const ms = d.marketState || { code: 'CLOSED', label: 'MARKET STATUS', open: false, prime: false, nextWindow: '—', expiringToday: [], nowIst: '' };
   const mPos = d.mispricingPositions || [];
   const dets = d.detectorStats || [];
   const idx = d.indexBasis || [];
   const scan = d.calendarScan || {};
   const rawOpps = scan.opportunities || [];
   const nearMisses = scan.nearMisses || [];
+  const extendedSetups = scan.extendedSetups || [];
+  const cashParks = scan.cashParks || [];
+  const hourly = d.hourlyHeatmap || [];
+  const primeLog = d.primeLog || [];
   const calPb = d.calendarPaper || {};
   const calOpen = calPb.open || [];
+  const calClosed = calPb.closed || [];
   const convStat = dets.find((x) => x.detector === 'CONVERSION');
   const openMPos = mPos.filter((x) => x.status === 'OPEN');
   const openLocked = openMPos.reduce((a, x) => a + Number(x.entry_net || 0), 0);
   const settledNet = mPos.filter((x) => x.status !== 'OPEN').reduce((a, x) => a + Number(x.exit_net || 0), 0);
-  const bestRecycle = openMPos.reduce((best, p) => Math.max(best, Number(p.recyclePct || 0)), 0);
   const anyRecycleReady = openMPos.some((p) => p.recycleReady);
 
   const calcNetTax = (o) => {
@@ -275,12 +371,45 @@ export default function BasisArbPositions() {
   const widthOver1k = rawOpps.filter((o) => o.type === 'VERTICAL_WIDTH' && calcNetTax(o) >= 1000);
   const idxCarryOver1k = rawOpps.filter((o) => o.type === 'INDEX_FUT_CALENDAR' && calcNetTax(o) >= 1000);
 
+  const bestLocked = lockedOver1k.length ? [...lockedOver1k].sort((a, b) => Number(b.roiPct || 0) - Number(a.roiPct || 0))[0] : null;
+  const bestRoiText = bestLocked ? `${num(bestLocked.roiPct, 2)}%` : '—';
+  const bestRoiSub = bestLocked ? `${num(bestLocked.annNetPct, 1)}%/yr · ${bestLocked.symbol}` : 'No ≥₹1k lock right now';
+
   const filteredOpps = scanFilter === 'OVER1K' ? lockedOver1k
     : scanFilter === 'BUTTERFLY' ? butterflyOver1k
       : scanFilter === 'CONV' ? convOver1k
         : scanFilter === 'WIDTH' ? widthOver1k
           : scanFilter === 'CARRY' ? idxCarryOver1k
             : lockedAll;
+
+  // Hourly heatmap stats
+  const totalFills = hourly.reduce((a, r) => a + Number(r.fills || 0), 0);
+  const primeFills = hourly.filter((r) => Number(r.hour) === 9 || Number(r.hour) === 14).reduce((a, r) => a + Number(r.fills || 0), 0);
+  const primePct = totalFills > 0 ? Math.round((primeFills / totalFills) * 100) : 0;
+  const hourlyChart = hourly.map((r) => ({
+    label: `${String(r.hour).padStart(2, '0')}:00`,
+    hour: Number(r.hour),
+    fills: Number(r.fills || 0),
+    seq_net: Math.round(Number(r.seq_net || 0)),
+    avg_net: Math.round(Number(r.avg_net || 0)),
+    isPrime: Number(r.hour) === 9 || Number(r.hour) === 14,
+  }));
+
+  // Honest market-state hero theme
+  const heroTheme = ms.prime
+    ? {
+        bg: 'radial-gradient(760px 280px at 0% 0%, rgba(16,185,129,0.48), transparent 62%), radial-gradient(620px 260px at 100% 0%, rgba(56,189,248,0.32), transparent 58%), radial-gradient(520px 220px at 50% 100%, rgba(139,92,246,0.2), transparent 65%), linear-gradient(135deg, #041512 0%, #09202e 52%, #06131f 100%)',
+        pillBg: 'rgba(16,185,129,0.22)', pillFg: '#6ee7b7', pillBd: 'rgba(16,185,129,0.5)', dot: '#34d399', pulse: true,
+      }
+    : ms.open
+      ? {
+          bg: 'radial-gradient(720px 260px at 0% 0%, rgba(14,165,233,0.34), transparent 62%), radial-gradient(600px 260px at 100% 0%, rgba(99,102,241,0.28), transparent 58%), linear-gradient(135deg, #06111f 0%, #0b1b32 52%, #091526 100%)',
+          pillBg: 'rgba(56,189,248,0.18)', pillFg: '#7dd3fc', pillBd: 'rgba(56,189,248,0.42)', dot: '#38bdf8', pulse: false,
+        }
+      : {
+          bg: 'radial-gradient(680px 260px at 0% 0%, rgba(71,85,105,0.32), transparent 62%), radial-gradient(580px 240px at 100% 0%, rgba(30,41,59,0.45), transparent 60%), linear-gradient(135deg, #070b14 0%, #0f172a 55%, #090e1a 100%)',
+          pillBg: 'rgba(148,163,184,0.14)', pillFg: '#cbd5e1', pillBd: 'rgba(148,163,184,0.32)', dot: '#94a3b8', pulse: false,
+        };
 
   const handleCopy = (opp) => {
     copyOppPlan(opp, lots, taxPct);
@@ -290,29 +419,36 @@ export default function BasisArbPositions() {
 
   return (
     <div className="space-y-4">
-      {/* Midnight-Emerald Hero Command Center */}
+      {/* Market-State-Aware Glass Hero */}
       <section
         className="rounded-3xl p-5 md:p-7 relative overflow-hidden"
-        style={{
-          color: '#fff',
-          background: 'radial-gradient(720px 260px at 0% 0%, rgba(16,185,129,0.42), transparent 62%), radial-gradient(600px 260px at 100% 0%, rgba(56,189,248,0.28), transparent 58%), radial-gradient(500px 220px at 50% 100%, rgba(139,92,246,0.22), transparent 65%), linear-gradient(135deg, #050d1a 0%, #0b192c 52%, #07131f 100%)',
-          boxShadow: '0 26px 56px -26px rgba(2,6,23,0.82)',
-        }}
+        style={{ color: '#fff', background: heroTheme.bg, boxShadow: '0 26px 56px -26px rgba(2,6,23,0.86)' }}
       >
         <div className="flex flex-wrap items-start justify-between gap-4 relative z-10">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest px-2.5 py-1 rounded-full" style={{ background: 'rgba(16,185,129,0.22)', color: '#6ee7b7', border: '1px solid rgba(16,185,129,0.45)' }}>
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                True No-Arbitrage Engine · NFO + BFO
+              <span
+                className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest px-2.5 py-1 rounded-full"
+                style={{ background: heroTheme.pillBg, color: heroTheme.pillFg, border: `1px solid ${heroTheme.pillBd}` }}
+              >
+                <span className={`w-2 h-2 rounded-full ${heroTheme.pulse ? 'animate-pulse' : ''}`} style={{ background: heroTheme.dot }} />
+                {ms.label}
               </span>
-              <span className="text-[11px]" style={{ color: 'rgba(255,255,255,0.65)' }}>
-                {(scan.indicesScanned || []).join(' · ')} · {scan.scannedPairs || 0} live checks · {scan.scannedAt ? String(scan.scannedAt).replace('T', ' ') : 'now'} IST
+              <span className="text-[11px]" style={{ color: 'rgba(255,255,255,0.68)' }}>
+                {ms.open ? `Next: ${ms.nextWindow}` : `Opens: ${ms.nextWindow}`}
+              </span>
+              {(ms.expiringToday || []).map((ex) => (
+                <span key={ex} className="inline-flex items-center gap-1 text-[10px] font-black px-2.5 py-0.5 rounded-full" style={{ background: 'rgba(250,204,21,0.2)', color: '#fde047', border: '1px solid rgba(250,204,21,0.45)' }}>
+                  ⚡ {ex} Expiry Today
+                </span>
+              ))}
+              <span className="text-[11px]" style={{ color: 'rgba(255,255,255,0.58)' }}>
+                · {scan.scannedPairs || 0} checks · {ms.nowIst || (scan.scannedAt ? String(scan.scannedAt).replace('T', ' ') : '')} IST
               </span>
             </div>
-            <h2 className="text-2xl md:text-3xl font-black tracking-tight">True Arbitrage &amp; Mispricing Radar</h2>
-            <div className="text-xs max-w-2xl" style={{ color: 'rgba(255,255,255,0.70)' }}>
-              Zero dividend-trapped stock calendars · Zero BOX losers · Zero mid-price illusions. Scans strictly <b>executable live bid/ask</b> for <b>Credit Butterflies</b>, <b>Locked Conversions</b> &amp; <b>Width Violations</b> after Zerodha 2026 taxes.
+            <h2 className="text-2xl md:text-3xl font-black tracking-tight">True Arbitrage &amp; Minimum-Risk Radar</h2>
+            <div className="text-xs max-w-2xl" style={{ color: 'rgba(255,255,255,0.72)' }}>
+              Fixed-yield locks &amp; asymmetric capped-risk setups on <b>{(scan.indicesScanned || []).join(' · ') || 'NFO + BFO'}</b>. Strictly executable live <b>ask/bid</b> after Zerodha 2026 fees — zero stock dividend traps, zero BOX losers, zero mid-price illusions.
             </div>
           </div>
 
@@ -334,7 +470,7 @@ export default function BasisArbPositions() {
               onClick={refreshScan}
               disabled={refreshing}
               className="px-4 py-2 rounded-xl text-xs font-black cursor-pointer transition disabled:opacity-60"
-              style={{ background: 'linear-gradient(135deg, #10b981, #06b6d4)', color: '#022c22', boxShadow: '0 8px 22px -8px rgba(16,185,129,0.75)' }}
+              style={{ background: ms.prime ? 'linear-gradient(135deg, #10b981, #06b6d4)' : 'rgba(255,255,255,0.14)', color: ms.prime ? '#022c22' : '#fff', border: ms.prime ? 'none' : '1px solid rgba(255,255,255,0.22)' }}
             >
               {refreshing ? 'Scanning…' : '⟳ Scan Live'}
             </button>
@@ -343,13 +479,13 @@ export default function BasisArbPositions() {
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5 relative z-10">
           {[
-            ['True Locked ≥ ₹1k', lockedOver1k.length, `${lockedAll.length} locked quotes monitored (${lots}L)`, false, lockedOver1k.length > 0 ? '#34d399' : '#e2e8f0'],
+            ['≥ ₹1k Locked Now', lockedOver1k.length, `${lockedAll.length} locked quotes monitored (${lots}L)`, false, lockedOver1k.length > 0 ? '#34d399' : '#e2e8f0'],
             ['Conversion Paper Locked', openLocked + settledNet, `${openMPos.length} open · ${mPos.length - openMPos.length} settled`, true, '#6ee7b7'],
-            ['Early-Unwind Progress', `${num(bestRecycle, 0)}%`, anyRecycleReady ? 'RECYCLE READY (≥75%)' : 'Target ≥75% frees ₹3.4L margin', false, anyRecycleReady ? '#34d399' : '#7dd3fc'],
-            ['Conv Seq-Fill Track', Number(convStat?.seq_net || 0), `${convStat?.seq_filled || 0} seq fills · BOX excluded`, true, '#34d399'],
+            ['Best Margin ROI', bestRoiText, bestRoiSub, false, bestLocked ? '#facc15' : '#94a3b8'],
+            ['Prime Log Caught', primeLog.length, anyRecycleReady ? '♻ Open trade recycle ready' : 'Auto 20s · 09:15 & 14:00 IST', false, primeLog.length > 0 ? '#7dd3fc' : '#cbd5e1'],
           ].map(([k, v, sub, isMoney, col]) => (
             <div key={k} className="rounded-2xl px-4 py-3.5" style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', backdropFilter: 'blur(10px)' }}>
-              <div className="text-[10px] uppercase tracking-wider font-bold" style={{ color: 'rgba(255,255,255,0.6)' }}>{k}</div>
+              <div className="text-[10px] uppercase tracking-wider font-bold" style={{ color: 'rgba(255,255,255,0.62)' }}>{k}</div>
               <div className="text-2xl font-black num mt-0.5" style={{ color: col }}>
                 {isMoney ? <AnimatedNumber value={Number(v || 0)} format={(x) => signed(Math.round(x))} /> : v}
               </div>
@@ -366,281 +502,555 @@ export default function BasisArbPositions() {
         </div>
       )}
 
-      {/* Running TRUE ARBITRAGE Positions with Early-Unwind 75% Recycle Tracker */}
-      <Panel
-        title="Running True Arbitrage Positions (Early-Unwind Recycle ≥ 75%)"
-        right={<Link to="/mispricing" className="text-xs font-bold" style={{ color: 'var(--accent)' }}>Full Mispricing Monitor →</Link>}
-      >
-        <div className="space-y-3">
-          {mPos.map((p) => {
-            const isExp = expandedPosId === p.id;
-            const netT = Math.round(Number(p.entry_net || 0) > 0 ? Number(p.entry_net) * (1 - taxPct / 100) : Number(p.entry_net || 0));
-            const rPct = Math.min(100, Number(p.recyclePct || 0));
-            const isOpen = p.status === 'OPEN';
-            return (
-              <div
-                key={p.id}
-                className="rounded-2xl overflow-hidden transition"
-                style={{
-                  background: 'var(--panel-2)',
-                  border: `1px solid ${p.recycleReady ? 'rgba(16,185,129,0.55)' : 'var(--panel-border)'}`,
-                  borderLeft: `4px solid ${isOpen ? (p.recycleReady ? '#10b981' : '#0ea5e9') : '#64748b'}`,
-                }}
+      {/* 4-Sub-Tab Pill Bar */}
+      <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
+        {[
+          ['live', '⚡ Live Radar', lockedOver1k.length, lockedOver1k.length > 0 ? '#10b981' : null],
+          ['prime', '🔥 Prime Window Log', primeLog.length, primeLog.length > 0 ? '#0ea5e9' : null],
+          ['open', '💼 Open & Recycle', openMPos.length + calOpen.length, anyRecycleReady ? '#10b981' : null],
+          ['extended', '🎯 Fixed / Extended', extendedSetups.length + cashParks.length, extendedSetups.length > 0 ? '#06b6d4' : null],
+        ].map(([key, label, count, dotColor]) => {
+          const active = subTab === key;
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setSubTab(key)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition flex-1 sm:flex-none justify-center"
+              style={active
+                ? { background: 'linear-gradient(135deg, rgba(16,185,129,0.22), rgba(14,165,233,0.18))', color: 'var(--text)', border: '1px solid rgba(16,185,129,0.5)', boxShadow: '0 8px 20px -12px rgba(16,185,129,0.55)' }
+                : { color: 'var(--muted)', border: '1px solid transparent' }}
+            >
+              <span>{label}</span>
+              <span
+                className="text-[10px] font-black px-1.5 py-0.5 rounded-full num"
+                style={{ background: dotColor ? `color-mix(in srgb, ${dotColor} 20%, transparent)` : 'var(--panel-2)', color: dotColor || 'var(--muted)' }}
               >
-                <div className="p-4 cursor-pointer flex flex-wrap items-center justify-between gap-3" onClick={() => setExpandedPosId(isExp ? null : p.id)}>
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-black text-base t-text">{p.detector}</span>
-                      <span className="text-xs font-bold t-muted num">{p.strike} · {p.expiry}</span>
-                      <Pill tone={isOpen ? 'green' : 'muted'}>{p.status}</Pill>
-                      {p.recycleReady && <Pill tone="green">♻ RECYCLE NOW (≥75%)</Pill>}
-                    </div>
-                    <div className="text-[11px] t-muted num">
-                      Entered {p.entry_at} · {p.lots} lots ({Number(p.lots) * Number(p.lot)} qty) · Margin {inr(p.margin)}
-                      {p.exit_reason ? ` · ${p.exit_reason}` : ''}
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-5 num">
-                    {isOpen && (
-                      <div className="w-44">
-                        <div className="flex justify-between text-[10px] mb-1">
-                          <span className="t-muted font-bold">Best Unwind</span>
-                          <span className="font-extrabold" style={{ color: p.recycleReady ? '#10b981' : '#0ea5e9' }}>
-                            {signed(p.best_unwind)} ({num(p.recyclePct, 0)}%)
-                          </span>
-                        </div>
-                        <div className="relative h-2 rounded-full overflow-hidden" style={{ background: 'var(--panel)' }}>
-                          <div className="h-full rounded-full" style={{ width: `${rPct}%`, background: p.recycleReady ? 'linear-gradient(90deg, #10b981, #34d399)' : 'linear-gradient(90deg, #0ea5e9, #6366f1)' }} />
-                          <div className="absolute top-0 bottom-0 w-0.5 bg-white/80" style={{ left: '75%' }} title="75% Early-Unwind Recycle Target" />
-                        </div>
-                      </div>
-                    )}
-                    <div className="text-right">
-                      <div className="text-[9px] uppercase font-bold t-muted">Locked / After {taxPct}%</div>
-                      <div className="text-lg font-black leading-tight">
-                        <span className={pnlClass(p.entry_net)}>{signed(p.entry_net)}</span>
-                        <span className="text-xs t-muted ml-1.5">({signed(netT)})</span>
-                      </div>
-                      {p.exit_net != null && <div className={`text-[10px] font-bold ${pnlClass(p.exit_net)}`}>Settled {signed(p.exit_net)}</div>}
-                    </div>
-                    <span className="text-xs font-bold" style={{ color: 'var(--accent)' }}>{isExp ? '▲' : '▼'}</span>
-                  </div>
-                </div>
-                {isExp && (
-                  <div className="px-4 pb-4 pt-2 border-t grid lg:grid-cols-3 gap-3.5" style={{ borderColor: 'var(--panel-border)' }}>
-                    <LegsBox legs={p.parsedLegs} qty={Number(p.lots) * Number(p.lot)} lots={1} isPosition />
-                    <PayoffChart payoff={p.payoff} lots={1} xLabel="Expiry Settlement Spot" locked />
-                    <TaxBreakdownCard tb={p.taxBreakdown} lots={1} taxPct={taxPct} setTaxPct={setTaxPct} estMargin={Number(p.margin || 0)} title="Entry & Expiry Zerodha Fees" />
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          {calOpen.map((p) => (
-            <div key={p.id} className="rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs num" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)', borderLeft: '4px solid #8b5cf6' }}>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-black text-sm t-text">{p.symbol} · {p.strategy}</span>
-                  <Pill tone="accent">PAPER · {p.lots}L</Pill>
-                </div>
-                <div className="text-[11px] t-muted mt-0.5">{p.expiries} · Entered {p.enteredAt} · Exp. {signed(p.expectedAfterTax)} post-tax</div>
-              </div>
-              <div className="flex items-center gap-3">
-                <span className={`text-lg font-black ${pnlClass(p.unrealizedNet)}`}>{signed(p.unrealizedNet ?? 0)}</span>
-                {admin && (
-                  <button type="button" onClick={() => closePaperMut.mutate(p.id)} className="px-2.5 py-1 rounded-lg font-bold cursor-pointer" style={{ background: 'rgba(244,63,94,0.14)', color: 'var(--red)', border: '1px solid rgba(244,63,94,0.3)' }}>Close @ Live</button>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      </Panel>
+                {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
 
-      {/* True No-Arbitrage Opportunity Scanner (Butterfly + Conv/Rev + Width + Separate Index Carry) */}
-      <Panel
-        title="Live True Arbitrage Scanner (NFO + BFO)"
-        right={(
-          <div className="inline-flex rounded-lg p-0.5 gap-0.5 text-xs" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
-            {[['cards', 'Cards'], ['table', 'Table']].map(([m, l]) => (
-              <button key={m} type="button" onClick={() => setViewMode(m)} className={`px-2.5 py-0.5 rounded text-[11px] font-bold cursor-pointer ${viewMode === m ? 'btn-primary' : 't-muted'}`}>{l}</button>
+      {/* ================= TAB 1: LIVE RADAR ================= */}
+      {subTab === 'live' && (
+        <Panel
+          title="Live True Arbitrage Scanner (NFO + BFO)"
+          right={(
+            <div className="inline-flex rounded-lg p-0.5 gap-0.5 text-xs" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+              {[['cards', 'Cards'], ['table', 'Table']].map(([m, l]) => (
+                <button key={m} type="button" onClick={() => setViewMode(m)} className={`px-2.5 py-0.5 rounded text-[11px] font-bold cursor-pointer ${viewMode === m ? 'btn-primary' : 't-muted'}`}>{l}</button>
+              ))}
+            </div>
+          )}
+        >
+          <div className="flex flex-wrap items-center gap-1.5 mb-3.5 text-xs">
+            {[
+              ['OVER1K', `≥ ₹1k After ${taxPct}% Tax (${lockedOver1k.length})`],
+              ['BUTTERFLY', `Credit Butterfly (${butterflyOver1k.length})`],
+              ['CONV', `Conv / Rev (${convOver1k.length})`],
+              ['WIDTH', `Width Arb (${widthOver1k.length})`],
+              ['CARRY', `Index Carry ≥ ₹1k (${idxCarryOver1k.length})`],
+              ['NEAR_MISS', `Near Misses (${lockedAll.length})`],
+            ].map(([k, lbl]) => (
+              <button key={k} type="button" onClick={() => setScanFilter(k)} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${scanFilter === k ? 'btn-primary' : 'btn-ghost'}`}>{lbl}</button>
             ))}
+            <span className="text-[10px] t-muted ml-auto">Ranked by Capital Velocity (Post-Tax ROI / Margin)</span>
           </div>
-        )}
-      >
-        <div className="flex flex-wrap items-center gap-1.5 mb-3.5 text-xs">
-          {[
-            ['OVER1K', `≥ ₹1k After ${taxPct}% Tax (${lockedOver1k.length})`],
-            ['BUTTERFLY', `Credit Butterfly (${butterflyOver1k.length})`],
-            ['CONV', `Conv / Rev (${convOver1k.length})`],
-            ['WIDTH', `Width Arb (${widthOver1k.length})`],
-            ['CARRY', `Index Carry ≥ ₹1k (${idxCarryOver1k.length})`],
-            ['NEAR_MISS', `Near Misses (${lockedAll.length})`],
-          ].map(([k, lbl]) => (
-            <button key={k} type="button" onClick={() => setScanFilter(k)} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${scanFilter === k ? 'btn-primary' : 'btn-ghost'}`}>{lbl}</button>
-          ))}
-          <span className="text-[10px] t-muted ml-auto">Default strictly shows ONLY ≥ ₹1,000 net after fees &amp; tax</span>
-        </div>
 
-        {/* Honest calm card when 0 true locked violations >= ₹1k right now */}
-        {scanFilter !== 'NEAR_MISS' && filteredOpps.length === 0 && (
-          <div className="rounded-2xl p-5 text-center space-y-3" style={{ background: 'var(--panel-2)', border: '1px dashed var(--panel-border)' }}>
-            <div className="text-base font-black t-text">✓ No Violations ≥ ₹1,000 After Fees &amp; {taxPct}% Tax Right Now</div>
-            <div className="text-xs t-muted max-w-xl mx-auto">
-              Every live strike on {(scan.indicesScanned || []).join(', ')} is currently priced inside Zerodha 2026 fees (minimum filter: <b>+₹1,000</b> net pocketed). Click <b>“Near Misses”</b> to inspect the closest live spreads.
-            </div>
-            {nearMisses.length > 0 && (
-              <div className="grid md:grid-cols-3 gap-2.5 pt-2 text-left">
-                {nearMisses.map((nm) => {
-                  const tm = TYPE_META[nm.type] || TYPE_META.LOCKED_CONV_REV;
-                  return (
-                    <div key={nm.id} className="rounded-xl p-3 text-xs num" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', borderTop: `2px solid ${tm.color}` }}>
-                      <div className="flex justify-between items-center"><span className="font-black t-text">{nm.symbol}</span><Pill tone="muted">{tm.label}</Pill></div>
-                      <div className="text-[10px] t-muted mt-0.5 truncate">{nm.strategy} · {nm.expiries}</div>
-                      <div className="text-[10px] t-muted mt-0.5">Est. Margin: <b className="t-text">{inr(Number(nm.estMargin || 0) * lots)}</b></div>
-                      <div className={`text-sm font-extrabold mt-1 ${pnlClass(nm.netAfterCharges)}`}>{signed(Math.round(Number(nm.netAfterCharges || 0) * lots))} <span className="text-[10px] font-normal t-muted">after fees</span></div>
-                    </div>
-                  );
-                })}
+          {scanFilter !== 'NEAR_MISS' && filteredOpps.length === 0 && (
+            <div className="rounded-2xl p-6 text-center space-y-3" style={{ background: 'var(--panel-2)', border: '1px dashed var(--panel-border)' }}>
+              <div className="text-base font-black t-text">✓ Markets Efficient Right Now — Zero Violations ≥ ₹1,000</div>
+              <div className="text-xs t-muted max-w-xl mx-auto">
+                Every live strike on {(scan.indicesScanned || []).join(', ') || 'NFO/BFO'} is currently priced inside Zerodha 2026 fees after <b>{taxPct}% tax</b>.
+                Check <b>Prime Window Log</b> to see transient spikes captured during <b>09:15–09:59</b> &amp; <b>14:00–15:29 IST</b>.
               </div>
-            )}
-          </div>
-        )}
-
-        {filteredOpps.length > 0 && (viewMode === 'cards' ? (
-          <div className="space-y-3">
-            <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-              {filteredOpps.map((o) => {
-                const isExp = expandedOppId === o.id;
-                const tm = TYPE_META[o.type] || TYPE_META.LOCKED_CONV_REV;
-                const netC = Math.round(Number(o.netAfterCharges || 0) * lots);
-                const netT = Math.round(netC > 0 ? netC * (1 - taxPct / 100) : netC);
-                const profitable = netT >= 1000;
-                return (
-                  <div
-                    key={o.id}
-                    onClick={() => setExpandedOppId(isExp ? null : o.id)}
-                    className="rounded-2xl p-4 space-y-2.5 cursor-pointer stokr-card-lift"
-                    style={{
-                      background: 'var(--panel-2)',
-                      border: `1px solid ${isExp ? tm.color : profitable ? 'rgba(16,185,129,0.55)' : 'var(--panel-border)'}`,
-                      borderTop: `3px solid ${tm.color}`,
-                      boxShadow: profitable ? '0 14px 32px -20px rgba(16,185,129,0.6)' : undefined,
-                    }}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-lg font-black t-text">{o.symbol}</span>
-                          <span className="text-[9px] font-black px-2 py-0.5 rounded-full" style={{ background: `color-mix(in srgb, ${tm.color} 18%, transparent)`, color: tm.color }}>{tm.label}</span>
-                          <span className="text-[9px] font-bold t-muted">{o.exchange}</span>
+              {nearMisses.length > 0 && (
+                <div className="grid md:grid-cols-3 gap-2.5 pt-2 text-left">
+                  {nearMisses.map((nm) => {
+                    const tm = TYPE_META[nm.type] || TYPE_META.LOCKED_CONV_REV;
+                    return (
+                      <div key={nm.id} className="rounded-xl p-3.5 text-xs num space-y-1.5" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', borderTop: `2px solid ${tm.color}` }}>
+                        <div className="flex justify-between items-center gap-2">
+                          <span className="font-black t-text">{nm.symbol}</span>
+                          <ShapeSparkline shape={nm.shape} color={tm.color} />
                         </div>
-                        <div className="text-[11px] font-bold t-muted mt-0.5">{o.strategy}</div>
-                        <div className="text-[10px] t-muted num">{o.expiries} · {o.days}d · qty {o.lotSize * lots}</div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] t-muted truncate">{nm.strategy} · {nm.expiries}</span>
+                          <Pill tone="muted">{tm.label}</Pill>
+                        </div>
+                        <div className="text-[10px] t-muted">Est. Margin: <b className="t-text">{inr(Math.round(Number(nm.estMargin || 0) * lots))}</b></div>
+                        <div className={`text-sm font-extrabold ${pnlClass(nm.netAfterCharges)}`}>
+                          {signed(Math.round(Number(nm.netAfterCharges || 0) * lots))} <span className="text-[10px] font-normal t-muted">after fees</span>
+                        </div>
                       </div>
-                      <div className="text-right">
-                        <div className="text-[9px] uppercase font-bold t-muted">After {taxPct}% Tax</div>
-                        <div className={`text-xl font-black num ${pnlClass(netT)}`}>{signed(netT)}</div>
-                        <div className="text-[10px] t-muted num">Fees −{inr(Math.round(Number(o.chargesRs || 0) * lots))}</div>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 text-[10px] num rounded-xl px-2.5 py-1.5" style={{ background: 'var(--panel)' }}>
-                      <div><span className="t-muted block">Est. Margin ({lots}L)</span><b className="t-text">{inr(Math.round(Number(o.estMargin || 0) * lots))}</b></div>
-                      <div className="text-right"><span className="t-muted block">ROI on Margin</span><b className={pnlClass(netT)}>{Number(o.estMargin) > 0 ? `${num((netT / (Number(o.estMargin) * lots)) * 100, 2)}%` : '—'}</b></div>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--panel-border)' }} onClick={(e) => e.stopPropagation()}>
-                      <button type="button" onClick={() => setExpandedOppId(isExp ? null : o.id)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>
-                        {isExp ? 'Hide Blueprint ▲' : 'Payoff & Taxes ▼'}
-                      </button>
-                      <div className="flex gap-1.5">
-                        <button type="button" onClick={() => handleCopy(o)} className="px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', color: 'var(--text)' }}>{copiedId === o.id ? '✓ Copied' : 'Copy'}</button>
-                        {admin && profitable && (
-                          <button type="button" onClick={() => openPaperMut.mutate({ id: o.id, l: lots })} className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer" style={{ background: 'linear-gradient(135deg, #10b981, #0ea5e9)', color: '#042f2e' }}>+ Paper</button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            {expandedOppId && (() => {
-              const o = filteredOpps.find((x) => x.id === expandedOppId);
-              if (!o) return null;
-              return (
-                <div className="rounded-3xl p-4 md:p-5 space-y-3" style={{ background: 'var(--panel-2)', border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)' }}>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-base font-black t-text">{o.symbol} · {o.strategy}</span>
-                      <Pill tone={o.locked ? 'green' : 'amber'}>{o.riskNote}</Pill>
-                    </div>
-                    <button type="button" onClick={() => setExpandedOppId(null)} className="text-xs t-muted font-bold cursor-pointer">Close ✕</button>
-                  </div>
-                  <div className="grid lg:grid-cols-3 gap-3.5">
-                    <LegsBox legs={o.legs} qty={o.lotSize} lots={lots} onCopy={() => handleCopy(o)} copied={copiedId === o.id} />
-                    <PayoffChart payoff={o.payoff} lots={lots} xLabel={o.xLabel} locked={o.locked} />
-                    <TaxBreakdownCard tb={o.taxBreakdown} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} estMargin={Number(o.estMargin || 0) * lots} days={o.days} title={`Taxes & Return (${lots}L)`} />
-                  </div>
+                    );
+                  })}
                 </div>
-              );
-            })()}
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="table-crystal text-xs">
-              <thead><tr><th>Index</th><th>Type</th><th>Strategy / Expiry</th><th className="text-right">Est. Margin</th><th className="text-right">Gross</th><th className="text-right">Fees</th><th className="text-right">After Fees</th><th className="text-right">After {taxPct}%</th></tr></thead>
-              <tbody>
+              )}
+            </div>
+          )}
+
+          {filteredOpps.length > 0 && (viewMode === 'cards' ? (
+            <div className="space-y-3">
+              <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-3.5">
                 {filteredOpps.map((o) => {
                   const isExp = expandedOppId === o.id;
                   const tm = TYPE_META[o.type] || TYPE_META.LOCKED_CONV_REV;
                   const netC = Math.round(Number(o.netAfterCharges || 0) * lots);
                   const netT = Math.round(netC > 0 ? netC * (1 - taxPct / 100) : netC);
+                  const profitable = netT >= 1000;
+                  const marginL = Math.round(Number(o.estMargin || 0) * lots);
+                  const roiL = marginL > 0 ? (netT / marginL) * 100 : 0;
                   return (
-                    <Fragment key={o.id}>
-                      <tr onClick={() => setExpandedOppId(isExp ? null : o.id)} className="cursor-pointer">
-                        <td className="font-black t-text">{isExp ? '▾ ' : '▸ '}{o.symbol} <span className="text-[9px] t-muted">{o.exchange}</span></td>
-                        <td><span className="text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ background: `color-mix(in srgb, ${tm.color} 16%, transparent)`, color: tm.color }}>{tm.label}</span></td>
-                        <td><div className="font-bold">{o.strategy}</div><div className="text-[10px] t-muted num">{o.expiries}</div></td>
-                        <td className="num text-right t-text font-semibold">{inr(Math.round(Number(o.estMargin || 0) * lots))}</td>
-                        <td className="num text-right">{signed(Math.round(Number(o.grossRs || 0) * lots))}</td>
-                        <td className="num text-right t-red">−{inr(Math.round(Number(o.chargesRs || 0) * lots))}</td>
-                        <td className={`num text-right font-bold ${pnlClass(netC)}`}>{signed(netC)}</td>
-                        <td className={`num text-right font-black ${pnlClass(netT)}`}>{signed(netT)}</td>
-                      </tr>
-                      {isExp && (
-                        <tr><td colSpan={8} style={{ background: 'var(--panel-2)', padding: 12 }}>
-                          <div className="grid lg:grid-cols-3 gap-3">
-                            <LegsBox legs={o.legs} qty={o.lotSize} lots={lots} onCopy={() => handleCopy(o)} copied={copiedId === o.id} />
-                            <PayoffChart payoff={o.payoff} lots={lots} xLabel={o.xLabel} locked={o.locked} />
-                            <TaxBreakdownCard tb={o.taxBreakdown} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} estMargin={Number(o.estMargin || 0) * lots} days={o.days} />
+                    <div
+                      key={o.id}
+                      onClick={() => setExpandedOppId(isExp ? null : o.id)}
+                      className="rounded-2xl p-4 space-y-2.5 cursor-pointer stokr-card-lift"
+                      style={{
+                        background: 'var(--panel-2)',
+                        border: `1px solid ${isExp ? tm.color : profitable ? 'rgba(16,185,129,0.55)' : 'var(--panel-border)'}`,
+                        borderTop: `3px solid ${tm.color}`,
+                        boxShadow: profitable ? '0 14px 32px -20px rgba(16,185,129,0.6)' : undefined,
+                      }}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-lg font-black t-text">{o.symbol}</span>
+                            <span className="text-[9px] font-black px-2 py-0.5 rounded-full" style={{ background: `color-mix(in srgb, ${tm.color} 18%, transparent)`, color: tm.color }}>{tm.label}</span>
+                            <span className="text-[9px] font-bold t-muted">{o.exchange}</span>
                           </div>
-                        </td></tr>
-                      )}
-                    </Fragment>
+                          <div className="text-[11px] font-bold t-muted mt-0.5 truncate">{o.strategy}</div>
+                          <div className="text-[10px] t-muted num">{o.expiries} · {o.days}d · qty {o.lotSize * lots}</div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="text-[9px] uppercase font-bold t-muted">After {taxPct}% Tax</div>
+                          <div className={`text-xl font-black num ${pnlClass(netT)}`}>{signed(netT)}</div>
+                          <div className="text-[10px] t-muted num">Fees −{inr(Math.round(Number(o.chargesRs || 0) * lots))}</div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <OppBadges badges={o.badges} />
+                        <ShapeSparkline shape={o.shape} color={tm.color} />
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 text-[10px] num rounded-xl px-2.5 py-1.5" style={{ background: 'var(--panel)' }}>
+                        <div><span className="t-muted block">Margin ({lots}L)</span><b className="t-text">{inr(marginL)}</b></div>
+                        <div className="text-center"><span className="t-muted block">ROI%</span><b className={pnlClass(netT)}>{marginL > 0 ? `${num(roiL, 2)}%` : '—'}</b></div>
+                        <div className="text-right"><span className="t-muted block">Ann. Gross</span><b className={pnlClass(o.annNetPct)}>{num(o.annNetPct, 1)}%</b></div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--panel-border)' }} onClick={(e) => e.stopPropagation()}>
+                        <button type="button" onClick={() => setExpandedOppId(isExp ? null : o.id)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>
+                          {isExp ? 'Hide Blueprint ▲' : 'Payoff & Taxes ▼'}
+                        </button>
+                        <div className="flex gap-1.5">
+                          <button type="button" onClick={() => handleCopy(o)} className="px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', color: 'var(--text)' }}>{copiedId === o.id ? '✓ Copied' : 'Copy'}</button>
+                          {admin && profitable && (
+                            <button type="button" onClick={() => openPaperMut.mutate({ id: o.id, l: lots })} className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer" style={{ background: 'linear-gradient(135deg, #10b981, #0ea5e9)', color: '#042f2e' }}>+ Paper</button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
-        ))}
-      </Panel>
+              </div>
+              {expandedOppId && (() => {
+                const o = filteredOpps.find((x) => x.id === expandedOppId);
+                return o ? <BlueprintDrawer o={o} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} onCopy={handleCopy} copied={copiedId === o.id} onClose={() => setExpandedOppId(null)} /> : null;
+              })()}
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="table-crystal text-xs">
+                <thead><tr><th>Index</th><th>Type</th><th>Strategy / Expiry</th><th className="text-right">Margin</th><th className="text-right">ROI%</th><th className="text-right">Fees</th><th className="text-right">After Fees</th><th className="text-right">After {taxPct}%</th></tr></thead>
+                <tbody>
+                  {filteredOpps.map((o) => {
+                    const isExp = expandedOppId === o.id;
+                    const tm = TYPE_META[o.type] || TYPE_META.LOCKED_CONV_REV;
+                    const netC = Math.round(Number(o.netAfterCharges || 0) * lots);
+                    const netT = Math.round(netC > 0 ? netC * (1 - taxPct / 100) : netC);
+                    const marginL = Math.round(Number(o.estMargin || 0) * lots);
+                    return (
+                      <Fragment key={o.id}>
+                        <tr onClick={() => setExpandedOppId(isExp ? null : o.id)} className="cursor-pointer">
+                          <td className="font-black t-text">{isExp ? '▾ ' : '▸ '}{o.symbol} <span className="text-[9px] t-muted">{o.exchange}</span></td>
+                          <td><span className="text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ background: `color-mix(in srgb, ${tm.color} 16%, transparent)`, color: tm.color }}>{tm.label}</span></td>
+                          <td><div className="font-bold">{o.strategy}</div><div className="text-[10px] t-muted num">{o.expiries}</div></td>
+                          <td className="num text-right t-text font-semibold">{inr(marginL)}</td>
+                          <td className={`num text-right font-bold ${pnlClass(netT)}`}>{marginL > 0 ? `${num((netT / marginL) * 100, 2)}%` : '—'}</td>
+                          <td className="num text-right t-red">−{inr(Math.round(Number(o.chargesRs || 0) * lots))}</td>
+                          <td className={`num text-right font-bold ${pnlClass(netC)}`}>{signed(netC)}</td>
+                          <td className={`num text-right font-black ${pnlClass(netT)}`}>{signed(netT)}</td>
+                        </tr>
+                        {isExp && (
+                          <tr><td colSpan={8} style={{ background: 'var(--panel-2)', padding: 12 }}>
+                            <BlueprintDrawer o={o} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} onCopy={handleCopy} copied={copiedId === o.id} onClose={() => setExpandedOppId(null)} />
+                          </td></tr>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ))}
+        </Panel>
+      )}
 
-      {/* Compact Live Index Basis Reference Strip */}
-      {idx.length > 0 && (
-        <div className="grid md:grid-cols-2 gap-3.5">
-          {idx.map((r) => {
-            const rich = Number(r.vsFairPts) > 0;
-            return (
-              <div key={r.index} className="rounded-2xl p-4 text-xs num flex items-center justify-between gap-3" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
-                <div>
-                  <div className="font-black text-sm t-text">{r.future} <span className="text-[11px] font-normal t-muted">({r.dte} DTE)</span></div>
-                  <div className="text-[11px] t-muted mt-0.5">Spot ₹{num(r.spot, 2)} · Fut ₹{num(r.futPrice, 2)} · Fair ₹{num(r.fairPrice, 2)}</div>
+      {/* ================= TAB 2: PRIME WINDOW LOG ================= */}
+      {subTab === 'prime' && (
+        <div className="space-y-4">
+          <Panel
+            title="Real Hourly Edge Heatmap (CONVERSION Sequential Fills)"
+            right={<Pill tone="green">{primePct}% fills in 09:00 &amp; 14:00 IST</Pill>}
+          >
+            {hourlyChart.length === 0 ? (
+              <Empty>No hourly fill data recorded yet.</Empty>
+            ) : (
+              <div className="space-y-3">
+                <div style={{ width: '100%', height: 240 }}>
+                  <ResponsiveContainer>
+                    <BarChart data={hourlyChart} margin={{ top: 10, right: 16, left: 6, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.14)" vertical={false} />
+                      <XAxis dataKey="label" tick={{ fontSize: 11, fill: 'var(--muted)' }} />
+                      <YAxis
+                        width={58}
+                        tick={{ fontSize: 10, fill: 'var(--muted)' }}
+                        tickFormatter={(v) => `₹${Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : v}`}
+                      />
+                      <Tooltip
+                        cursor={{ fill: 'rgba(148,163,184,0.08)' }}
+                        contentStyle={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', borderRadius: 12, fontSize: 11 }}
+                        content={({ active, payload }) => {
+                          if (!active || !payload?.length) return null;
+                          const row = payload[0].payload;
+                          return (
+                            <div className="rounded-xl p-2.5 text-xs space-y-1 num" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', boxShadow: '0 10px 28px -12px rgba(0,0,0,0.5)' }}>
+                              <div className="font-black t-text flex items-center gap-2">{row.label} IST {row.isPrime && <Pill tone="green">PRIME</Pill>}</div>
+                              <div>Sequential Fills: <b className="t-text">{row.fills}</b></div>
+                              <div>Total Net: <b className="t-green">{signed(row.seq_net)}</b></div>
+                              <div>Avg / Fill: <b className="t-text">{signed(row.avg_net)}</b></div>
+                            </div>
+                          );
+                        }}
+                      />
+                      <Bar dataKey="seq_net" radius={[8, 8, 0, 0]}>
+                        {hourlyChart.map((row) => (
+                          <Cell key={row.hour} fill={row.isPrime ? '#10b981' : row.hour === 15 ? '#0ea5e9' : '#475569'} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
                 </div>
-                <div className="text-right">
-                  <div className={`font-black ${rich ? 't-green' : 't-amber'}`}>{rich ? `+${num(r.vsFairPts, 1)} pts rich` : `${num(r.vsFairPts, 1)} pts cheap`}</div>
-                  <div className="text-[10px] t-muted">{num(r.estAnnNetPct, 2)}%/yr net vs 7% FD</div>
+                <div className="grid sm:grid-cols-3 gap-2.5 text-xs num">
+                  {hourlyChart.filter((r) => r.fills > 0).sort((a, b) => b.seq_net - a.seq_net).slice(0, 3).map((r, i) => (
+                    <div key={r.hour} className="rounded-xl p-3 flex items-center justify-between" style={{ background: 'var(--panel-2)', border: `1px solid ${r.isPrime ? 'rgba(16,185,129,0.35)' : 'var(--panel-border)'}` }}>
+                      <div>
+                        <div className="text-[10px] t-muted font-bold">#{i + 1} Peak Hour</div>
+                        <div className="font-black t-text">{r.label} IST</div>
+                        <div className="text-[10px] t-muted">{r.fills} fills · avg {signed(r.avg_net)}</div>
+                      </div>
+                      <div className="text-base font-black t-green">{signed(r.seq_net)}</div>
+                    </div>
+                  ))}
                 </div>
               </div>
-            );
-          })}
+            )}
+          </Panel>
+
+          <Panel
+            title="Auto-Captured Prime Window Log (≥ ₹1,000 Locked)"
+            right={<span className="text-[11px] t-muted">Polled every 20s · 09:15–09:59 &amp; 14:00–15:29 IST</span>}
+          >
+            {primeLog.length === 0 ? (
+              <div className="rounded-2xl p-5 text-center text-xs t-muted space-y-1" style={{ background: 'var(--panel-2)', border: '1px dashed var(--panel-border)' }}>
+                <div className="font-black t-text text-sm">Auto-Capture Armed &amp; Waiting</div>
+                <div>Every Mon–Fri during <b>09:15–09:59</b> and <b>14:00–15:29 IST</b>, any locked setup ≥ <b>₹1,000</b> post-tax is deduped and persisted here with its peak net, ROI% and exact legs.</div>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="table-crystal text-xs">
+                  <thead><tr><th>First Seen</th><th>Last Seen</th><th className="text-center">Hits</th><th>Index / Type</th><th>Strategy / Expiry</th><th className="text-right">Margin</th><th className="text-right">ROI%</th><th className="text-right">Peak Net</th></tr></thead>
+                  <tbody>
+                    {primeLog.map((r, i) => {
+                      const tm = TYPE_META[r.type] || TYPE_META.LOCKED_CONV_REV;
+                      return (
+                        <tr key={`${r.oppId}-${i}`}>
+                          <td className="num t-muted whitespace-nowrap">{r.firstSeen}</td>
+                          <td className="num t-muted whitespace-nowrap">{r.lastSeen}</td>
+                          <td className="num text-center font-black t-text">{r.seenCount}×</td>
+                          <td><span className="font-black t-text">{r.symbol}</span> <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full ml-1" style={{ background: `color-mix(in srgb, ${tm.color} 18%, transparent)`, color: tm.color }}>{tm.label}</span></td>
+                          <td><div className="font-bold t-text">{r.strategy}</div><div className="text-[10px] t-muted num">{r.expiries}</div></td>
+                          <td className="num text-right t-text">{inr(r.estMargin)}</td>
+                          <td className="num text-right font-bold t-green">{num(r.roiPct, 2)}%</td>
+                          <td className="num text-right font-black t-green">{signed(r.bestNetAfterTax)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Panel>
+        </div>
+      )}
+
+      {/* ================= TAB 3: OPEN & RECYCLE ================= */}
+      {subTab === 'open' && (
+        <Panel
+          title="Running & Settled Arbitrage Positions (Early-Unwind Recycle ≥ 75%)"
+          right={<Link to="/mispricing" className="text-xs font-bold" style={{ color: 'var(--accent)' }}>Full Mispricing Monitor →</Link>}
+        >
+          <div className="space-y-3">
+            {mPos.length === 0 && calOpen.length === 0 && calClosed.length === 0 && (
+              <Empty>No open or settled arbitrage positions yet.</Empty>
+            )}
+            {mPos.map((p) => {
+              const isExp = expandedPosId === p.id;
+              const netT = Math.round(Number(p.entry_net || 0) > 0 ? Number(p.entry_net) * (1 - taxPct / 100) : Number(p.entry_net || 0));
+              const rPct = Math.min(100, Number(p.recyclePct || 0));
+              const isOpen = p.status === 'OPEN';
+              return (
+                <div
+                  key={p.id}
+                  className="rounded-2xl overflow-hidden transition"
+                  style={{
+                    background: 'var(--panel-2)',
+                    border: `1px solid ${p.recycleReady ? 'rgba(16,185,129,0.55)' : 'var(--panel-border)'}`,
+                    borderLeft: `4px solid ${isOpen ? (p.recycleReady ? '#10b981' : '#0ea5e9') : '#64748b'}`,
+                  }}
+                >
+                  <div className="p-4 cursor-pointer flex flex-wrap items-center justify-between gap-3" onClick={() => setExpandedPosId(isExp ? null : p.id)}>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-black text-base t-text">{p.detector}</span>
+                        <span className="text-xs font-bold t-muted num">{p.strike} · {p.expiry}</span>
+                        <Pill tone={isOpen ? 'green' : 'muted'}>{p.status}</Pill>
+                        {isOpen && p.daysLeft != null && <Pill tone="accent">{p.daysLeft}d left</Pill>}
+                        {p.recycleReady && <Pill tone="green">♻ RECYCLE NOW (≥75%)</Pill>}
+                      </div>
+                      <div className="text-[11px] t-muted num">
+                        Entered {p.entry_at} · {p.lots} lots ({Number(p.lots) * Number(p.lot)} qty) · Margin {inr(p.margin)}
+                        {p.exit_reason ? ` · ${p.exit_reason}` : ''}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-5 num">
+                      {isOpen && (
+                        <div className="w-56 space-y-1">
+                          <div className="flex justify-between text-[10px]">
+                            <span className="t-muted font-bold">Live Unwind</span>
+                            <span className={`font-extrabold ${p.currentUnwindNet != null ? pnlClass(p.currentUnwindNet) : 't-muted'}`}>
+                              {p.currentUnwindNet != null ? signed(p.currentUnwindNet) : '—'}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-[10px]">
+                            <span className="t-muted">Best Seen · Target {inr(p.recycleTargetRs)}</span>
+                            <span className="font-bold" style={{ color: p.recycleReady ? '#10b981' : '#0ea5e9' }}>
+                              {signed(p.best_unwind)} ({num(p.recyclePct, 0)}%)
+                            </span>
+                          </div>
+                          <div className="relative h-2 rounded-full overflow-hidden" style={{ background: 'var(--panel)' }}>
+                            <div className="h-full rounded-full" style={{ width: `${rPct}%`, background: p.recycleReady ? 'linear-gradient(90deg, #10b981, #34d399)' : 'linear-gradient(90deg, #0ea5e9, #6366f1)' }} />
+                            <div className="absolute top-0 bottom-0 w-0.5 bg-white/80" style={{ left: '75%' }} title="75% Early-Unwind Recycle Target" />
+                          </div>
+                        </div>
+                      )}
+                      <div className="text-right">
+                        <div className="text-[9px] uppercase font-bold t-muted">Locked / After {taxPct}%</div>
+                        <div className="text-lg font-black leading-tight">
+                          <span className={pnlClass(p.entry_net)}>{signed(p.entry_net)}</span>
+                          <span className="text-xs t-muted ml-1.5">({signed(netT)})</span>
+                        </div>
+                        {p.exit_net != null && <div className={`text-[10px] font-bold ${pnlClass(p.exit_net)}`}>Settled {signed(p.exit_net)}</div>}
+                      </div>
+                      <span className="text-xs font-bold" style={{ color: 'var(--accent)' }}>{isExp ? '▲' : '▼'}</span>
+                    </div>
+                  </div>
+                  {isExp && (
+                    <div className="px-4 pb-4 pt-2 border-t grid lg:grid-cols-3 gap-3.5" style={{ borderColor: 'var(--panel-border)' }}>
+                      <LegsBox legs={p.parsedLegs} qty={Number(p.lots) * Number(p.lot)} lots={1} isPosition />
+                      <PayoffChart payoff={p.payoff} lots={1} xLabel="Expiry Settlement Spot" locked shape="FLAT" />
+                      <TaxBreakdownCard tb={p.taxBreakdown} lots={1} taxPct={taxPct} setTaxPct={setTaxPct} estMargin={Number(p.margin || 0)} days={Number(p.daysLeft || 0)} title="Entry & Expiry Zerodha Fees" />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {calOpen.map((p) => (
+              <div key={p.id} className="rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs num" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)', borderLeft: '4px solid #8b5cf6' }}>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-black text-sm t-text">{p.symbol} · {p.strategy}</span>
+                    <Pill tone="accent">PAPER · {p.lots}L</Pill>
+                  </div>
+                  <div className="text-[11px] t-muted mt-0.5">{p.expiries} · Entered {p.enteredAt} · Margin {inr(p.estMargin)} · Exp. {signed(p.expectedAfterTax)} post-tax</div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className={`text-lg font-black ${pnlClass(p.unrealizedNet)}`}>{signed(p.unrealizedNet ?? 0)}</span>
+                  {admin && (
+                    <button type="button" onClick={() => closePaperMut.mutate(p.id)} className="px-2.5 py-1 rounded-lg font-bold cursor-pointer" style={{ background: 'rgba(244,63,94,0.14)', color: 'var(--red)', border: '1px solid rgba(244,63,94,0.3)' }}>Close @ Live</button>
+                  )}
+                </div>
+              </div>
+            ))}
+
+            {calClosed.length > 0 && (
+              <div className="pt-2">
+                <div className="text-[11px] font-black uppercase tracking-wider t-muted mb-2">Closed Arbitrage Paper Trades ({calClosed.length})</div>
+                <div className="grid md:grid-cols-2 gap-2.5">
+                  {calClosed.slice(0, 8).map((p) => (
+                    <div key={p.id} className="rounded-xl p-3 text-xs num flex items-center justify-between" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
+                      <div>
+                        <div className="font-bold t-text">{p.symbol} · {p.strategy} ({p.lots}L)</div>
+                        <div className="text-[10px] t-muted">{p.enteredAt} → {p.closedAt}</div>
+                      </div>
+                      <span className={`text-sm font-black ${pnlClass(p.netRs)}`}>{signed(p.netRs)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </Panel>
+      )}
+
+      {/* ================= TAB 4: FIXED / EXTENDED ================= */}
+      {subTab === 'extended' && (
+        <div className="space-y-4">
+          <Panel
+            title="Asymmetric Broken-Wing Put Butterflies (Fixed Credit + Extended Peak)"
+            right={<Pill tone="accent">Zero Upside Risk · Capped Downside</Pill>}
+          >
+            {extendedSetups.length === 0 ? (
+              <Empty>No net-credit Put BWB setups available at live executable bid/ask right now.</Empty>
+            ) : (
+              <div className="space-y-3">
+                <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                  {extendedSetups.map((o) => {
+                    const isExp = expandedExtId === o.id;
+                    const creditT = Math.round(calcNetTax(o));
+                    const peakL = Math.round(Number(o.peakProfitRs || 0) * lots);
+                    const downL = Math.round(Number(o.maxDownsideRs || 0) * lots);
+                    const marginL = Math.round(Number(o.estMargin || 0) * lots);
+                    return (
+                      <div
+                        key={o.id}
+                        onClick={() => setExpandedExtId(isExp ? null : o.id)}
+                        className="rounded-2xl p-4 space-y-2.5 cursor-pointer stokr-card-lift"
+                        style={{ background: 'var(--panel-2)', border: `1px solid ${isExp ? '#06b6d4' : 'var(--panel-border)'}`, borderTop: '3px solid #06b6d4' }}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-lg font-black t-text">{o.symbol}</span>
+                              <span className="text-[9px] font-black px-2 py-0.5 rounded-full" style={{ background: 'rgba(6,182,212,0.18)', color: '#67e8f9' }}>PUT BWB</span>
+                              <span className="text-[9px] font-bold t-muted">{o.exchange}</span>
+                            </div>
+                            <div className="text-[11px] font-bold t-muted mt-0.5 truncate">{o.strategy}</div>
+                            <div className="text-[10px] t-muted num">{o.expiries} · {o.days}d · qty {o.lotSize * lots}</div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-[9px] uppercase font-bold t-muted">Safe Credit ({taxPct}%)</div>
+                            <div className={`text-lg font-black num ${pnlClass(creditT)}`}>{signed(creditT)}</div>
+                            <div className="text-[10px] font-bold text-cyan-400 num">Peak +{inr(peakL)}</div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2">
+                          <OppBadges badges={o.badges} />
+                          <ShapeSparkline shape="EXTENDED" color="#06b6d4" />
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 text-[10px] num rounded-xl px-2.5 py-1.5" style={{ background: 'var(--panel)' }}>
+                          <div><span className="t-muted block">Margin</span><b className="t-text">{inr(marginL)}</b></div>
+                          <div className="text-center"><span className="t-muted block">Peak Tent</span><b className="t-green">+{inr(peakL)}</b></div>
+                          <div className="text-right"><span className="t-muted block">Max Risk</span><b className={pnlClass(downL)}>{signed(downL)}</b></div>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--panel-border)' }} onClick={(e) => e.stopPropagation()}>
+                          <button type="button" onClick={() => setExpandedExtId(isExp ? null : o.id)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>
+                            {isExp ? 'Hide Blueprint ▲' : 'Payoff & Taxes ▼'}
+                          </button>
+                          <div className="flex gap-1.5">
+                            <button type="button" onClick={() => handleCopy(o)} className="px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', color: 'var(--text)' }}>{copiedId === o.id ? '✓ Copied' : 'Copy'}</button>
+                            {admin && (
+                              <button type="button" onClick={() => openPaperMut.mutate({ id: o.id, l: lots })} className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer" style={{ background: 'linear-gradient(135deg, #06b6d4, #6366f1)', color: '#fff' }}>+ Paper</button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {expandedExtId && (() => {
+                  const o = extendedSetups.find((x) => x.id === expandedExtId);
+                  return o ? <BlueprintDrawer o={o} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} onCopy={handleCopy} copied={copiedId === o.id} onClose={() => setExpandedExtId(null)} /> : null;
+                })()}
+              </div>
+            )}
+          </Panel>
+
+          <Panel
+            title="Cash-Park Locks Yielding ≥ 8.0%/yr vs 7% FD"
+            right={<Pill tone="green">{cashParks.length} active</Pill>}
+          >
+            {cashParks.length === 0 ? (
+              <Empty>No locked zero-risk quotes currently yield ≥ 8.0%/yr annualized after Zerodha 2026 fees.</Empty>
+            ) : (
+              <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {cashParks.map((c) => (
+                  <div key={c.id} className="rounded-2xl p-3.5 text-xs num space-y-1.5" style={{ background: 'var(--panel-2)', border: '1px solid rgba(16,185,129,0.4)' }}>
+                    <div className="flex items-center justify-between">
+                      <span className="font-black text-sm t-text">{c.symbol}</span>
+                      <Pill tone="green">{num(c.annNetPct, 1)}%/yr</Pill>
+                    </div>
+                    <div className="text-[10px] t-muted">{c.strategy} · {c.expiries} ({c.days}d)</div>
+                    <div className="flex justify-between pt-1 border-t" style={{ borderColor: 'var(--panel-border)' }}>
+                      <span className="t-muted">Net ({lots}L)</span>
+                      <span className="font-black t-green">{signed(Math.round(Number(c.netAfterCharges || 0) * lots))}</span>
+                    </div>
+                    <div className="flex justify-between text-[10px] t-muted">
+                      <span>Margin: {inr(Math.round(Number(c.estMargin || 0) * lots))}</span>
+                      <span>+{num(Number(c.annNetPct || 0) - 7, 1)}% over FD</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+
+          {idx.length > 0 && (
+            <div className="grid md:grid-cols-2 gap-3.5">
+              {idx.map((r) => {
+                const rich = Number(r.vsFairPts) > 0;
+                const pctBar = Math.max(4, Math.min(96, 50 + (Number(r.vsFairPts || 0) / 100) * 40));
+                return (
+                  <div key={r.index} className="rounded-2xl p-4 text-xs num space-y-2.5" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-black text-sm t-text">{r.future} <span className="text-[11px] font-normal t-muted">({r.dte} DTE)</span></div>
+                        <div className="text-[11px] t-muted mt-0.5">Spot ₹{num(r.spot, 2)} · Fut ₹{num(r.futPrice, 2)} · Fair ₹{num(r.fairPrice, 2)}</div>
+                      </div>
+                      <div className="text-right">
+                        <div className={`font-black ${rich ? 't-green' : 't-amber'}`}>{rich ? `+${num(r.vsFairPts, 1)} pts rich` : `${num(r.vsFairPts, 1)} pts cheap`}</div>
+                        <div className="text-[10px] t-muted">{num(r.estAnnNetPct, 2)}%/yr net vs 7% FD</div>
+                      </div>
+                    </div>
+                    <div className="relative h-2 rounded-full" style={{ background: 'var(--panel-2)' }}>
+                      <div className="absolute top-0 bottom-0 left-1/2 w-0.5 bg-white/60" title="Fair Value" />
+                      <div className="absolute top-1/2 -translate-y-1/2 w-3 h-3 rounded-full" style={{ left: `calc(${pctBar}% - 6px)`, background: rich ? '#10b981' : '#f59e0b', boxShadow: '0 0 10px rgba(16,185,129,0.5)' }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

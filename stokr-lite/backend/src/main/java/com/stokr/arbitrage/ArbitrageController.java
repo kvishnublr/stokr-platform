@@ -83,6 +83,9 @@ public class ArbitrageController {
         out.put("runningSummary", calendarArb.runningSummary());
         out.put("calendarScan", calendarArb.scan(refresh));
         out.put("calendarPaper", calendarArb.calendarPaperBook());
+        out.put("hourlyHeatmap", calendarArb.hourlyHeatmap());
+        out.put("primeLog", calendarArb.primeLog());
+        out.put("marketState", calendarArb.marketState());
 
         // 2. Detector track record (real tick-level paper/sim ledger)
         List<Map<String, Object>> detStats = jdbc.queryForList("""
