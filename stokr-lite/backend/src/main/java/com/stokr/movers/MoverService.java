@@ -303,7 +303,8 @@ public class MoverService {
                             + "FROM nse_delivery_data n "
                             + "WHERE n.trade_date >= ? "
                             + "AND ('NSE:' || n.symbol) IN (SELECT DISTINCT symbol FROM market_bars WHERE timeframe='day' AND symbol LIKE 'NSE:%') "
-                            + "ON CONFLICT (symbol, timeframe, ts) DO NOTHING",
+                            + "ON CONFLICT (symbol, timeframe, ts) DO UPDATE SET "
+                            + "open=EXCLUDED.open, high=EXCLUDED.high, low=EXCLUDED.low, close=EXCLUDED.close, volume=EXCLUDED.volume",
                     Date.valueOf(from));
             if (n > 0) log.info("Synced {} daily NSE:* bars from nse_delivery_data (since {})", n, from);
             return n;
@@ -1084,7 +1085,7 @@ public class MoverService {
                         int side = ((Number) t.get("side")).intValue();
                         int qty = ((Number) t.get("qty")).intValue();
                         double entry = ((Number) t.get("entry")).doubleValue();
-                        double mark = side > 0 ? (q.bid() > 0 ? q.bid() : q.ltp()) : (q.ask() > 0 ? q.ask() : q.ltp());
+                        double mark = safeMarkPrice(q, side);
                         double chargesEst = ("POSITIONAL".equals(t.get("horizon")) || "CORE_ENS".equals(t.get("horizon")))
                                 ? MoverMath.cncOrderCost(true, entry, qty) + MoverMath.cncOrderCost(false, mark, qty)
                                 : MoverMath.misOrderCost(side > 0, entry, qty) + MoverMath.misOrderCost(side < 0, mark, qty);
@@ -1294,6 +1295,14 @@ public class MoverService {
 
     private static double quotePrice(KiteQuoteClient.Raw q, double fallback) {
         return (q != null && q.ltp() > 0) ? q.ltp() : fallback;
+    }
+
+    /** Guard against crossed/wide pre-open order books (e.g. +10% bids before 09:15 IST). */
+    private static double safeMarkPrice(KiteQuoteClient.Raw q, int side) {
+        double ltp = q.ltp();
+        boolean bookOk = q.bid() > 0 && q.ask() > q.bid() && ltp > 0 && (q.ask() - q.bid()) / ltp <= 0.02;
+        if (!bookOk) return ltp;
+        return side > 0 ? q.bid() : q.ask();
     }
 
     private static String skipReason(MoverBacktest.Rules r, double absGapSigma, double absExcess, double rvol,
