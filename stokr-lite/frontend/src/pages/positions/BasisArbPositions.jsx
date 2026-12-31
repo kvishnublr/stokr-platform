@@ -194,7 +194,7 @@ export default function BasisArbPositions() {
   const admin = role() === 'ADMIN';
   const [expandedPosId, setExpandedPosId] = useState(null);
   const [expandedOppId, setExpandedOppId] = useState(null);
-  const [scanFilter, setScanFilter] = useState('TRUE_LOCKED');
+  const [scanFilter, setScanFilter] = useState('OVER1K');
   const [viewMode, setViewMode] = useState('cards');
   const [lots, setLots] = useState(1);
   const [taxPct, setTaxPct] = useState(20);
@@ -259,17 +259,17 @@ export default function BasisArbPositions() {
   };
   const lockedAll = rawOpps.filter((o) => o.locked);
   const lockedOver1k = lockedAll.filter((o) => calcNetTax(o) >= 1000);
-  const butterflyAll = rawOpps.filter((o) => o.type === 'CREDIT_BUTTERFLY');
-  const convAll = rawOpps.filter((o) => o.type === 'LOCKED_CONV_REV');
-  const widthAll = rawOpps.filter((o) => o.type === 'VERTICAL_WIDTH');
-  const idxCarryAll = rawOpps.filter((o) => o.type === 'INDEX_FUT_CALENDAR');
+  const butterflyOver1k = rawOpps.filter((o) => o.type === 'CREDIT_BUTTERFLY' && calcNetTax(o) >= 1000);
+  const convOver1k = rawOpps.filter((o) => o.type === 'LOCKED_CONV_REV' && calcNetTax(o) >= 1000);
+  const widthOver1k = rawOpps.filter((o) => o.type === 'VERTICAL_WIDTH' && calcNetTax(o) >= 1000);
+  const idxCarryOver1k = rawOpps.filter((o) => o.type === 'INDEX_FUT_CALENDAR' && calcNetTax(o) >= 1000);
 
   const filteredOpps = scanFilter === 'OVER1K' ? lockedOver1k
-    : scanFilter === 'TRUE_LOCKED' ? lockedAll
-      : scanFilter === 'BUTTERFLY' ? butterflyAll
-        : scanFilter === 'CONV' ? convAll
-          : scanFilter === 'WIDTH' ? widthAll
-            : idxCarryAll;
+    : scanFilter === 'BUTTERFLY' ? butterflyOver1k
+      : scanFilter === 'CONV' ? convOver1k
+        : scanFilter === 'WIDTH' ? widthOver1k
+          : scanFilter === 'CARRY' ? idxCarryOver1k
+            : lockedAll;
 
   const handleCopy = (opp) => {
     copyOppPlan(opp, lots, taxPct);
@@ -458,24 +458,24 @@ export default function BasisArbPositions() {
       >
         <div className="flex flex-wrap items-center gap-1.5 mb-3.5 text-xs">
           {[
-            ['TRUE_LOCKED', `True Locked (${lockedAll.length})`],
             ['OVER1K', `≥ ₹1k After ${taxPct}% Tax (${lockedOver1k.length})`],
-            ['BUTTERFLY', `Credit Butterfly (${butterflyAll.length})`],
-            ['CONV', `Conv / Rev (${convAll.length})`],
-            ['WIDTH', `Width Violation (${widthAll.length})`],
-            ['CARRY', `Index Carry (${idxCarryAll.length})`],
+            ['BUTTERFLY', `Credit Butterfly (${butterflyOver1k.length})`],
+            ['CONV', `Conv / Rev (${convOver1k.length})`],
+            ['WIDTH', `Width Arb (${widthOver1k.length})`],
+            ['CARRY', `Index Carry ≥ ₹1k (${idxCarryOver1k.length})`],
+            ['NEAR_MISS', `Near Misses (${lockedAll.length})`],
           ].map(([k, lbl]) => (
             <button key={k} type="button" onClick={() => setScanFilter(k)} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${scanFilter === k ? 'btn-primary' : 'btn-ghost'}`}>{lbl}</button>
           ))}
-          <span className="text-[10px] t-muted ml-auto">Quarantined: {scan.quarantinedStockCalendars || 20} dividend-risk stock calendars hidden</span>
+          <span className="text-[10px] t-muted ml-auto">Default strictly shows ONLY ≥ ₹1,000 net after fees &amp; tax</span>
         </div>
 
         {/* Honest calm card when 0 true locked violations >= ₹1k right now */}
-        {scanFilter === 'OVER1K' && lockedOver1k.length === 0 && (
+        {scanFilter !== 'NEAR_MISS' && filteredOpps.length === 0 && (
           <div className="rounded-2xl p-5 text-center space-y-3" style={{ background: 'var(--panel-2)', border: '1px dashed var(--panel-border)' }}>
-            <div className="text-base font-black t-text">✓ Markets Are Efficient Right Now (0 True Violations ≥ ₹1,000)</div>
+            <div className="text-base font-black t-text">✓ No Violations ≥ ₹1,000 After Fees &amp; {taxPct}% Tax Right Now</div>
             <div className="text-xs t-muted max-w-xl mx-auto">
-              Every live strike on {(scan.indicesScanned || []).join(', ')} is priced inside Zerodha 2026 round-trip fees. True free-money locks spike during sharp volatility moves and <b>14:00–15:25 IST expiry-day windows</b>.
+              Every live strike on {(scan.indicesScanned || []).join(', ')} is currently priced inside Zerodha 2026 fees (minimum filter: <b>+₹1,000</b> net pocketed). Click <b>“Near Misses”</b> to inspect the closest live spreads.
             </div>
             {nearMisses.length > 0 && (
               <div className="grid md:grid-cols-3 gap-2.5 pt-2 text-left">
@@ -485,6 +485,7 @@ export default function BasisArbPositions() {
                     <div key={nm.id} className="rounded-xl p-3 text-xs num" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', borderTop: `2px solid ${tm.color}` }}>
                       <div className="flex justify-between items-center"><span className="font-black t-text">{nm.symbol}</span><Pill tone="muted">{tm.label}</Pill></div>
                       <div className="text-[10px] t-muted mt-0.5 truncate">{nm.strategy} · {nm.expiries}</div>
+                      <div className="text-[10px] t-muted mt-0.5">Est. Margin: <b className="t-text">{inr(Number(nm.estMargin || 0) * lots)}</b></div>
                       <div className={`text-sm font-extrabold mt-1 ${pnlClass(nm.netAfterCharges)}`}>{signed(Math.round(Number(nm.netAfterCharges || 0) * lots))} <span className="text-[10px] font-normal t-muted">after fees</span></div>
                     </div>
                   );
@@ -531,6 +532,10 @@ export default function BasisArbPositions() {
                         <div className="text-[10px] t-muted num">Fees −{inr(Math.round(Number(o.chargesRs || 0) * lots))}</div>
                       </div>
                     </div>
+                    <div className="grid grid-cols-2 gap-2 text-[10px] num rounded-xl px-2.5 py-1.5" style={{ background: 'var(--panel)' }}>
+                      <div><span className="t-muted block">Est. Margin ({lots}L)</span><b className="t-text">{inr(Math.round(Number(o.estMargin || 0) * lots))}</b></div>
+                      <div className="text-right"><span className="t-muted block">ROI on Margin</span><b className={pnlClass(netT)}>{Number(o.estMargin) > 0 ? `${num((netT / (Number(o.estMargin) * lots)) * 100, 2)}%` : '—'}</b></div>
+                    </div>
                     <div className="flex items-center justify-between gap-2 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--panel-border)' }} onClick={(e) => e.stopPropagation()}>
                       <button type="button" onClick={() => setExpandedOppId(isExp ? null : o.id)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>
                         {isExp ? 'Hide Blueprint ▲' : 'Payoff & Taxes ▼'}
@@ -570,7 +575,7 @@ export default function BasisArbPositions() {
         ) : (
           <div className="overflow-x-auto">
             <table className="table-crystal text-xs">
-              <thead><tr><th>Index</th><th>Type</th><th>Strategy / Expiry</th><th className="text-right">Gross</th><th className="text-right">Fees</th><th className="text-right">After Fees</th><th className="text-right">After {taxPct}%</th></tr></thead>
+              <thead><tr><th>Index</th><th>Type</th><th>Strategy / Expiry</th><th className="text-right">Est. Margin</th><th className="text-right">Gross</th><th className="text-right">Fees</th><th className="text-right">After Fees</th><th className="text-right">After {taxPct}%</th></tr></thead>
               <tbody>
                 {filteredOpps.map((o) => {
                   const isExp = expandedOppId === o.id;
@@ -583,13 +588,14 @@ export default function BasisArbPositions() {
                         <td className="font-black t-text">{isExp ? '▾ ' : '▸ '}{o.symbol} <span className="text-[9px] t-muted">{o.exchange}</span></td>
                         <td><span className="text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ background: `color-mix(in srgb, ${tm.color} 16%, transparent)`, color: tm.color }}>{tm.label}</span></td>
                         <td><div className="font-bold">{o.strategy}</div><div className="text-[10px] t-muted num">{o.expiries}</div></td>
+                        <td className="num text-right t-text font-semibold">{inr(Math.round(Number(o.estMargin || 0) * lots))}</td>
                         <td className="num text-right">{signed(Math.round(Number(o.grossRs || 0) * lots))}</td>
                         <td className="num text-right t-red">−{inr(Math.round(Number(o.chargesRs || 0) * lots))}</td>
                         <td className={`num text-right font-bold ${pnlClass(netC)}`}>{signed(netC)}</td>
                         <td className={`num text-right font-black ${pnlClass(netT)}`}>{signed(netT)}</td>
                       </tr>
                       {isExp && (
-                        <tr><td colSpan={7} style={{ background: 'var(--panel-2)', padding: 12 }}>
+                        <tr><td colSpan={8} style={{ background: 'var(--panel-2)', padding: 12 }}>
                           <div className="grid lg:grid-cols-3 gap-3">
                             <LegsBox legs={o.legs} qty={o.lotSize} lots={lots} onCopy={() => handleCopy(o)} copied={copiedId === o.id} />
                             <PayoffChart payoff={o.payoff} lots={lots} xLabel={o.xLabel} locked={o.locked} />
