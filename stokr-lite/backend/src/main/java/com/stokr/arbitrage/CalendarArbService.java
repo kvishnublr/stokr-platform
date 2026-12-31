@@ -120,11 +120,11 @@ public class CalendarArbService {
 
         // [name, exch, spotKey, step, halfWidthStrikes, scanConvRev]
         String[][] specs = new String[][]{
-                {"NIFTY", "NFO", "NSE:NIFTY 50", "50", "5", "true"},
-                {"BANKNIFTY", "NFO", "NSE:NIFTY BANK", "100", "5", "true"},
+                {"NIFTY", "NFO", "NSE:NIFTY 50", "50", "10", "true"},
+                {"BANKNIFTY", "NFO", "NSE:NIFTY BANK", "100", "6", "true"},
                 {"FINNIFTY", "NFO", "NSE:NIFTY FIN SERVICE", "50", "4", "false"},
                 {"MIDCPNIFTY", "NFO", "NSE:NIFTY MID SELECT", "25", "4", "false"},
-                {"SENSEX", "BFO", "BSE:SENSEX", "100", "5", "true"}
+                {"SENSEX", "BFO", "BSE:SENSEX", "100", "6", "true"}
         };
 
         try {
@@ -202,7 +202,7 @@ public class CalendarArbService {
                             }
                             if (bookOk(qf)) {
                                 for (double k : strikeList) {
-                                    if (Math.abs(k - atm) > step * 3) continue;
+                                    if (Math.abs(k - atm) > step * 10) continue;
                                     if (ceMap.containsKey(k) && peMap.containsKey(k)) {
                                         var qc = qo.get(exch + ":" + ceMap.get(k).tradingSymbol());
                                         var qp = qo.get(exch + ":" + peMap.get(k).tradingSymbol());
@@ -332,12 +332,22 @@ public class CalendarArbService {
             int lot = ((Number) row.get("lot")).intValue();
             int qty = lots * lot;
             double strike = ((Number) row.get("strike")).doubleValue();
-            Map<String, Object> taxBreak = itemizedTaxes(parsed, qty, true);
-            double charges = numVal(taxBreak.get("totalCharges"));
+            // Hold-to-expiry CONVERSION/REVERSAL pays entry charges (NOT double round-trip 0.05% Fut STT + double Opt STT!)
+            Map<String, Object> taxBreak = itemizedTaxes(parsed, qty, false);
             double entryNet = numVal(row.get("entry_net"));
-            double grossLocked = entryNet + charges;
+            // Compute TRUE locked gross from actual leg entries: sum of expiry payoff at strike
+            double grossLocked = 0;
+            for (Map<String, Object> l : parsed) {
+                boolean buy = Boolean.TRUE.equals(l.get("buy"));
+                boolean isFut = Boolean.TRUE.equals(l.get("future"));
+                double ent = numVal(l.get("entry"));
+                double settleAtK = isFut ? strike : 0.0;
+                grossLocked += (buy ? (settleAtK - ent) : (ent - settleAtK)) * qty;
+            }
+            double impliedCharges = Math.max(0.0, grossLocked - entryNet);
             double tax20 = entryNet > 0 ? round2(entryNet * TAX_RATE) : 0.0;
             double netAfterTax = round2(entryNet - tax20);
+            taxBreak.put("totalCharges", round2(impliedCharges));
             taxBreak.put("grossRs", round2(grossLocked));
             taxBreak.put("netBeforeTax", round2(entryNet));
             taxBreak.put("estTax20", tax20);
@@ -366,7 +376,7 @@ public class CalendarArbService {
                     double settlePx = isFut ? sp : (sym.endsWith("CE") ? Math.max(0.0, sp - strike) : Math.max(0.0, strike - sp));
                     legPnl += (buy ? (settlePx - ent) : (ent - settlePx)) * qty;
                 }
-                payoff.add(Map.of("spot", Math.round(sp), "net", Math.round(legPnl - charges)));
+                payoff.add(Map.of("spot", Math.round(sp), "net", Math.round(legPnl - impliedCharges)));
             }
             m.put("parsedLegs", parsed);
             m.put("taxBreakdown", taxBreak);
@@ -539,7 +549,7 @@ public class CalendarArbService {
                 Map.of("action", isConv ? "SELL" : "BUY", "symbol", ce.tradingSymbol(), "future", false, "price", round2(cp), "qtyMult", 1),
                 Map.of("action", isConv ? "BUY" : "SELL", "symbol", pe.tradingSymbol(), "future", false, "price", round2(pp), "qtyMult", 1)
         );
-        Map<String, Object> tb = itemizedTaxes(legs, qty, true);
+        Map<String, Object> tb = itemizedTaxes(legs, qty, false); // hold-to-expiry: entry charges only (no double round-trip!)
         double grossRs = lockPts * qty, chg = numVal(tb.get("totalCharges"));
         double netC = grossRs - chg, tax20 = netC > 0 ? netC * TAX_RATE : 0, netT = netC - tax20;
         tb.put("grossRs", round2(grossRs)); tb.put("netBeforeTax", round2(netC)); tb.put("estTax20", round2(tax20)); tb.put("netAfterTax", round2(netT));
