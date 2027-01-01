@@ -144,17 +144,25 @@ public class CalendarArbService {
             List<Map<String, Object>> opps = (List<Map<String, Object>>) rep.getOrDefault("opportunities", List.of());
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> bands = (List<Map<String, Object>>) rep.getOrDefault("bandLocks", List.of());
-            @SuppressWarnings("unchecked")
-            List<Map<String, Object>> flies = (List<Map<String, Object>>) rep.getOrDefault("fixedRiskSetups", List.of());
             List<Map<String, Object>> hits = new ArrayList<>();
-            opps.stream().filter(o -> Boolean.TRUE.equals(o.get("locked")) && numVal(o.get("netAfterTax")) >= 1000.0).forEach(hits::add);
-            bands.stream().filter(o -> numVal(o.get("netAfterCharges")) >= 0.0).forEach(hits::add);
-            flies.stream().filter(o -> numVal(o.get("rrRatio")) >= 4.0).forEach(hits::add);
+            opps.stream()
+                    .filter(o -> Boolean.TRUE.equals(o.get("locked"))
+                            && numVal(o.get("netAfterTax")) >= 1000.0
+                            && fillableAtLeastOneLot(o))
+                    .forEach(hits::add);
+            bands.stream()
+                    .filter(o -> numVal(o.get("netAfterCharges")) >= 0.0 && fillableAtLeastOneLot(o))
+                    .forEach(hits::add);
             if (hits.isEmpty()) return;
             recordPrimeHits(hits);
         } catch (Exception e) {
             log.debug("capturePrimeIfOpen skip: {}", e.getMessage());
         }
+    }
+
+    private static boolean fillableAtLeastOneLot(Map<String, Object> o) {
+        Object ml = o.get("maxLotsFillable");
+        return ml == null || ((Number) ml).intValue() >= 1;
     }
 
     private synchronized void recordPrimeHits(List<Map<String, Object>> hits) {
@@ -389,7 +397,7 @@ public class CalendarArbService {
                                     // Debit Butterfly with tiny capped risk (<= ₹4,500) and strong R:R (>= 3:1)
                                     if (numVal(cFly.get("netAfterCharges")) < 0 && Math.abs(k2 - atm) <= step * 3) {
                                         Map<String, Object> dFly = evalDebitFlyRR(idx, exch, exp, ot, m.get(k1), q1, m.get(k2), q2, m.get(k3), q3, spot, today);
-                                        if (dFly != null) fixedRiskOpps.add(dFly);
+                                        if (dFly != null && fillableAtLeastOneLot(dFly)) fixedRiskOpps.add(dFly);
                                     }
                                 }
                             }
