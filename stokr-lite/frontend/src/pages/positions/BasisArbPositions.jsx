@@ -33,15 +33,20 @@ function role() {
 }
 
 const TYPE_META = {
+  BAND_LOCK: { label: 'BAND LOCK', color: '#14b8a6', hint: '0-margin debit · guaranteed ≥ ₹0 floor + unlimited upside' },
   CREDIT_BUTTERFLY: { label: 'BUTTERFLY', color: '#10b981', hint: 'Zero futures leg · guaranteed ≥ ₹0 floor' },
   LOCKED_CONV_REV: { label: 'CONV / REV', color: '#0ea5e9', hint: 'Put-Call-Futures parity lock' },
   VERTICAL_WIDTH: { label: 'WIDTH ARB', color: '#8b5cf6', hint: 'Zero futures leg · credit > spread width' },
+  DEBIT_FLY_RR: { label: 'FLY R:R', color: '#a855f7', hint: 'Tiny fixed debit risk · R:R ≥ 3:1 tent upside' },
   BROKEN_WING_FLY: { label: 'PUT BWB', color: '#06b6d4', hint: 'Zero upside risk · extended tent peak' },
   INDEX_FUT_CALENDAR: { label: 'INDEX CARRY', color: '#f59e0b', hint: 'Cash-settled carry (not risk-free)' },
 };
 
 const BADGE_STYLE = {
   'BEST ROI': { bg: 'rgba(250,204,21,0.18)', fg: '#facc15', bd: 'rgba(250,204,21,0.45)' },
+  '0-MARGIN': { bg: 'rgba(20,184,166,0.18)', fg: '#5eead4', bd: 'rgba(20,184,166,0.45)' },
+  'UNLIMITED UPSIDE': { bg: 'rgba(16,185,129,0.18)', fg: '#6ee7b7', bd: 'rgba(16,185,129,0.45)' },
+  'FIXED TINY RISK': { bg: 'rgba(168,85,247,0.18)', fg: '#d8b4fe', bd: 'rgba(168,85,247,0.45)' },
   'ZERO FUTURES': { bg: 'rgba(16,185,129,0.16)', fg: '#34d399', bd: 'rgba(16,185,129,0.4)' },
   'FLOOR ≥ ₹0': { bg: 'rgba(16,185,129,0.2)', fg: '#6ee7b7', bd: 'rgba(16,185,129,0.5)' },
   'CASH PARK ≥8%': { bg: 'rgba(56,189,248,0.18)', fg: '#7dd3fc', bd: 'rgba(56,189,248,0.42)' },
@@ -70,6 +75,12 @@ function ShapeSparkline({ shape = 'FLAT', color = '#10b981' }) {
         <>
           <path d="M2 20 L14 14 L25 3 L34 10 L52 10" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
           <path d="M25 3 L34 10 L52 10 L52 15 L14 15 Z" fill={color} fillOpacity="0.16" />
+        </>
+      )}
+      {shape === 'BAND' && (
+        <>
+          <path d="M2 3 L16 11 L38 11 L52 3 L52 15 L2 15 Z" fill={color} fillOpacity="0.18" />
+          <path d="M2 3 L16 11 L38 11 L52 3" stroke={color} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" fill="none" />
         </>
       )}
       {shape === 'SLOPE' && (
@@ -348,9 +359,15 @@ export default function BasisArbPositions() {
   const rawOpps = scan.opportunities || [];
   const nearMisses = scan.nearMisses || [];
   const extendedSetups = scan.extendedSetups || [];
+  const fixedRiskSetups = scan.fixedRiskSetups || [];
+  const bandLocks = scan.bandLocks || [];
   const cashParks = scan.cashParks || [];
   const hourly = d.hourlyHeatmap || [];
   const primeLog = d.primeLog || [];
+  const swaps = d.swapSuggestions || [];
+  const freeRolls = d.freeRollSuggestions || [];
+  const settle = d.settlementRadar || {};
+  const capPlan = d.capitalPlan || {};
   const calPb = d.calendarPaper || {};
   const calOpen = calPb.open || [];
   const calClosed = calPb.closed || [];
@@ -366,6 +383,7 @@ export default function BasisArbPositions() {
   };
   const lockedAll = rawOpps.filter((o) => o.locked);
   const lockedOver1k = lockedAll.filter((o) => calcNetTax(o) >= 1000);
+  const bandOver1k = rawOpps.filter((o) => o.type === 'BAND_LOCK' && calcNetTax(o) >= 1000);
   const butterflyOver1k = rawOpps.filter((o) => o.type === 'CREDIT_BUTTERFLY' && calcNetTax(o) >= 1000);
   const convOver1k = rawOpps.filter((o) => o.type === 'LOCKED_CONV_REV' && calcNetTax(o) >= 1000);
   const widthOver1k = rawOpps.filter((o) => o.type === 'VERTICAL_WIDTH' && calcNetTax(o) >= 1000);
@@ -376,11 +394,12 @@ export default function BasisArbPositions() {
   const bestRoiSub = bestLocked ? `${num(bestLocked.annNetPct, 1)}%/yr · ${bestLocked.symbol}` : 'No ≥₹1k lock right now';
 
   const filteredOpps = scanFilter === 'OVER1K' ? lockedOver1k
-    : scanFilter === 'BUTTERFLY' ? butterflyOver1k
-      : scanFilter === 'CONV' ? convOver1k
-        : scanFilter === 'WIDTH' ? widthOver1k
-          : scanFilter === 'CARRY' ? idxCarryOver1k
-            : lockedAll;
+    : scanFilter === 'BAND' ? bandOver1k
+      : scanFilter === 'BUTTERFLY' ? butterflyOver1k
+        : scanFilter === 'CONV' ? convOver1k
+          : scanFilter === 'WIDTH' ? widthOver1k
+            : scanFilter === 'CARRY' ? idxCarryOver1k
+              : lockedAll;
 
   // Hourly heatmap stats
   const totalFills = hourly.reduce((a, r) => a + Number(r.fills || 0), 0);
@@ -508,7 +527,7 @@ export default function BasisArbPositions() {
           ['live', '⚡ Live Radar', lockedOver1k.length, lockedOver1k.length > 0 ? '#10b981' : null],
           ['prime', '🔥 Prime Window Log', primeLog.length, primeLog.length > 0 ? '#0ea5e9' : null],
           ['open', '💼 Open & Recycle', openMPos.length + calOpen.length, anyRecycleReady ? '#10b981' : null],
-          ['extended', '🎯 Fixed / Extended', extendedSetups.length + cashParks.length, extendedSetups.length > 0 ? '#06b6d4' : null],
+          ['extended', '🎯 Fixed / Extended', bandLocks.length + extendedSetups.length + fixedRiskSetups.length + cashParks.length, (bandLocks.length + extendedSetups.length + fixedRiskSetups.length) > 0 ? '#06b6d4' : null],
         ].map(([key, label, count, dotColor]) => {
           const active = subTab === key;
           return (
@@ -548,6 +567,7 @@ export default function BasisArbPositions() {
           <div className="flex flex-wrap items-center gap-1.5 mb-3.5 text-xs">
             {[
               ['OVER1K', `≥ ₹1k After ${taxPct}% Tax (${lockedOver1k.length})`],
+              ['BAND', `Band Lock 0-Margin (${bandOver1k.length})`],
               ['BUTTERFLY', `Credit Butterfly (${butterflyOver1k.length})`],
               ['CONV', `Conv / Rev (${convOver1k.length})`],
               ['WIDTH', `Width Arb (${widthOver1k.length})`],
@@ -840,11 +860,73 @@ export default function BasisArbPositions() {
               </div>
             )}
           </Panel>
+
+          {/* Expiry-Day 15:00–15:29 IST Settlement Radar (LOW-VAR, explicitly NOT 0-risk) */}
+          <Panel
+            title="Expiry-Day Settlement Radar (15:00–15:29 IST · Tue NIFTY / Thu SENSEX)"
+            right={<Pill tone={settle.phase === 'LOW_VAR' ? 'green' : settle.phase === 'HIGH_VAR' ? 'amber' : 'muted'}>{settle.phase === 'LOW_VAR' ? 'LOW-VAR LIVE' : settle.phase === 'HIGH_VAR' ? 'HIGH-VAR WINDOW' : settle.phase === 'DONE' ? 'SETTLED' : 'LOW-VAR · NOT 0-RISK'}</Pill>}
+          >
+            <div className="space-y-3 text-xs">
+              <div className="rounded-2xl p-3.5 space-y-2" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold t-text">
+                    {settle.expiringIndex ? `${settle.expiringIndex} Expiry Today · ${settle.minutesLeft}m left in averaging window` : 'No index expiring today (active Tue NIFTY / Thu SENSEX 15:00–15:29 IST)'}
+                  </span>
+                  <span className="num font-black t-muted">{settle.pctDone || 0}% averaged</span>
+                </div>
+                <div className="relative h-2 rounded-full overflow-hidden" style={{ background: 'var(--panel)' }}>
+                  <div className="h-full rounded-full" style={{ width: `${settle.pctDone || 0}%`, background: settle.phase === 'LOW_VAR' ? 'linear-gradient(90deg, #10b981, #34d399)' : 'linear-gradient(90deg, #f59e0b, #0ea5e9)' }} />
+                  <div className="absolute top-0 bottom-0 w-0.5 bg-white/80" style={{ left: '63%' }} title="15:19 IST — Low-Variance Late Window" />
+                </div>
+                <div className="text-[10px] t-muted">{settle.disclaimer}</div>
+              </div>
+              {(settle.buckets || []).length > 0 && (
+                <div className="grid sm:grid-cols-3 gap-2.5 num">
+                  {(settle.buckets || []).map((b) => {
+                    const wr = Number(b.fills) > 0 ? Math.round((Number(b.wins) / Number(b.fills)) * 1000) / 10 : 0;
+                    const late = String(b.window).includes('15:20');
+                    return (
+                      <div key={b.window} className="rounded-xl p-3 space-y-1" style={{ background: 'var(--panel-2)', border: `1px solid ${late ? 'rgba(16,185,129,0.4)' : 'var(--panel-border)'}` }}>
+                        <div className="flex items-center justify-between">
+                          <span className="font-black t-text">{b.window}</span>
+                          <Pill tone={late ? 'green' : 'amber'}>{late ? 'LOW-VAR' : 'DRIFT RISK'}</Pill>
+                        </div>
+                        <div className="text-[10px] t-muted">{b.fills} fills · {b.wins}W / {b.losses}L ({wr}%)</div>
+                        <div className="flex justify-between items-baseline">
+                          <span className="text-[10px] t-muted">Avg {signed(b.avg_net)}</span>
+                          <span className="font-black t-green">{signed(b.total_net)}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              {(settle.recentEvents || []).length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="table-crystal text-xs">
+                    <thead><tr><th>Day</th><th>Last Seen</th><th>Signal</th><th className="text-center">Snapshots</th><th className="text-right">Peak Net</th></tr></thead>
+                    <tbody>
+                      {(settle.recentEvents || []).map((ev, i) => (
+                        <tr key={i}>
+                          <td className="num t-muted">{ev.day}</td>
+                          <td className="num t-muted">{ev.last_time}</td>
+                          <td className="font-bold t-text">{ev.description || ev.event_key}</td>
+                          <td className="num text-center t-muted">{ev.snapshots}×</td>
+                          <td className="num text-right font-black t-green">{signed(ev.best_net)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </Panel>
         </div>
       )}
 
       {/* ================= TAB 3: OPEN & RECYCLE ================= */}
       {subTab === 'open' && (
+        <div className="space-y-4">
         <Panel
           title="Running & Settled Arbitrage Positions (Early-Unwind Recycle ≥ 75%)"
           right={<Link to="/mispricing" className="text-xs font-bold" style={{ color: 'var(--accent)' }}>Full Mispricing Monitor →</Link>}
@@ -962,11 +1044,182 @@ export default function BasisArbPositions() {
             )}
           </div>
         </Panel>
+
+        {/* Dynamic Capital-Velocity Swap Analyzer (PositionBook.bestSwap) */}
+        {swaps.length > 0 && (
+          <Panel
+            title="Dynamic Capital-Velocity Swap Analyzer (Rotate Only If Gain > Hold)"
+            right={<Pill tone="accent">Zero Extra Risk</Pill>}
+          >
+            <div className="space-y-2.5 text-xs">
+              {swaps.map((s) => (
+                <div key={s.positionId} className="rounded-2xl p-4 space-y-2 num" style={{ background: 'var(--panel-2)', border: `1px solid ${s.status === 'SWAP_NOW' ? 'rgba(16,185,129,0.55)' : 'var(--panel-border)'}`, borderLeft: `4px solid ${s.status === 'SWAP_NOW' ? '#10b981' : s.status === 'WATCH' ? '#f59e0b' : '#0ea5e9'}` }}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-black text-sm t-text">{s.label}</span>
+                      <Pill tone={s.status === 'SWAP_NOW' ? 'green' : s.status === 'WATCH' ? 'amber' : 'muted'}>{s.status}</Pill>
+                    </div>
+                    <span className="t-muted">Margin <b className="t-text">{inr(s.posMargin)}</b> · {s.daysLeft}d left · Hold <b className="t-green">{signed(s.holdNet)} ({num(s.holdAnnPct, 1)}%/yr)</b></span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="t-muted">{s.actionText}</span>
+                    <span className="t-muted">Min new lock needed to beat hold: <b className="t-text">{inr(s.neededMinNewNet)}</b></span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Panel>
+        )}
+
+        {/* Zero-Loss / Risk-Reduction Dynamic Adjustments (Fixed-Risk Books like M4) */}
+        {freeRolls.length > 0 && (
+          <Panel
+            title="Zero-Loss & Risk-Reduction Adjustments (Open Fixed-Risk Books)"
+            right={<Pill tone="accent">Free-Roll Planner</Pill>}
+          >
+            <div className="space-y-2.5 text-xs">
+              {freeRolls.map((fr) => (
+                <div key={fr.id} className="rounded-2xl p-4 space-y-2 num" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)', borderLeft: `4px solid ${fr.floorStatus === 'LOCK_75_NOW' ? '#10b981' : fr.floorStatus === 'FREE_ROLL_READY' ? '#06b6d4' : '#8b5cf6'}` }}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-black text-sm t-text">{fr.title}</span>
+                      <span className="t-muted">{fr.expiry} · {fr.lots}L</span>
+                      <Pill tone={fr.floorStatus === 'LOCK_75_NOW' ? 'green' : fr.floorStatus === 'FREE_ROLL_READY' ? 'accent' : 'muted'}>{fr.floorStatus}</Pill>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      {fr.liveMtmRs != null && <span className={`font-black ${pnlClass(fr.liveMtmRs)}`}>MTM {signed(fr.liveMtmRs)} ({num(fr.pctCaptured, 0)}%)</span>}
+                      <span className="t-muted">Max Profit <b className="t-green">+{inr(fr.maxProfitRs)}</b> · Max Loss <b className="t-red">−{inr(fr.maxLossRs)}</b></span>
+                    </div>
+                  </div>
+                  <div className="text-[11px] t-muted">{fr.adjustNote}</div>
+                  <div className="flex flex-wrap gap-3 text-[10px] t-muted">
+                    <span>Margin: <b className="t-text">{inr(fr.estMarginRs)}</b></span>
+                    <span>50% Lock Target: <b className="t-green">+{inr(fr.tp50Rs)}</b></span>
+                    <span>75% Lock Target: <b className="t-green">+{inr(fr.tp75Rs)}</b></span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Panel>
+        )}
+        </div>
       )}
 
       {/* ================= TAB 4: FIXED / EXTENDED ================= */}
       {subTab === 'extended' && (
         <div className="space-y-4">
+          {/* 0-Margin BAND_LOCK (Holy Grail: 0 Downside + Unlimited Upside!) */}
+          <Panel
+            title="0-Margin Band Locks (BUY Kc CE + BUY Kp PE · ≥ ₹0 Floor + Unlimited Upside)"
+            right={<Pill tone="green">Zero Short Margin · No Exit Order</Pill>}
+          >
+            {bandLocks.length === 0 ? (
+              <Empty>Waiting for live bid/ask depth (09:15 IST) to scan zero-margin Band Locks.</Empty>
+            ) : (
+              <div className="space-y-3">
+                <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                  {bandLocks.map((o) => {
+                    const isExp = expandedExtId === o.id;
+                    const floorT = Math.round(calcNetTax(o));
+                    const debitL = Math.round(Number(o.estMargin || 0) * lots);
+                    return (
+                      <div key={o.id} onClick={() => setExpandedExtId(isExp ? null : o.id)} className="rounded-2xl p-4 space-y-2.5 cursor-pointer stokr-card-lift" style={{ background: 'var(--panel-2)', border: `1px solid ${o.locked ? 'rgba(20,184,166,0.6)' : 'var(--panel-border)'}`, borderTop: '3px solid #14b8a6' }}>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-lg font-black t-text">{o.symbol}</span>
+                              <span className="text-[9px] font-black px-2 py-0.5 rounded-full" style={{ background: 'rgba(20,184,166,0.18)', color: '#5eead4' }}>BAND LOCK</span>
+                              <span className="text-[9px] font-bold t-muted">{o.exchange}</span>
+                            </div>
+                            <div className="text-[11px] font-bold t-muted mt-0.5 truncate">{o.strategy}</div>
+                            <div className="text-[10px] t-muted num">{o.expiries} · {o.days}d · qty {o.lotSize * lots}</div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-[9px] uppercase font-bold t-muted">Floor ({taxPct}%)</div>
+                            <div className={`text-lg font-black num ${pnlClass(floorT)}`}>{signed(floorT)}</div>
+                            <div className="text-[10px] text-teal-400 font-bold">Debit {inr(debitL)}</div>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <OppBadges badges={o.badges} />
+                          <ShapeSparkline shape="BAND" color="#14b8a6" />
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--panel-border)' }} onClick={(e) => e.stopPropagation()}>
+                          <button type="button" onClick={() => setExpandedExtId(isExp ? null : o.id)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>{isExp ? 'Hide Blueprint ▲' : 'Payoff & Taxes ▼'}</button>
+                          <div className="flex gap-1.5">
+                            <button type="button" onClick={() => handleCopy(o)} className="px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', color: 'var(--text)' }}>{copiedId === o.id ? '✓ Copied' : 'Copy'}</button>
+                            {admin && o.locked && (
+                              <button type="button" onClick={() => openPaperMut.mutate({ id: o.id, l: lots })} className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer" style={{ background: 'linear-gradient(135deg, #14b8a6, #10b981)', color: '#042f2e' }}>+ Paper</button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {expandedExtId && bandLocks.find((x) => x.id === expandedExtId) && (
+                  <BlueprintDrawer o={bandLocks.find((x) => x.id === expandedExtId)} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} onCopy={handleCopy} copied={copiedId === expandedExtId} onClose={() => setExpandedExtId(null)} />
+                )}
+              </div>
+            )}
+          </Panel>
+
+          {/* Tiny Fixed-Risk High-R:R Debit Butterflies (Max Risk <= ₹4.5k, R:R >= 3:1) */}
+          <Panel
+            title="Tiny Fixed-Risk High-R:R Butterflies (Risk ≤ ₹4.5k/lot · R:R ≥ 3:1)"
+            right={<Pill tone="accent">Defined Tiny Loss · Big Tent</Pill>}
+          >
+            {fixedRiskSetups.length === 0 ? (
+              <Empty>No R:R ≥ 3:1 debit butterflies within ₹4,500 max risk at live executable bid/ask right now.</Empty>
+            ) : (
+              <div className="space-y-3">
+                <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+                  {fixedRiskSetups.map((o) => {
+                    const isExp = expandedExtId === o.id;
+                    const riskL = Math.round(Number(o.maxLossRs || 0) * lots);
+                    const peakL = Math.round(Number(o.peakProfitRs || 0) * lots);
+                    return (
+                      <div key={o.id} onClick={() => setExpandedExtId(isExp ? null : o.id)} className="rounded-2xl p-4 space-y-2.5 cursor-pointer stokr-card-lift" style={{ background: 'var(--panel-2)', border: `1px solid ${isExp ? '#a855f7' : 'var(--panel-border)'}`, borderTop: '3px solid #a855f7' }}>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-lg font-black t-text">{o.symbol}</span>
+                              <span className="text-[9px] font-black px-2 py-0.5 rounded-full" style={{ background: 'rgba(168,85,247,0.18)', color: '#d8b4fe' }}>R:R {o.rrRatio}:1</span>
+                            </div>
+                            <div className="text-[11px] font-bold t-muted mt-0.5 truncate">{o.strategy}</div>
+                            <div className="text-[10px] t-muted num">{o.expiries} · {o.days}d · qty {o.lotSize * lots}</div>
+                          </div>
+                          <div className="text-right shrink-0 num">
+                            <div className="text-[9px] uppercase font-bold t-muted">Peak Tent</div>
+                            <div className="text-lg font-black t-green">+{inr(peakL)}</div>
+                            <div className="text-[10px] font-bold t-red">Max Loss −{inr(riskL)}</div>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <OppBadges badges={o.badges} />
+                          <ShapeSparkline shape="TENT" color="#a855f7" />
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--panel-border)' }} onClick={(e) => e.stopPropagation()}>
+                          <button type="button" onClick={() => setExpandedExtId(isExp ? null : o.id)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>{isExp ? 'Hide Blueprint ▲' : 'Payoff & Taxes ▼'}</button>
+                          <div className="flex gap-1.5">
+                            <button type="button" onClick={() => handleCopy(o)} className="px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', color: 'var(--text)' }}>{copiedId === o.id ? '✓ Copied' : 'Copy'}</button>
+                            {admin && (
+                              <button type="button" onClick={() => openPaperMut.mutate({ id: o.id, l: lots })} className="px-2.5 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer" style={{ background: 'linear-gradient(135deg, #a855f7, #6366f1)', color: '#fff' }}>+ Paper</button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {expandedExtId && fixedRiskSetups.find((x) => x.id === expandedExtId) && (
+                  <BlueprintDrawer o={fixedRiskSetups.find((x) => x.id === expandedExtId)} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} onCopy={handleCopy} copied={copiedId === expandedExtId} onClose={() => setExpandedExtId(null)} />
+                )}
+              </div>
+            )}
+          </Panel>
+
+          {/* Asymmetric Broken-Wing Put Butterflies */}
           <Panel
             title="Asymmetric Broken-Wing Put Butterflies (Fixed Credit + Extended Peak)"
             right={<Pill tone="accent">Zero Upside Risk · Capped Downside</Pill>}
@@ -1032,10 +1285,9 @@ export default function BasisArbPositions() {
                     );
                   })}
                 </div>
-                {expandedExtId && (() => {
-                  const o = extendedSetups.find((x) => x.id === expandedExtId);
-                  return o ? <BlueprintDrawer o={o} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} onCopy={handleCopy} copied={copiedId === o.id} onClose={() => setExpandedExtId(null)} /> : null;
-                })()}
+                {expandedExtId && extendedSetups.find((x) => x.id === expandedExtId) && (
+                  <BlueprintDrawer o={extendedSetups.find((x) => x.id === expandedExtId)} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} onCopy={handleCopy} copied={copiedId === expandedExtId} onClose={() => setExpandedExtId(null)} />
+                )}
               </div>
             )}
           </Panel>
@@ -1068,6 +1320,28 @@ export default function BasisArbPositions() {
               </div>
             )}
           </Panel>
+
+          {/* ₹10L Capital Allocator & Basis Regime Bias */}
+          {(capPlan.buckets || []).length > 0 && (
+            <Panel
+              title="₹10L Capital Allocation & Live Basis Regime Bias"
+              right={<Pill tone={capPlan.regime === 'CHEAP' ? 'amber' : capPlan.regime === 'RICH' ? 'green' : 'muted'}>{capPlan.regime} → {capPlan.favored}</Pill>}
+            >
+              <div className="grid sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs num">
+                {(capPlan.buckets || []).map((b) => (
+                  <div key={b.label} className="rounded-xl p-3 space-y-1" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+                    <div className="text-[10px] font-bold t-muted">{b.label}</div>
+                    <div className="text-base font-black t-text">{inr(b.amount)}</div>
+                    <div className="text-[10px] font-bold text-emerald-400">{num(b.pct, 1)}%</div>
+                    <div className="text-[10px] t-muted leading-snug">{b.note}</div>
+                  </div>
+                ))}
+              </div>
+              <div className="text-[11px] t-muted mt-2.5 num">
+                Used margin: <b className="t-text">{inr(capPlan.usedMargin)}</b> · Free capital ready: <b className="t-green">{inr(capPlan.freeCapital)}</b>
+              </div>
+            </Panel>
+          )}
 
           {idx.length > 0 && (
             <div className="grid md:grid-cols-2 gap-3.5">

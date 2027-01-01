@@ -268,7 +268,9 @@ public class CalendarArbService {
     private Map<String, Object> runLiveScan() {
         LocalDate today = LocalDate.now(MarketCalendar.IST);
         List<Map<String, Object>> lockedOpps = new ArrayList<>();
+        List<Map<String, Object>> bandOpps = new ArrayList<>();
         List<Map<String, Object>> extendedOpps = new ArrayList<>();
+        List<Map<String, Object>> fixedRiskOpps = new ArrayList<>();
         List<Map<String, Object>> carryOpps = new ArrayList<>();
         List<String> indicesScanned = new ArrayList<>();
         int scannedChecks = 0;
@@ -366,7 +368,7 @@ public class CalendarArbService {
                         }
                     }
 
-                    // 2. CREDIT_BUTTERFLY, 3. VERTICAL_WIDTH, 4. BROKEN_WING_FLY (Credit fixed floor + extended tent peak!)
+                    // 2. CREDIT_BUTTERFLY, 3. VERTICAL_WIDTH, 4. BROKEN_WING_FLY, 5. DEBIT_FLY_RR (tiny fixed risk, R:R >= 3:1)
                     for (String ot : new String[]{"CE", "PE"}) {
                         Map<Double, KiteInstruments.IndexDerivative> m = "CE".equals(ot) ? ceMap : peMap;
                         for (int i = 1; i + 1 < strikeList.size(); i++) {
@@ -377,7 +379,13 @@ public class CalendarArbService {
                                 var q3 = qo.get(exch + ":" + m.get(k3).tradingSymbol());
                                 if (bookOk(q1) && bookOk(q2) && bookOk(q3)) {
                                     scannedChecks++;
-                                    lockedOpps.add(evalCreditButterfly(idx, exch, exp, ot, m.get(k1), q1, m.get(k2), q2, m.get(k3), q3, spot, today));
+                                    Map<String, Object> cFly = evalCreditButterfly(idx, exch, exp, ot, m.get(k1), q1, m.get(k2), q2, m.get(k3), q3, spot, today);
+                                    lockedOpps.add(cFly);
+                                    // Debit Butterfly with tiny capped risk (<= ₹4,500) and strong R:R (>= 3:1)
+                                    if (numVal(cFly.get("netAfterCharges")) < 0 && Math.abs(k2 - atm) <= step * 3) {
+                                        Map<String, Object> dFly = evalDebitFlyRR(idx, exch, exp, ot, m.get(k1), q1, m.get(k2), q2, m.get(k3), q3, spot, today);
+                                        if (dFly != null) fixedRiskOpps.add(dFly);
+                                    }
                                 }
                             }
                         }
@@ -409,6 +417,30 @@ public class CalendarArbService {
                             }
                         }
                     }
+
+                    // 6. BAND LOCK (BUY Kc CE + BUY Kp PE, Kc < Kp): 0 short margin, 0 downside floor >= 0, unlimited upside!
+                    Map<String, Object> bestBandForExp = null;
+                    for (int i = 0; i < strikeList.size(); i++) {
+                        double kc = strikeList.get(i);
+                        if (!ceMap.containsKey(kc) || kc > atm + step * 2) continue;
+                        var qc = qo.get(exch + ":" + ceMap.get(kc).tradingSymbol());
+                        if (!bookOk(qc)) continue;
+                        for (int j = i + 1; j < Math.min(strikeList.size(), i + 6); j++) {
+                            double kp = strikeList.get(j);
+                            if (!peMap.containsKey(kp) || kp < atm - step * 2) continue;
+                            var qp = qo.get(exch + ":" + peMap.get(kp).tradingSymbol());
+                            if (!bookOk(qp)) continue;
+                            scannedChecks++;
+                            Map<String, Object> bl = evalBandLock(idx, exch, exp, ceMap.get(kc), qc, peMap.get(kp), qp, spot, today);
+                            if (bestBandForExp == null || numVal(bl.get("netAfterCharges")) > numVal(bestBandForExp.get("netAfterCharges"))) {
+                                bestBandForExp = bl;
+                            }
+                        }
+                    }
+                    if (bestBandForExp != null) {
+                        bandOpps.add(bestBandForExp);
+                        if (numVal(bestBandForExp.get("netAfterCharges")) >= 0) lockedOpps.add(bestBandForExp);
+                    }
                 }
             }
         } catch (Exception e) {
@@ -426,7 +458,9 @@ public class CalendarArbService {
             return Double.compare(nb, na);
         };
         lockedOpps.sort(byQuality);
+        bandOpps.sort((a, b) -> Double.compare(numVal(b.get("netAfterCharges")), numVal(a.get("netAfterCharges"))));
         extendedOpps.sort((a, b) -> Double.compare(numVal(b.get("peakProfitRs")), numVal(a.get("peakProfitRs"))));
+        fixedRiskOpps.sort((a, b) -> Double.compare(numVal(b.get("rrRatio")), numVal(a.get("rrRatio"))));
         carryOpps.sort(byQuality);
 
         // Tag BEST ROI badge on top locked setup
@@ -448,8 +482,12 @@ public class CalendarArbService {
             if (display.size() >= 28) break;
         }
         List<Map<String, Object>> nearMisses = new ArrayList<>();
-        for (String t : new String[]{"CREDIT_BUTTERFLY", "LOCKED_CONV_REV", "VERTICAL_WIDTH"}) {
-            lockedOpps.stream().filter(o -> t.equals(o.get("type"))).findFirst().ifPresent(nearMisses::add);
+        for (String t : new String[]{"BAND_LOCK", "CREDIT_BUTTERFLY", "LOCKED_CONV_REV", "VERTICAL_WIDTH"}) {
+            if ("BAND_LOCK".equals(t)) {
+                bandOpps.stream().findFirst().ifPresent(nearMisses::add);
+            } else {
+                lockedOpps.stream().filter(o -> t.equals(o.get("type"))).findFirst().ifPresent(nearMisses::add);
+            }
         }
         display.addAll(carryOpps);
 
@@ -461,7 +499,9 @@ public class CalendarArbService {
         out.put("quarantinedStockCalendars", 20);
         out.put("opportunities", display);
         out.put("nearMisses", nearMisses);
+        out.put("bandLocks", bandOpps.stream().limit(6).toList());
         out.put("extendedSetups", extendedOpps.stream().limit(9).toList());
+        out.put("fixedRiskSetups", fixedRiskOpps.stream().limit(9).toList());
         out.put("cashParks", cashParks);
         out.put("error", quoteErr);
         out.put("taxRatePct", TAX_RATE * 100.0);
@@ -649,6 +689,8 @@ public class CalendarArbService {
         Map<String, Object> rep = scan(false);
         List<Map<String, Object>> pool = new ArrayList<>((List<Map<String, Object>>) rep.getOrDefault("opportunities", List.of()));
         pool.addAll((List<Map<String, Object>>) rep.getOrDefault("extendedSetups", List.of()));
+        pool.addAll((List<Map<String, Object>>) rep.getOrDefault("fixedRiskSetups", List.of()));
+        pool.addAll((List<Map<String, Object>>) rep.getOrDefault("bandLocks", List.of()));
         Map<String, Object> opp = pool.stream().filter(o -> oppId.equals(String.valueOf(o.get("id")))).findFirst().orElse(null);
         if (opp == null) return Map.of("ok", false, "error", "Opportunity expired — click Scan Live and retry.");
         Map<String, Object> st = loadCalState();
@@ -883,6 +925,314 @@ public class CalendarArbService {
         m.put("locked", locked); m.put("shape", shape); m.put("peakProfitRs", peakProfitRs);
         m.put("riskNote", riskNote); m.put("legs", legs); m.put("taxBreakdown", tb);
         m.put("payoff", payoff); m.put("xLabel", xLabel); m.put("badges", badges);
+        return m;
+    }
+
+    private Map<String, Object> evalBandLock(String idx, String exch, LocalDate exp,
+                                             KiteInstruments.IndexDerivative ce, KiteQuoteClient.Raw qc,
+                                             KiteInstruments.IndexDerivative pe, KiteQuoteClient.Raw qp,
+                                             double spot, LocalDate today) {
+        int qty = ce.lotSize();
+        double width = pe.strike() - ce.strike();
+        double debitPts = qc.ask() + qp.ask();
+        double floorPts = width - debitPts;
+        List<Map<String, Object>> legs = List.of(
+                Map.of("action", "BUY", "symbol", ce.tradingSymbol(), "future", false, "price", round2(qc.ask()), "qtyMult", 1),
+                Map.of("action", "BUY", "symbol", pe.tradingSymbol(), "future", false, "price", round2(qp.ask()), "qtyMult", 1)
+        );
+        Map<String, Object> tb = itemizedTaxes(legs, qty, false);
+        double exStt = COSTS.exercise(width, qty);
+        double chg = numVal(tb.get("totalCharges")) + exStt;
+        double grossRs = floorPts * qty;
+        double netC = grossRs - chg, tax20 = netC > 0 ? netC * TAX_RATE : 0, netT = netC - tax20;
+        tb.put("exerciseStt", round2(exStt));
+        tb.put("totalCharges", round2(chg));
+        tb.put("grossRs", round2(grossRs));
+        tb.put("netBeforeTax", round2(netC));
+        tb.put("estTax20", round2(tax20));
+        tb.put("netAfterTax", round2(netT));
+
+        double step = Math.max(50.0, Math.round(width / 2.0));
+        List<Map<String, Object>> payoff = new ArrayList<>();
+        for (double sp = ce.strike() - step * 3; sp <= pe.strike() + step * 3; sp += step / 2.0) {
+            double intr = intr(sp, ce.strike(), "CE") + intr(sp, pe.strike(), "PE");
+            payoff.add(Map.of("spot", Math.round(sp), "net", Math.round((intr - debitPts) * qty - chg)));
+        }
+        long dte = Math.max(1, ChronoUnit.DAYS.between(today, exp));
+        double estMargin = Math.max(1.0, Math.round(debitPts * qty));
+        List<String> badges = new ArrayList<>(List.of("0-MARGIN", "CASH-SETTLED"));
+        if (netC >= 0) {
+            badges.add("FLOOR ≥ ₹0");
+            badges.add("UNLIMITED UPSIDE");
+        }
+        return buildOpp(idx, exch, "BAND_LOCK",
+                "BAND " + Math.round(ce.strike()) + "CE / " + Math.round(pe.strike()) + "PE",
+                exp.toString(), qty, dte, spot, debitPts, width, floorPts, grossRs, chg, netC, netT,
+                estMargin, netC >= 0, "BAND", Math.round(netC + width * qty * 0.5),
+                "0-MARGIN LONG BAND · Floor " + Math.round(netC) + " inside [" + Math.round(ce.strike()) + ", " + Math.round(pe.strike()) + "], unlimited outside",
+                legs, tb, payoff, "Expiry spot", badges);
+    }
+
+    private Map<String, Object> evalDebitFlyRR(String idx, String exch, LocalDate exp, String ot,
+                                               KiteInstruments.IndexDerivative l1, KiteQuoteClient.Raw q1,
+                                               KiteInstruments.IndexDerivative l2, KiteQuoteClient.Raw q2,
+                                               KiteInstruments.IndexDerivative l3, KiteQuoteClient.Raw q3,
+                                               double spot, LocalDate today) {
+        int qty = l1.lotSize();
+        double width = l2.strike() - l1.strike();
+        double debitPts = (q1.ask() + q3.ask()) - (2.0 * q2.bid());
+        if (debitPts <= 0) return null;
+        List<Map<String, Object>> legs = List.of(
+                Map.of("action", "BUY", "symbol", l1.tradingSymbol(), "future", false, "price", round2(q1.ask()), "qtyMult", 1),
+                Map.of("action", "SELL", "symbol", l2.tradingSymbol(), "future", false, "price", round2(q2.bid()), "qtyMult", 2),
+                Map.of("action", "BUY", "symbol", l3.tradingSymbol(), "future", false, "price", round2(q3.ask()), "qtyMult", 1)
+        );
+        Map<String, Object> tb = itemizedTaxes(legs, qty, false);
+        double chg = numVal(tb.get("totalCharges"));
+        long maxLossRs = Math.round(debitPts * qty + chg);
+        long peakRs = Math.round((width - debitPts) * qty - chg);
+        if (maxLossRs <= 0 || maxLossRs > 4500 || peakRs < 2500) return null;
+        double rr = round2((double) peakRs / maxLossRs);
+        if (rr < 3.0) return null;
+
+        double grossRs = -debitPts * qty;
+        double netC = -maxLossRs;
+        tb.put("grossRs", round2(grossRs));
+        tb.put("netBeforeTax", round2(netC));
+        tb.put("estTax20", 0.0);
+        tb.put("netAfterTax", round2(netC));
+
+        List<Map<String, Object>> payoff = new ArrayList<>();
+        for (double sp = l1.strike() - width * 2; sp <= l3.strike() + width * 2; sp += width / 2.0) {
+            double intr = intr(sp, l1.strike(), ot) - 2.0 * intr(sp, l2.strike(), ot) + intr(sp, l3.strike(), ot);
+            payoff.add(Map.of("spot", Math.round(sp), "net", Math.round((intr - debitPts) * qty - chg)));
+        }
+        long dte = Math.max(1, ChronoUnit.DAYS.between(today, exp));
+        Map<String, Object> m = buildOpp(idx, exch, "DEBIT_FLY_RR",
+                ot + " FLY " + Math.round(l1.strike()) + "/" + Math.round(l2.strike()) + "/" + Math.round(l3.strike()),
+                exp.toString(), qty, dte, spot, debitPts, width, width - debitPts, peakRs, chg, peakRs, Math.round(peakRs * (1 - TAX_RATE)),
+                Math.round(Math.max(10000, maxLossRs * 1.2 + 8000)), false, "TENT", peakRs,
+                "TINY FIXED RISK (-₹" + maxLossRs + ") · Peak +₹" + peakRs + " (" + rr + ":1 R:R)",
+                legs, tb, payoff, "Expiry spot (peak " + Math.round(l2.strike()) + ")",
+                List.of("ZERO FUTURES", "FIXED TINY RISK", "R:R " + rr + ":1"));
+        m.put("maxLossRs", maxLossRs);
+        m.put("rrRatio", rr);
+        m.put("debitRs", maxLossRs);
+        return m;
+    }
+
+    /** Dynamic Capital-Velocity Swap calculator (PositionBook.bestSwap style) against live locked setups. */
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> swapSuggestions(List<Map<String, Object>> enrichedMPos, Map<String, Object> scan) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        List<Map<String, Object>> opps = ((List<Map<String, Object>>) scan.getOrDefault("opportunities", List.of())).stream()
+                .filter(o -> Boolean.TRUE.equals(o.get("locked")) && numVal(o.get("netAfterCharges")) > 0 && numVal(o.get("estMargin")) > 0)
+                .toList();
+        for (Map<String, Object> p : enrichedMPos) {
+            if (!"OPEN".equals(p.get("status"))) continue;
+            double posMargin = numVal(p.get("margin"));
+            double holdNet = numVal(p.get("entry_net"));
+            long daysLeft = Math.max(1, ((Number) p.getOrDefault("daysLeft", 1)).longValue());
+            double holdAnnPct = posMargin > 0 ? round2((holdNet / posMargin) * (365.0 / daysLeft) * 100.0) : 0.0;
+            Double curUnwind = p.get("currentUnwindNet") instanceof Number n ? n.doubleValue() : null;
+            double bestUnwind = numVal(p.get("best_unwind"));
+
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("positionId", p.get("id"));
+            row.put("label", p.get("detector") + " " + p.get("kind") + " " + p.get("strike") + " · " + p.get("expiry"));
+            row.put("posMargin", Math.round(posMargin));
+            row.put("daysLeft", daysLeft);
+            row.put("holdNet", Math.round(holdNet));
+            row.put("holdAnnPct", holdAnnPct);
+            row.put("currentUnwindNet", curUnwind != null ? Math.round(curUnwind) : null);
+            row.put("bestUnwind", Math.round(bestUnwind));
+            row.put("neededMinNewNet", curUnwind != null ? Math.round(holdNet - curUnwind) : Math.round(holdNet - bestUnwind));
+
+            Map<String, Object> bestCand = null;
+            double bestGain = -1e12;
+            for (Map<String, Object> o : opps) {
+                double om = numVal(o.get("estMargin"));
+                if (om <= 0 || om > posMargin) continue;
+                int lotsFit = Math.max(1, (int) Math.floor(posMargin / om));
+                double newNet = numVal(o.get("netAfterCharges")) * lotsFit;
+                double baseUnwind = curUnwind != null ? curUnwind : bestUnwind;
+                double gain = (baseUnwind + newNet) - holdNet;
+                if (gain > bestGain) {
+                    bestGain = gain;
+                    Map<String, Object> c = new LinkedHashMap<>();
+                    c.put("symbol", o.get("symbol")); c.put("type", o.get("type"));
+                    c.put("strategy", o.get("strategy")); c.put("expiries", o.get("expiries"));
+                    c.put("lotsFit", lotsFit); c.put("newNet", Math.round(newNet));
+                    c.put("newAnnPct", o.get("annNetPct")); c.put("swapGain", Math.round(gain));
+                    bestCand = c;
+                }
+            }
+            row.put("bestCandidate", bestCand);
+            if (curUnwind == null) {
+                row.put("status", "WAITING_QUOTES");
+                row.put("actionText", "Live unwind quotes arrive at 09:15 IST · Hold earns " + holdAnnPct + "%/yr pre-tax");
+            } else if (bestCand != null && bestGain >= 250) {
+                row.put("status", "SWAP_NOW");
+                row.put("actionText", "Swap into " + bestCand.get("symbol") + " " + bestCand.get("strategy") + " (" + bestCand.get("lotsFit") + "L) for +" + Math.round(bestGain) + " extra!");
+            } else if (bestCand != null && bestGain > 0) {
+                row.put("status", "WATCH");
+                row.put("actionText", "Marginal edge (+" + Math.round(bestGain) + ") — wait for ≥ +₹250 swap advantage");
+            } else {
+                row.put("status", "HOLD");
+                row.put("actionText", "Hold locked position (" + holdAnnPct + "%/yr) — no live swap beats holding yet");
+            }
+            out.add(row);
+        }
+        return out;
+    }
+
+    /** Zero-Loss / Risk-Reduction Dynamic Adjustment planner for open fixed-risk positions (e.g. M4 Monthly F&O). */
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> freeRollSuggestions() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        try {
+            List<String> rows = jdbc.queryForList("SELECT book FROM paper_books WHERE name='fno_monthly_M4'", String.class);
+            if (!rows.isEmpty() && rows.get(0) != null) {
+                Map<String, Object> st = mapper.readValue(rows.get(0), new TypeReference<Map<String, Object>>() {});
+                List<Map<String, Object>> open = (List<Map<String, Object>>) st.getOrDefault("open", List.of());
+                for (Map<String, Object> p : open) {
+                    double maxProfit = numVal(p.get("maxProfitRs"));
+                    double maxLoss = numVal(p.get("maxLossRs"));
+                    double creditPts = numVal(p.get("creditPts"));
+                    double margin = numVal(p.get("estMarginRs"));
+                    int lots = ((Number) p.getOrDefault("lots", 1)).intValue();
+                    int lotSize = ((Number) p.getOrDefault("lotSize", 65)).intValue();
+                    String exp = String.valueOf(p.get("expiry"));
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("id", p.get("id"));
+                    item.put("title", p.getOrDefault("code", "M4") + " · " + p.getOrDefault("title", "Spread"));
+                    item.put("expiry", exp);
+                    item.put("lots", lots);
+                    item.put("creditPts", creditPts);
+                    item.put("maxProfitRs", Math.round(maxProfit));
+                    item.put("maxLossRs", Math.round(maxLoss));
+                    item.put("estMarginRs", Math.round(margin));
+                    item.put("tp50Rs", Math.round(maxProfit * 0.50));
+                    item.put("tp75Rs", Math.round(maxProfit * 0.75));
+                    item.put("adjustNote", "To cut downside with ₹0 extra margin: add matching OTM Call Credit Spread (Iron Condor) when VIX spikes, OR book/lock at 50% (+₹" + Math.round(maxProfit * 0.50) + ") / 75% (+₹" + Math.round(maxProfit * 0.75) + ").");
+                    item.put("floorStatus", "FIXED_RISK");
+                    item.put("legs", p.get("legs"));
+
+                    // Live MTM check when market quotes available
+                    try {
+                        List<Map<String, Object>> legs = (List<Map<String, Object>>) p.getOrDefault("legs", List.of());
+                        LocalDate expD = LocalDate.parse(exp);
+                        List<KiteInstruments.IndexDerivative> derivs = instruments.indexDerivatives("NIFTY", LocalDate.now(MarketCalendar.IST));
+                        double livePnl = 0; boolean ok = true;
+                        for (Map<String, Object> l : legs) {
+                            double str = numVal(l.get("strike"));
+                            String ty = String.valueOf(l.get("type"));
+                            String act = String.valueOf(l.get("action"));
+                            double ent = numVal(l.get("ltp"));
+                            var d = derivs.stream().filter(x -> x.expiry().equals(expD) && x.type().equalsIgnoreCase(ty) && Math.abs(x.strike() - str) < 0.5).findFirst().orElse(null);
+                            if (d == null) { ok = false; break; }
+                            var q = quotes.quotes(List.of("NFO:" + d.tradingSymbol())).get("NFO:" + d.tradingSymbol());
+                            if (!bookOk(q)) { ok = false; break; }
+                            double mark = "SELL".equalsIgnoreCase(act) ? q.ask() : q.bid();
+                            livePnl += ("SELL".equalsIgnoreCase(act) ? (ent - mark) : (mark - ent)) * lots * lotSize;
+                        }
+                        if (ok) {
+                            item.put("liveMtmRs", Math.round(livePnl));
+                            double pctCaptured = maxProfit > 0 ? round2((livePnl / maxProfit) * 100.0) : 0;
+                            item.put("pctCaptured", pctCaptured);
+                            if (pctCaptured >= 75) item.put("floorStatus", "LOCK_75_NOW");
+                            else if (pctCaptured >= 50) item.put("floorStatus", "FREE_ROLL_READY");
+                        }
+                    } catch (Exception ignored) {}
+                    out.add(item);
+                }
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    /** Expiry-day 15:00–15:29 IST Settlement Radar (explicitly LOW-VAR, NOT 0-risk). */
+    public Map<String, Object> settlementRadar() {
+        LocalDate today = LocalDate.now(MarketCalendar.IST);
+        LocalTime now = LocalTime.now(MarketCalendar.IST);
+        boolean tradingDay = MarketCalendar.isTradingDay(today);
+        String expIdx = tradingDay
+                ? (today.getDayOfWeek() == DayOfWeek.TUESDAY ? "NIFTY" : (today.getDayOfWeek() == DayOfWeek.THURSDAY ? "SENSEX" : null))
+                : null;
+        String phase = "WAITING";
+        int pctDone = 0, minutesLeft = 30;
+        if (expIdx != null && !now.isBefore(LocalTime.of(15, 0)) && now.isBefore(LocalTime.of(15, 30))) {
+            int minsIn = now.getMinute();
+            pctDone = Math.min(100, Math.round((minsIn / 30.0f) * 100));
+            minutesLeft = Math.max(0, 30 - minsIn);
+            phase = minsIn >= 19 ? "LOW_VAR" : "HIGH_VAR";
+        } else if (expIdx != null && !now.isBefore(LocalTime.of(15, 30))) {
+            phase = "DONE"; pctDone = 100; minutesLeft = 0;
+        }
+        List<Map<String, Object>> buckets = List.of();
+        try {
+            buckets = jdbc.queryForList("""
+                    SELECT CASE
+                             WHEN EXTRACT(MINUTE FROM detected_at)::int < 10 THEN '15:00–15:09'
+                             WHEN EXTRACT(MINUTE FROM detected_at)::int < 20 THEN '15:10–15:19'
+                             ELSE '15:20–15:29'
+                           END AS window,
+                           COUNT(*) FILTER (WHERE seq_status='FILLED')::int AS fills,
+                           COUNT(*) FILTER (WHERE seq_status='FILLED' AND seq_net > 0)::int AS wins,
+                           COUNT(*) FILTER (WHERE seq_status='FILLED' AND seq_net <= 0)::int AS losses,
+                           ROUND(COALESCE(AVG(seq_net) FILTER (WHERE seq_status='FILLED'), 0)::numeric, 0)::float8 AS avg_net,
+                           ROUND(COALESCE(SUM(seq_net) FILTER (WHERE seq_status='FILLED'), 0)::numeric, 0)::float8 AS total_net
+                    FROM mispricing_trades
+                    WHERE detector='SETTLEMENT' AND EXTRACT(HOUR FROM detected_at)=15
+                    GROUP BY 1 ORDER BY 1
+                    """);
+        } catch (Exception ignored) {}
+        List<Map<String, Object>> recent = List.of();
+        try {
+            recent = jdbc.queryForList("""
+                    SELECT to_char(day, 'YYYY-MM-DD') AS day, event_key, description,
+                           snapshots, ROUND(best_net::numeric, 0)::float8 AS best_net,
+                           to_char(last_at, 'HH24:MI:SS') AS last_time
+                    FROM mispricing_events
+                    WHERE detector='SETTLEMENT'
+                    ORDER BY last_at DESC LIMIT 8
+                    """);
+        } catch (Exception ignored) {}
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("expiringIndex", expIdx);
+        m.put("phase", phase);
+        m.put("pctDone", pctDone);
+        m.put("minutesLeft", minutesLeft);
+        m.put("buckets", buckets);
+        m.put("recentEvents", recent);
+        m.put("disclaimer", "LOW-VAR late window (15:20–15:29 IST) — NOT mathematically 0-risk until settled at 15:30.");
+        return m;
+    }
+
+    /** ₹10L Capital Allocation & Basis Regime Advisor. */
+    public Map<String, Object> capitalPlan(List<Map<String, Object>> mPos, List<Map<String, Object>> freeRolls, List<Map<String, Object>> indexBasis) {
+        double total = 1_000_000.0;
+        double lockedUsed = mPos.stream().filter(p -> "OPEN".equals(p.get("status"))).mapToDouble(p -> numVal(p.get("margin"))).sum();
+        double fixedUsed = freeRolls.stream().mapToDouble(p -> numVal(p.get("estMarginRs"))).sum();
+        double used = lockedUsed + fixedUsed;
+        double free = Math.max(0.0, total - used);
+
+        String regime = "NEUTRAL", favored = "BOTH CONV & REV";
+        if (!indexBasis.isEmpty()) {
+            double vfp = numVal(indexBasis.get(0).get("vsFairPts"));
+            if (vfp <= -10) { regime = "CHEAP"; favored = "REVERSAL (BUY Fut / SELL CE / BUY PE)"; }
+            else if (vfp >= 10) { regime = "RICH"; favored = "CONVERSION (SELL Fut / BUY CE / SELL PE)"; }
+        }
+        List<Map<String, Object>> buckets = List.of(
+                Map.of("label", "Open 0-Risk Locks", "amount", Math.round(lockedUsed), "pct", round2((lockedUsed / total) * 100.0), "note", "Active REVERSAL / CONVERSION margin"),
+                Map.of("label", "Open Fixed-Risk (M4)", "amount", Math.round(fixedUsed), "pct", round2((fixedUsed / total) * 100.0), "note", "Capped spread margin"),
+                Map.of("label", "Band Lock Reserve (0-Margin)", "amount", Math.round(free * 0.20), "pct", round2((free * 0.20 / total) * 100.0), "note", "Debit only · ≥₹0 floor + unlimited upside"),
+                Map.of("label", "Conv / Rev Parity Pool", "amount", Math.round(free * 0.65), "pct", round2((free * 0.65 / total) * 100.0), "note", "Watch " + favored),
+                Map.of("label", "High-R:R Debit Fly Pool", "amount", Math.round(free * 0.15), "pct", round2((free * 0.15 / total) * 100.0), "note", "Max risk ≤₹4.5k/lot, R:R ≥3:1")
+        );
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("totalCapital", total); m.put("usedMargin", Math.round(used)); m.put("freeCapital", Math.round(free));
+        m.put("regime", regime); m.put("favored", favored); m.put("buckets", buckets);
         return m;
     }
 

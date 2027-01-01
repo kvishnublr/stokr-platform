@@ -79,13 +79,20 @@ public class ArbitrageController {
                 LIMIT 20
                 """);
         List<Map<String, Object>> mPos = mPosRaw.stream().map(calendarArb::enrichMispricingPosition).toList();
+        Map<String, Object> scanData = calendarArb.scan(refresh);
+        List<Map<String, Object>> freeRolls = calendarArb.freeRollSuggestions();
+        List<Map<String, Object>> idxBasis = computeIndexBasis();
         out.put("mispricingPositions", mPos);
         out.put("runningSummary", calendarArb.runningSummary());
-        out.put("calendarScan", calendarArb.scan(refresh));
+        out.put("calendarScan", scanData);
         out.put("calendarPaper", calendarArb.calendarPaperBook());
         out.put("hourlyHeatmap", calendarArb.hourlyHeatmap());
         out.put("primeLog", calendarArb.primeLog());
         out.put("marketState", calendarArb.marketState());
+        out.put("swapSuggestions", calendarArb.swapSuggestions(mPos, scanData));
+        out.put("freeRollSuggestions", freeRolls);
+        out.put("settlementRadar", calendarArb.settlementRadar());
+        out.put("capitalPlan", calendarArb.capitalPlan(mPos, freeRolls, idxBasis));
 
         // 2. Detector track record (real tick-level paper/sim ledger)
         List<Map<String, Object>> detStats = jdbc.queryForList("""
@@ -137,7 +144,7 @@ public class ArbitrageController {
         out.put("etfStats", etfStats);
 
         // 6. NIFTY & BANKNIFTY cash-futures basis vs fair carry (6.5% p.a.)
-        out.put("indexBasis", computeIndexBasis());
+        out.put("indexBasis", idxBasis);
         out.put("carryRatePct", CARRY_RATE * 100.0);
         return out;
     }
