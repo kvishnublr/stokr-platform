@@ -142,9 +142,14 @@ public class CalendarArbService {
             Map<String, Object> rep = scan(true);
             @SuppressWarnings("unchecked")
             List<Map<String, Object>> opps = (List<Map<String, Object>>) rep.getOrDefault("opportunities", List.of());
-            List<Map<String, Object>> hits = opps.stream()
-                    .filter(o -> Boolean.TRUE.equals(o.get("locked")) && numVal(o.get("netAfterTax")) >= 1000.0)
-                    .toList();
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> bands = (List<Map<String, Object>>) rep.getOrDefault("bandLocks", List.of());
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> flies = (List<Map<String, Object>>) rep.getOrDefault("fixedRiskSetups", List.of());
+            List<Map<String, Object>> hits = new ArrayList<>();
+            opps.stream().filter(o -> Boolean.TRUE.equals(o.get("locked")) && numVal(o.get("netAfterTax")) >= 1000.0).forEach(hits::add);
+            bands.stream().filter(o -> numVal(o.get("netAfterCharges")) >= 0.0).forEach(hits::add);
+            flies.stream().filter(o -> numVal(o.get("rrRatio")) >= 4.0).forEach(hits::add);
             if (hits.isEmpty()) return;
             recordPrimeHits(hits);
         } catch (Exception e) {
@@ -757,9 +762,9 @@ public class CalendarArbService {
         double fp = isConv ? qf.ask() : qf.bid(), cp = isConv ? qc.bid() : qc.ask(), pp = isConv ? qp.ask() : qp.bid();
         double lockPts = isConv ? (k - fp + cp - pp) : (fp - k - cp + pp);
         List<Map<String, Object>> legs = List.of(
-                Map.of("action", isConv ? "BUY" : "SELL", "symbol", fut.tradingSymbol(), "future", true, "price", round2(fp), "qtyMult", 1),
-                Map.of("action", isConv ? "SELL" : "BUY", "symbol", ce.tradingSymbol(), "future", false, "price", round2(cp), "qtyMult", 1),
-                Map.of("action", isConv ? "BUY" : "SELL", "symbol", pe.tradingSymbol(), "future", false, "price", round2(pp), "qtyMult", 1)
+                Map.of("action", isConv ? "BUY" : "SELL", "symbol", fut.tradingSymbol(), "future", true, "price", round2(fp), "qtyMult", 1, "depthQty", isConv ? qf.askQty() : qf.bidQty()),
+                Map.of("action", isConv ? "SELL" : "BUY", "symbol", ce.tradingSymbol(), "future", false, "price", round2(cp), "qtyMult", 1, "depthQty", isConv ? qc.bidQty() : qc.askQty()),
+                Map.of("action", isConv ? "BUY" : "SELL", "symbol", pe.tradingSymbol(), "future", false, "price", round2(pp), "qtyMult", 1, "depthQty", isConv ? qp.askQty() : qp.bidQty())
         );
         Map<String, Object> tb = itemizedTaxes(legs, qty, false);
         double grossRs = lockPts * qty, chg = numVal(tb.get("totalCharges"));
@@ -789,9 +794,9 @@ public class CalendarArbService {
         int qty = l1.lotSize(); double width = l2.strike() - l1.strike();
         double creditPts = (2.0 * q2.bid()) - (q1.ask() + q3.ask());
         List<Map<String, Object>> legs = List.of(
-                Map.of("action", "BUY", "symbol", l1.tradingSymbol(), "future", false, "price", round2(q1.ask()), "qtyMult", 1),
-                Map.of("action", "SELL", "symbol", l2.tradingSymbol(), "future", false, "price", round2(q2.bid()), "qtyMult", 2),
-                Map.of("action", "BUY", "symbol", l3.tradingSymbol(), "future", false, "price", round2(q3.ask()), "qtyMult", 1)
+                Map.of("action", "BUY", "symbol", l1.tradingSymbol(), "future", false, "price", round2(q1.ask()), "qtyMult", 1, "depthQty", q1.askQty()),
+                Map.of("action", "SELL", "symbol", l2.tradingSymbol(), "future", false, "price", round2(q2.bid()), "qtyMult", 2, "depthQty", q2.bidQty()),
+                Map.of("action", "BUY", "symbol", l3.tradingSymbol(), "future", false, "price", round2(q3.ask()), "qtyMult", 1, "depthQty", q3.askQty())
         );
         Map<String, Object> tb = itemizedTaxes(legs, qty, false);
         double grossRs = creditPts * qty, chg = numVal(tb.get("totalCharges"));
@@ -824,9 +829,9 @@ public class CalendarArbService {
         double wWide = l2.strike() - l1.strike();
         double creditPts = (2.0 * q2.bid()) - (q1.ask() + q3.ask());
         List<Map<String, Object>> legs = List.of(
-                Map.of("action", "BUY", "symbol", l1.tradingSymbol(), "future", false, "price", round2(q1.ask()), "qtyMult", 1),
-                Map.of("action", "SELL", "symbol", l2.tradingSymbol(), "future", false, "price", round2(q2.bid()), "qtyMult", 2),
-                Map.of("action", "BUY", "symbol", l3.tradingSymbol(), "future", false, "price", round2(q3.ask()), "qtyMult", 1)
+                Map.of("action", "BUY", "symbol", l1.tradingSymbol(), "future", false, "price", round2(q1.ask()), "qtyMult", 1, "depthQty", q1.askQty()),
+                Map.of("action", "SELL", "symbol", l2.tradingSymbol(), "future", false, "price", round2(q2.bid()), "qtyMult", 2, "depthQty", q2.bidQty()),
+                Map.of("action", "BUY", "symbol", l3.tradingSymbol(), "future", false, "price", round2(q3.ask()), "qtyMult", 1, "depthQty", q3.askQty())
         );
         Map<String, Object> tb = itemizedTaxes(legs, qty, false);
         double grossRs = creditPts * qty, chg = numVal(tb.get("totalCharges"));
@@ -861,8 +866,8 @@ public class CalendarArbService {
         double sellPx = isCall ? qLo.bid() : qHi.bid(), buyPx = isCall ? qHi.ask() : qLo.ask();
         double creditPts = sellPx - buyPx, arbPts = creditPts - width;
         List<Map<String, Object>> legs = List.of(
-                Map.of("action", "SELL", "symbol", isCall ? lo.tradingSymbol() : hi.tradingSymbol(), "future", false, "price", round2(sellPx), "qtyMult", 1),
-                Map.of("action", "BUY", "symbol", isCall ? hi.tradingSymbol() : lo.tradingSymbol(), "future", false, "price", round2(buyPx), "qtyMult", 1)
+                Map.of("action", "SELL", "symbol", isCall ? lo.tradingSymbol() : hi.tradingSymbol(), "future", false, "price", round2(sellPx), "qtyMult", 1, "depthQty", isCall ? qLo.bidQty() : qHi.bidQty()),
+                Map.of("action", "BUY", "symbol", isCall ? hi.tradingSymbol() : lo.tradingSymbol(), "future", false, "price", round2(buyPx), "qtyMult", 1, "depthQty", isCall ? qHi.askQty() : qLo.askQty())
         );
         Map<String, Object> tb = itemizedTaxes(legs, qty, false);
         double grossRs = arbPts * qty, chg = numVal(tb.get("totalCharges"));
@@ -914,7 +919,16 @@ public class CalendarArbService {
                                          List<Map<String, Object>> payoff, String xLabel, List<String> badges) {
         double roiPct = estMargin > 0 ? round2((netT / estMargin) * 100.0) : 0.0;
         double annNetPct = estMargin > 0 && days > 0 ? round2((netC / estMargin) * (365.0 / days) * 100.0) : 0.0;
+        Integer maxLotsFillable = null;
+        for (Map<String, Object> l : legs) {
+            if (l.get("depthQty") instanceof Number dq && dq.longValue() > 0) {
+                int mult = l.get("qtyMult") instanceof Number qm ? Math.max(1, qm.intValue()) : 1;
+                int legLots = (int) (dq.longValue() / (Math.max(1, qty) * mult));
+                maxLotsFillable = (maxLotsFillable == null) ? legLots : Math.min(maxLotsFillable, legLots);
+            }
+        }
         Map<String, Object> m = new LinkedHashMap<>();
+        m.put("maxLotsFillable", maxLotsFillable);
         m.put("id", sym + "|" + type + "|" + strategy + "|" + expiries);
         m.put("symbol", sym); m.put("exchange", exch); m.put("type", type);
         m.put("strategy", strategy); m.put("expiries", expiries); m.put("lotSize", qty); m.put("days", days);
@@ -937,8 +951,8 @@ public class CalendarArbService {
         double debitPts = qc.ask() + qp.ask();
         double floorPts = width - debitPts;
         List<Map<String, Object>> legs = List.of(
-                Map.of("action", "BUY", "symbol", ce.tradingSymbol(), "future", false, "price", round2(qc.ask()), "qtyMult", 1),
-                Map.of("action", "BUY", "symbol", pe.tradingSymbol(), "future", false, "price", round2(qp.ask()), "qtyMult", 1)
+                Map.of("action", "BUY", "symbol", ce.tradingSymbol(), "future", false, "price", round2(qc.ask()), "qtyMult", 1, "depthQty", qc.askQty()),
+                Map.of("action", "BUY", "symbol", pe.tradingSymbol(), "future", false, "price", round2(qp.ask()), "qtyMult", 1, "depthQty", qp.askQty())
         );
         Map<String, Object> tb = itemizedTaxes(legs, qty, false);
         double exStt = COSTS.exercise(width, qty);
@@ -983,9 +997,9 @@ public class CalendarArbService {
         double debitPts = (q1.ask() + q3.ask()) - (2.0 * q2.bid());
         if (debitPts <= 0) return null;
         List<Map<String, Object>> legs = List.of(
-                Map.of("action", "BUY", "symbol", l1.tradingSymbol(), "future", false, "price", round2(q1.ask()), "qtyMult", 1),
-                Map.of("action", "SELL", "symbol", l2.tradingSymbol(), "future", false, "price", round2(q2.bid()), "qtyMult", 2),
-                Map.of("action", "BUY", "symbol", l3.tradingSymbol(), "future", false, "price", round2(q3.ask()), "qtyMult", 1)
+                Map.of("action", "BUY", "symbol", l1.tradingSymbol(), "future", false, "price", round2(q1.ask()), "qtyMult", 1, "depthQty", q1.askQty()),
+                Map.of("action", "SELL", "symbol", l2.tradingSymbol(), "future", false, "price", round2(q2.bid()), "qtyMult", 2, "depthQty", q2.bidQty()),
+                Map.of("action", "BUY", "symbol", l3.tradingSymbol(), "future", false, "price", round2(q3.ask()), "qtyMult", 1, "depthQty", q3.askQty())
         );
         Map<String, Object> tb = itemizedTaxes(legs, qty, false);
         double chg = numVal(tb.get("totalCharges"));

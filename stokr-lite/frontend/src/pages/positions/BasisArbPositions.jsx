@@ -1,7 +1,7 @@
 // Positions › Basis & Arb: Minimum-Risk / Fixed-or-Extended-Gains Radar (NFO + BFO).
 // 4 Sub-Tabs: Live Radar | Prime Window Log | Open & Recycle | Fixed / Extended.
 // Strictly read-only / paper-only. Live executable bid/ask only. Exact Zerodha 2026 taxes.
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -248,6 +248,9 @@ function LegsBox({ legs, qty, lots = 1, onCopy, copied, isPosition = false }) {
                 ₹{Number(px || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                 <span className="ml-1 text-[9px] font-bold t-muted uppercase">{isPosition ? 'entry' : (isBuy ? 'ask' : 'bid')}</span>
               </div>
+              {l.depthQty != null && Number(l.depthQty) > 0 && (
+                <div className="text-[10px] t-muted">Top depth <b className="t-text">{Number(l.depthQty).toLocaleString('en-IN')} qty</b></div>
+              )}
               {hasLive && (
                 <div className="text-[10px] t-muted">
                   Live <b className="t-text">₹{Number(l.liveLtp).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
@@ -313,12 +316,47 @@ export default function BasisArbPositions() {
   const [refreshing, setRefreshing] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
   const [msg, setMsg] = useState(null);
+  const [alertsOn, setAlertsOn] = useState(() => {
+    try { return localStorage.getItem('arbAlertsEnabled') === '1'; } catch { return false; }
+  });
+  const alertedIdsRef = useRef(new Set());
 
   const q = useQuery({
     queryKey: ['basis-arb-overview'],
     queryFn: () => client.get('/arbitrage/basis-overview').then((r) => r.data),
     refetchInterval: 25000,
   });
+
+  function toggleAlerts() {
+    if (!alertsOn && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      Notification.requestPermission?.();
+    }
+    const next = !alertsOn;
+    setAlertsOn(next);
+    try { localStorage.setItem('arbAlertsEnabled', next ? '1' : '0'); } catch { /* ignore */ }
+  }
+
+  useEffect(() => {
+    if (!alertsOn || !q.data || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const scan = q.data.calendarScan || {};
+    const notifyOnce = (key, title, body) => {
+      if (alertedIdsRef.current.has(key)) return;
+      alertedIdsRef.current.add(key);
+      try { new Notification(title, { body }); } catch { /* ignore */ }
+    };
+    (scan.opportunities || [])
+      .filter((o) => o.locked && Number(o.netAfterCharges || 0) * lots * (1 - taxPct / 100) >= 1000)
+      .forEach((o) => notifyOnce(`opp:${o.id}`, `Stokr Arb: ${o.symbol} ${o.strategy}`, `Net +₹${Math.round(Number(o.netAfterCharges) * lots * (1 - taxPct / 100))} (${lots}L)`));
+    (scan.bandLocks || [])
+      .filter((o) => Number(o.netAfterCharges || 0) >= 0)
+      .forEach((o) => notifyOnce(`band:${o.id}`, `Stokr 0-Margin BAND LOCK: ${o.symbol}`, `${o.strategy} · Floor +₹${Math.round(Number(o.netAfterCharges))}`));
+    (q.data.swapSuggestions || [])
+      .filter((s) => s.status === 'SWAP_NOW')
+      .forEach((s) => notifyOnce(`swap:${s.positionId}:${s.bestCandidate?.strategy}`, 'Stokr Velocity Swap Ready', s.actionText));
+    (q.data.mispricingPositions || [])
+      .filter((p) => p.recycleReady)
+      .forEach((p) => notifyOnce(`rec:${p.id}`, 'Stokr Early-Unwind Recycle Ready', `${p.detector} ${p.strike} hit ≥75% target`));
+  }, [alertsOn, q.data, lots, taxPct]);
 
   const openPaperMut = useMutation({
     mutationFn: ({ id, l }) => client.post(`/arbitrage/calendar-paper?id=${encodeURIComponent(id)}&lots=${l}`).then((r) => r.data),
@@ -484,6 +522,17 @@ export default function BasisArbPositions() {
                 <button key={t} type="button" onClick={() => setTaxPct(t)} className="px-2 py-1 rounded-lg font-extrabold cursor-pointer transition" style={taxPct === t ? { background: '#38bdf8', color: '#082f49' } : { color: 'rgba(255,255,255,0.82)' }}>{t}%</button>
               ))}
             </div>
+            <button
+              type="button"
+              onClick={toggleAlerts}
+              className="px-3 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition"
+              title="Browser desktop alert when a ≥ ₹1k lock, Band Lock, Swap, or Recycle triggers"
+              style={alertsOn
+                ? { background: 'rgba(250,204,21,0.22)', color: '#fde047', border: '1px solid rgba(250,204,21,0.5)' }
+                : { background: 'rgba(255,255,255,0.09)', color: 'rgba(255,255,255,0.8)', border: '1px solid rgba(255,255,255,0.16)' }}
+            >
+              {alertsOn ? '🔔 Alerts ON' : '🔕 Alerts'}
+            </button>
             <button
               type="button"
               onClick={refreshScan}
@@ -697,7 +746,19 @@ export default function BasisArbPositions() {
                       </div>
 
                       <div className="flex items-center justify-between gap-2">
-                        <OppBadges badges={o.badges} />
+                        <div className="flex flex-wrap gap-1 items-center">
+                          <OppBadges badges={o.badges} />
+                          {o.maxLotsFillable != null && (
+                            <span
+                              className="text-[9px] font-black px-1.5 py-0.5 rounded-md"
+                              style={o.maxLotsFillable >= lots
+                                ? { background: 'rgba(16,185,129,0.16)', color: '#34d399', border: '1px solid rgba(16,185,129,0.4)' }
+                                : { background: 'rgba(245,158,11,0.18)', color: '#fbbf24', border: '1px solid rgba(245,158,11,0.45)' }}
+                            >
+                              {o.maxLotsFillable >= lots ? `DEPTH OK (${o.maxLotsFillable}L)` : `THIN DEPTH (${o.maxLotsFillable}L)`}
+                            </span>
+                          )}
+                        </div>
                         <ShapeSparkline shape={o.shape} color={tm.color} />
                       </div>
 
