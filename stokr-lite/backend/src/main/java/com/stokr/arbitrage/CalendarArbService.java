@@ -499,11 +499,19 @@ public class CalendarArbService {
                 .limit(6).toList();
 
         List<Map<String, Object>> display = new ArrayList<>();
+        // Always include every positive lock first (so frontend lot scaling 1L/2L/5L promotes every real edge!)
         for (Map<String, Object> o : lockedOpps) {
-            if (numVal(o.get("netAfterCharges")) >= -500.0) display.add(o);
-            if (display.size() >= 28) break;
+            if (numVal(o.get("netAfterCharges")) >= 0.0) display.add(o);
         }
-        // Only genuine near-misses (strictly within ₹500 of breakeven, never -₹9k/-₹50k debit guts!)
+        // Then genuine near-misses within ₹500 of breakeven
+        int nearAdded = 0;
+        for (Map<String, Object> o : lockedOpps) {
+            if (numVal(o.get("netAfterCharges")) < 0.0 && numVal(o.get("netAfterCharges")) >= -500.0 && nearAdded < 18) {
+                display.add(o);
+                nearAdded++;
+            }
+        }
+        // Only genuine near-misses or positive locks in summary preview cards
         List<Map<String, Object>> nearMisses = new ArrayList<>();
         for (String t : new String[]{"BAND_LOCK", "CREDIT_BUTTERFLY", "LOCKED_CONV_REV", "VERTICAL_WIDTH"}) {
             if ("BAND_LOCK".equals(t)) {

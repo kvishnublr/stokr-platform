@@ -451,25 +451,43 @@ export default function BasisArbPositions() {
   const settledNet = mPos.filter((x) => x.status !== 'OPEN').reduce((a, x) => a + Number(x.exit_net || 0), 0);
   const anyRecycleReady = openMPos.some((p) => p.recycleReady);
 
-  const calcNetTax = (o) => {
-    const nc = Number(o.netAfterCharges || 0) * lots;
+  const calcNetTax = (o, mult = lots) => {
+    const nc = Number(o.netAfterCharges || 0) * mult;
     return nc > 0 ? nc * (1 - taxPct / 100) : nc;
   };
   const lockedAll = rawOpps.filter((o) => o.locked);
-  const lockedOver1k = lockedAll.filter((o) => calcNetTax(o) >= 1000);
-  const bandOver1k = rawOpps.filter((o) => o.type === 'BAND_LOCK' && calcNetTax(o) >= 1000);
-  const butterflyOver1k = rawOpps.filter((o) => o.type === 'CREDIT_BUTTERFLY' && calcNetTax(o) >= 1000);
-  const convOver1k = rawOpps.filter((o) => o.type === 'LOCKED_CONV_REV' && calcNetTax(o) >= 1000);
-  const widthOver1k = rawOpps.filter((o) => o.type === 'VERTICAL_WIDTH' && calcNetTax(o) >= 1000);
+  const positiveLocked = lockedAll.filter((o) => Number(o.netAfterCharges || 0) >= 0);
+  const lockedOver1k = positiveLocked.filter((o) => calcNetTax(o) >= 1000);
+  const smallLocksLive = positiveLocked.filter((o) => calcNetTax(o) < 1000);
+  const bandOver1k = positiveLocked.filter((o) => o.type === 'BAND_LOCK' && calcNetTax(o) >= 1000);
+  const butterflyOver1k = positiveLocked.filter((o) => o.type === 'CREDIT_BUTTERFLY' && calcNetTax(o) >= 1000);
+  const convOver1k = positiveLocked.filter((o) => o.type === 'LOCKED_CONV_REV' && calcNetTax(o) >= 1000);
+  const widthOver1k = positiveLocked.filter((o) => o.type === 'VERTICAL_WIDTH' && calcNetTax(o) >= 1000);
   const idxCarryOver1k = rawOpps.filter((o) => o.type === 'INDEX_FUT_CALENDAR' && calcNetTax(o) >= 1000);
 
-  const bestLocked = lockedOver1k.length ? [...lockedOver1k].sort((a, b) => Number(b.roiPct || 0) - Number(a.roiPct || 0))[0] : null;
+  // Suggest scaling lots when a live positive lock crosses ₹1k at 2L or 5L
+  const scaleLotSuggestion = useMemo(() => {
+    if (lockedOver1k.length > 0 || positiveLocked.length === 0) return null;
+    for (const targetL of [2, 5]) {
+      if (targetL <= lots) continue;
+      const count = positiveLocked.filter((o) => calcNetTax(o, targetL) >= 1000).length;
+      if (count > 0) return { targetL, count };
+    }
+    return null;
+  }, [lockedOver1k.length, positiveLocked, lots, taxPct]);
+
+  const bestLockedPool = lockedOver1k.length ? lockedOver1k : positiveLocked;
+  const bestLocked = bestLockedPool.length
+    ? [...bestLockedPool].sort((a, b) => Number(b.roiPct || 0) - Number(a.roiPct || 0))[0]
+    : null;
   const bestRoiText = bestLocked ? `${num(bestLocked.roiPct, 2)}%` : '—';
-  const bestRoiSub = bestLocked ? `${num(bestLocked.annNetPct, 1)}%/yr · ${bestLocked.symbol}` : 'No ≥₹1k lock right now';
+  const bestRoiSub = bestLocked
+    ? `${signed(Math.round(calcNetTax(bestLocked)))} (${lots}L) · ${bestLocked.symbol}`
+    : 'No positive lock right now';
 
   const nearMissOnly = rawOpps.filter((o) => o.locked && Number(o.netAfterCharges || 0) < 0 && Number(o.netAfterCharges || 0) >= -500);
   const filteredOpps = scanFilter === 'OVER1K' ? lockedOver1k
-    : scanFilter === 'SMALL' ? smallLocks
+    : scanFilter === 'SMALL' ? smallLocksLive
       : scanFilter === 'BAND' ? bandOver1k
         : scanFilter === 'BUTTERFLY' ? butterflyOver1k
           : scanFilter === 'CONV' ? convOver1k
@@ -585,9 +603,9 @@ export default function BasisArbPositions() {
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5 relative z-10">
           {[
-            ['≥ ₹1k Locked Now', lockedOver1k.length, `${lockedAll.length} locked quotes monitored (${lots}L)`, false, lockedOver1k.length > 0 ? '#34d399' : '#e2e8f0'],
+            ['≥ ₹1k Locked Now', lockedOver1k.length, positiveLocked.length > lockedOver1k.length ? `+ ${smallLocksLive.length} positive < ₹1k (${lots}L)` : `${positiveLocked.length} positive · ${nearMissOnly.length} near (${lots}L)`, false, lockedOver1k.length > 0 ? '#34d399' : positiveLocked.length > 0 ? '#38bdf8' : '#e2e8f0'],
             ['Conversion Paper Locked', openLocked + settledNet, `${openMPos.length} open · ${mPos.length - openMPos.length} settled`, true, '#6ee7b7'],
-            ['Best Margin ROI', bestRoiText, bestRoiSub, false, bestLocked ? '#facc15' : '#94a3b8'],
+            ['Best Margin ROI', bestRoiText, bestRoiSub, false, lockedOver1k.length > 0 ? '#facc15' : bestLocked ? '#7dd3fc' : '#94a3b8'],
             ['Prime Log Caught', primeLog.length, anyRecycleReady ? '♻ Open trade recycle ready' : 'Auto 20s · 09:15 & 14:00 IST', false, primeLog.length > 0 ? '#7dd3fc' : '#cbd5e1'],
           ].map(([k, v, sub, isMoney, col]) => (
             <div key={k} className="rounded-2xl px-4 py-3.5" style={{ background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', backdropFilter: 'blur(10px)' }}>
@@ -611,7 +629,7 @@ export default function BasisArbPositions() {
       {/* 4-Sub-Tab Pill Bar */}
       <div className="flex flex-wrap items-center gap-2 p-1.5 rounded-2xl" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
         {[
-          ['live', '⚡ Live Radar', lockedOver1k.length, lockedOver1k.length > 0 ? '#10b981' : null],
+          ['live', '⚡ Live Radar', lockedOver1k.length > 0 ? lockedOver1k.length : smallLocksLive.length, lockedOver1k.length > 0 ? '#10b981' : smallLocksLive.length > 0 ? '#0ea5e9' : null],
           ['prime', '🔥 Prime Window Log', primeLog.length, primeLog.length > 0 ? '#0ea5e9' : null],
           ['open', '💼 Open & Recycle', openMPos.length + calOpen.length, anyRecycleReady ? '#10b981' : null],
           ['extended', '🎯 Fixed / Extended', bandLocks.length + extendedSetups.length + fixedRiskSetups.length + cashParks.length, (bandLocks.length + extendedSetups.length + fixedRiskSetups.length) > 0 ? '#06b6d4' : null],
@@ -654,7 +672,7 @@ export default function BasisArbPositions() {
           <div className="flex flex-wrap items-center gap-1.5 mb-3.5 text-xs">
             {[
               ['OVER1K', `≥ ₹1k After ${taxPct}% Tax (${lockedOver1k.length})`],
-              ['SMALL', `Small Locks < ₹1k (${smallLocks.length})`],
+              ['SMALL', `Positive < ₹1k (${smallLocksLive.length})`],
               ['BAND', `Band Lock 0-Margin (${bandOver1k.length})`],
               ['BUTTERFLY', `Credit Butterfly (${butterflyOver1k.length})`],
               ['CONV', `Conv / Rev (${convOver1k.length})`],
@@ -709,32 +727,68 @@ export default function BasisArbPositions() {
                     {scan.scannedPairs} live checks ran on {(scan.indicesScanned || []).join(', ') || 'NFO/BFO'}, but no spread met the liquidity filter (bid &gt; 0, ask &gt; bid, spread ≤ 12%).
                   </div>
                 </>
+              ) : scanFilter === 'OVER1K' && smallLocksLive.length > 0 ? (
+                <>
+                  <div className="text-base font-black t-green">
+                    ✓ {smallLocksLive.length} Positive Locked {smallLocksLive.length === 1 ? 'Setup' : 'Setups'} Live Right Now ({lots}L)
+                  </div>
+                  <div className="text-xs t-muted max-w-2xl mx-auto">
+                    None exceed <b>₹1,000</b> post-tax at <b>{lots}L</b>, but <b>{smallLocksLive.length}</b> real lock{smallLocksLive.length === 1 ? ' is' : 's are'} already positive after Zerodha 2026 fees.
+                    {scaleLotSuggestion && <> Scaling to <b>{scaleLotSuggestion.targetL}L</b> promotes <b>{scaleLotSuggestion.count}</b> setup{scaleLotSuggestion.count === 1 ? '' : 's'} above <b>₹1,000</b>!</>}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {scaleLotSuggestion && (
+                      <button
+                        type="button"
+                        onClick={() => setLots(scaleLotSuggestion.targetL)}
+                        className="px-3.5 py-1.5 rounded-xl text-xs font-black cursor-pointer"
+                        style={{ background: 'linear-gradient(135deg, #10b981, #06b6d4)', color: '#022c22' }}
+                      >
+                        ⚡ Scale to {scaleLotSuggestion.targetL}L ({scaleLotSuggestion.count} ≥ ₹1k)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setScanFilter('SMALL')}
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer"
+                      style={{ background: 'rgba(14,165,233,0.16)', color: '#38bdf8', border: '1px solid rgba(14,165,233,0.4)' }}
+                    >
+                      View All {smallLocksLive.length} Positive Locks →
+                    </button>
+                  </div>
+                </>
               ) : (
                 <>
                   <div className="text-base font-black t-text">✓ Markets Efficient Right Now — Zero Violations ≥ ₹1,000</div>
                   <div className="text-xs t-muted max-w-xl mx-auto">
                     Every live strike on {(scan.indicesScanned || []).join(', ') || 'NFO/BFO'} is currently priced inside Zerodha 2026 fees after <b>{taxPct}% tax</b>.
-                    Check <b>Prime Window Log</b> to see transient spikes captured during <b>09:15–09:59</b> &amp; <b>14:00–15:29 IST</b>.
+                    Check <b>Prime Window Log ({primeLog.length})</b> to inspect transient spikes captured during <b>09:15–09:59</b> &amp; <b>14:00–15:29 IST</b>.
                   </div>
                 </>
               )}
-              {nearMisses.length > 0 && (
+              {(scanFilter === 'OVER1K' && smallLocksLive.length > 0 ? smallLocksLive.slice(0, 3) : nearMisses.slice(0, 3)).length > 0 && (
                 <div className="grid md:grid-cols-3 gap-2.5 pt-2 text-left">
-                  {nearMisses.map((nm) => {
+                  {(scanFilter === 'OVER1K' && smallLocksLive.length > 0 ? smallLocksLive.slice(0, 3) : nearMisses.slice(0, 3)).map((nm) => {
                     const tm = TYPE_META[nm.type] || TYPE_META.LOCKED_CONV_REV;
+                    const nmNetT = Math.round(calcNetTax(nm));
+                    const nmMargin = Math.round(Number(nm.estMargin || 0) * lots);
                     return (
-                      <div key={nm.id} onClick={() => setModalOpp(nm)} className="rounded-xl p-3.5 text-xs num space-y-1.5 cursor-pointer stokr-card-lift" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', borderTop: `2px solid ${tm.color}` }}>
+                      <div key={nm.id} onClick={() => setModalOpp(nm)} className="rounded-xl p-3.5 text-xs num space-y-1.5 cursor-pointer stokr-card-lift" style={{ background: 'var(--panel)', border: `1px solid ${nmNetT >= 0 ? 'rgba(16,185,129,0.45)' : 'var(--panel-border)'}`, borderTop: `2px solid ${tm.color}` }}>
                         <div className="flex justify-between items-center gap-2">
                           <span className="font-black t-text">{nm.symbol}</span>
                           <ShapeSparkline shape={nm.shape} color={tm.color} />
                         </div>
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[10px] t-muted truncate">{nm.strategy} · {nm.expiries}</span>
-                          <Pill tone="muted">{tm.label}</Pill>
+                          <Pill tone={nmNetT >= 0 ? 'green' : 'muted'}>{tm.label}</Pill>
                         </div>
-                        <div className="text-[10px] t-muted">Est. Margin: <b className="t-text">{inr(Math.round(Number(nm.estMargin || 0) * lots))}</b></div>
-                        <div className={`text-sm font-extrabold ${pnlClass(nm.netAfterCharges)}`}>
-                          {signed(Math.round(Number(nm.netAfterCharges || 0) * lots))} <span className="text-[10px] font-normal t-muted">after fees</span>
+                        <div className="text-[10px] t-muted flex justify-between">
+                          <span>Margin: <b className="t-text">{inr(nmMargin)}</b></span>
+                          <span>ROI: <b className={pnlClass(nmNetT)}>{nmMargin > 0 ? `${num((nmNetT / nmMargin) * 100, 2)}%` : '—'}</b></span>
+                        </div>
+                        <div className={`text-sm font-extrabold flex items-center justify-between ${pnlClass(nmNetT)}`}>
+                          <span>{signed(nmNetT)} <span className="text-[10px] font-normal t-muted">after {taxPct}% tax</span></span>
+                          <span className="text-[10px]" style={{ color: 'var(--accent)' }}>Blueprint →</span>
                         </div>
                       </div>
                     );
@@ -926,10 +980,31 @@ export default function BasisArbPositions() {
                 <div>Every Mon–Fri during <b>09:15–09:59</b> and <b>14:00–15:29 IST</b>, any locked setup ≥ <b>₹1,000</b> post-tax is deduped and persisted here with its peak net, ROI% and exact legs.</div>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="table-crystal text-xs">
-                  <thead><tr><th>First Seen</th><th>Last Seen</th><th className="text-center">Hits</th><th>Index / Type</th><th>Strategy / Expiry</th><th className="text-right">Margin</th><th className="text-right">ROI%</th><th className="text-right">Peak Net</th></tr></thead>
-                  <tbody>
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs num">
+                  {(() => {
+                    const best = Math.max(0, ...primeLog.map((r) => Number(r.bestNetAfterTax || 0)));
+                    const avg = primeLog.length ? Math.round(primeLog.reduce((a, r) => a + Number(r.bestNetAfterTax || 0), 0) / primeLog.length) : 0;
+                    const totalHits = primeLog.reduce((a, r) => a + Number(r.seenCount || 1), 0);
+                    const idxs = [...new Set(primeLog.map((r) => r.symbol))].join(' · ') || '—';
+                    return [
+                      ['Unique Locks Caught', primeLog.length, `${totalHits} total snapshots`, 't-text'],
+                      ['Best Net (After 20%)', signed(best), '1-lot peak locked', 't-green'],
+                      ['Avg Net / Lock', signed(avg), 'After fees & 20% tax', 't-green'],
+                      ['Indices Captured', idxs, 'Click any row for legs', 't-text'],
+                    ].map(([k, v, s, cls]) => (
+                      <div key={k} className="rounded-xl p-3" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)' }}>
+                        <div className="text-[10px] uppercase font-bold t-muted">{k}</div>
+                        <div className={`text-lg font-black mt-0.5 ${cls}`}>{v}</div>
+                        <div className="text-[10px] t-muted truncate">{s}</div>
+                      </div>
+                    ));
+                  })()}
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="table-crystal text-xs">
+                    <thead><tr><th>First Seen</th><th>Last Seen</th><th className="text-center">Hits</th><th>Index / Type</th><th>Strategy / Expiry</th><th className="text-right">Margin</th><th className="text-right">ROI%</th><th className="text-right">Peak Net</th></tr></thead>
+                    <tbody>
                     {primeLog.map((r, i) => {
                       const tm = TYPE_META[r.type] || TYPE_META.LOCKED_CONV_REV;
                       return (
@@ -945,8 +1020,9 @@ export default function BasisArbPositions() {
                         </tr>
                       );
                     })}
-                  </tbody>
-                </table>
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )}
           </Panel>
