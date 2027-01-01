@@ -1630,9 +1630,11 @@ export default function MoversPositions() {
   const swingSum = d.swingSummary || {};
   const intradayScans = d.scans || [];
   const swingScans = d.swingScans || [];
-  const openTrades = d.openTrades || [];
+  const openTradesAll = d.openTrades || [];
   const trades = tr.data || [];
-  const closedTrades = trades.filter((t) => t.status === 'CLOSED');
+  const horizonForDesk = desk === 'CORE' ? 'CORE_ENS' : desk === 'POSITIONAL' ? 'POSITIONAL' : desk === 'INTRADAY' ? 'INTRADAY' : null;
+  const openTrades = horizonForDesk ? openTradesAll.filter((t) => (t.horizon || 'INTRADAY') === horizonForDesk) : [];
+  const closedTrades = horizonForDesk ? trades.filter((t) => t.status === 'CLOSED' && (t.horizon || 'INTRADAY') === horizonForDesk) : [];
   const closedNetAll = closedTrades.reduce((a, t) => a + Number(t.net || 0), 0);
   const closedWinsAll = closedTrades.filter((t) => Number(t.net || 0) > 0).length;
 
@@ -1775,7 +1777,7 @@ export default function MoversPositions() {
             label="Live Paper Net P&L"
             value={combinedPaperNet}
             money
-            sub={`${totalClosed} closed (${totalWins} won) · ${openTrades.length} active`}
+            sub={`${totalClosed} closed (${totalWins} won) · ${openTradesAll.length} active total`}
           />
           <GlassStat
             label="Confirmed / Watchlist"
@@ -1819,83 +1821,98 @@ export default function MoversPositions() {
         </div>
       </div>
 
-      {openTrades.length > 0 && (
-        <Panel title="Active paper positions (Core + Positional + Intraday)" right={<Pill tone="green" live>LIVE TRACKING · LTP-SAFE</Pill>}>
-          <div className="overflow-x-auto">
-            <table className="table-crystal text-xs">
-              <thead>
-                <tr>
-                  <th>Horizon</th><th>Stock</th><th>Side</th><th>Entered</th><th className="text-right">Qty</th>
-                  <th className="text-right">Entry ₹</th><th className="text-right">LTP ₹</th>
-                  <th className="text-right">Stop</th><th className="text-right">Target</th>
-                  <th>Hold Until</th><th>Basis / Rule</th><th className="text-right">Unrealized Net</th>
-                </tr>
-              </thead>
-              <tbody>
-                {openTrades.map((t) => (
-                  <tr key={t.id}>
-                    <td><Pill tone={t.horizon === 'POSITIONAL' ? 'accent' : t.horizon === 'CORE_ENS' ? 'muted' : 'green'}>{t.horizon || 'INTRADAY'}</Pill></td>
-                    <td className="font-bold t-text">{String(t.symbol).replace('NSE:', '')}</td>
-                    <td><Pill tone={t.side > 0 ? 'green' : 'red'}>{t.side > 0 ? 'LONG' : 'SHORT'}</Pill></td>
-                    <td className="text-[11px] t-muted num whitespace-nowrap">{String(t.entry_at || t.day || '—').slice(0, 16)}</td>
-                    <td className="num text-right">{t.qty}</td>
-                    <td className="num text-right">{num(t.entry, 2)}</td>
-                    <td className="num text-right font-bold t-text">{t.ltp != null ? num(t.ltp, 2) : '—'}</td>
-                    <td className="num text-right t-red">{num(t.stop, 2)}</td>
-                    <td className="num text-right t-green">{num(t.target, 2)}</td>
-                    <td className="text-xs t-muted whitespace-nowrap">{t.max_hold_day || '15:10 today'}</td>
-                    <td className="text-[10px] t-muted max-w-[230px] truncate" title={t.info || ''}>{t.info || '—'}</td>
-                    <td className={`num text-right font-extrabold ${pnlClass(t.unrealized)}`}>{signed(t.unrealized)}</td>
+      {horizonForDesk && (
+        <Panel
+          title={`Active ${desk === 'CORE' ? '10Y Core Ensemble' : desk === 'POSITIONAL' ? 'Positional Swing' : 'Intraday MIS'} Paper Positions (${openTrades.length})`}
+          right={<Pill tone={openTrades.length > 0 ? 'green' : 'muted'} live={openTrades.length > 0}>{openTrades.length > 0 ? 'LIVE TRACKING · LTP-SAFE' : '0 OPEN'}</Pill>}
+        >
+          {openTrades.length === 0 ? (
+            <Empty>
+              {desk === 'INTRADAY'
+                ? '0 Intraday MIS positions open (all 8 ORB intraday variants failed 2026 OOS check and are auto-paused). Switch to Positional Swing or 10Y Core Ensemble to view their open trades.'
+                : `0 ${desk === 'CORE' ? '10Y Core Ensemble' : 'Positional Swing'} positions open right now.`}
+            </Empty>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="table-crystal text-xs">
+                <thead>
+                  <tr>
+                    <th>Horizon</th><th>Stock</th><th>Side</th><th>Entered</th><th className="text-right">Qty</th>
+                    <th className="text-right">Entry ₹</th><th className="text-right">LTP ₹</th>
+                    <th className="text-right">Stop</th><th className="text-right">Target</th>
+                    <th>Hold Until</th><th>Basis / Rule</th><th className="text-right">Unrealized Net</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="text-[10px] t-muted mt-2">
-            Pre-open/wide quotes mark safely to <b>LTP</b> (never crossed +10% pre-open bids). Exits execute automatically on stop, target, horizon expiry, or rebalance.
-          </div>
+                </thead>
+                <tbody>
+                  {openTrades.map((t) => (
+                    <tr key={t.id}>
+                      <td><Pill tone={t.horizon === 'POSITIONAL' ? 'accent' : t.horizon === 'CORE_ENS' ? 'muted' : 'green'}>{t.horizon || 'INTRADAY'}</Pill></td>
+                      <td className="font-bold t-text">{String(t.symbol).replace('NSE:', '')}</td>
+                      <td><Pill tone={t.side > 0 ? 'green' : 'red'}>{t.side > 0 ? 'LONG' : 'SHORT'}</Pill></td>
+                      <td className="text-[11px] t-muted num whitespace-nowrap">{String(t.entry_at || t.day || '—').slice(0, 16)}</td>
+                      <td className="num text-right">{t.qty}</td>
+                      <td className="num text-right">{num(t.entry, 2)}</td>
+                      <td className="num text-right font-bold t-text">{t.ltp != null ? num(t.ltp, 2) : '—'}</td>
+                      <td className="num text-right t-red">{num(t.stop, 2)}</td>
+                      <td className="num text-right t-green">{num(t.target, 2)}</td>
+                      <td className="text-xs t-muted whitespace-nowrap">{t.max_hold_day || '15:10 today'}</td>
+                      <td className="text-[10px] t-muted max-w-[230px] truncate" title={t.info || ''}>{t.info || '—'}</td>
+                      <td className={`num text-right font-extrabold ${pnlClass(t.unrealized)}`}>{signed(t.unrealized)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {openTrades.length > 0 && (
+            <div className="text-[10px] t-muted mt-2">
+              Pre-open/wide quotes mark safely to <b>LTP</b> (never crossed +10% pre-open bids). Exits execute automatically on stop, target, horizon expiry, or rebalance.
+            </div>
+          )}
         </Panel>
       )}
 
-      <Panel
-        title={`Paper Trade History (Closed · ${closedTrades.length})`}
-        right={<span className="text-xs t-muted num">Win {closedWinsAll}/{closedTrades.length} · Net <b className={pnlClass(closedNetAll)}>{signed(closedNetAll)}</b></span>}
-      >
-        {closedTrades.length === 0 ? (
-          <Empty>No closed trades in `mover_trades` yet (last 90d). Open positions above automatically move here with exact exit timestamp, reason, charges, and net P&amp;L once closed.</Empty>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="table-crystal text-xs">
-              <thead>
-                <tr>
-                  <th>Horizon</th><th>Stock</th><th>Side</th><th>Entered</th><th className="text-right">Entry ₹</th>
-                  <th>Exited</th><th className="text-right">Exit ₹</th><th>Reason</th>
-                  <th className="text-right">Qty</th><th className="text-right">Charges</th>
-                  <th>Basis / Rule</th><th className="text-right">Net ₹</th>
-                </tr>
-              </thead>
-              <tbody>
-                {closedTrades.map((t) => (
-                  <tr key={t.id}>
-                    <td><Pill tone={t.horizon === 'POSITIONAL' ? 'accent' : t.horizon === 'CORE_ENS' ? 'muted' : 'green'}>{t.horizon || 'INTRADAY'}</Pill></td>
-                    <td className="font-bold t-text">{String(t.symbol).replace('NSE:', '')}</td>
-                    <td><Pill tone={t.side > 0 ? 'green' : 'red'}>{t.side > 0 ? 'LONG' : 'SHORT'}</Pill></td>
-                    <td className="text-[11px] t-muted num whitespace-nowrap">{String(t.entry_at || t.day || '—').slice(0, 16)}</td>
-                    <td className="num text-right">{num(t.entry, 2)}</td>
-                    <td className="text-[11px] t-muted num whitespace-nowrap">{String(t.exit_at || '—').slice(0, 16)}</td>
-                    <td className="num text-right">{t.exit != null ? num(t.exit, 2) : '—'}</td>
-                    <td className="text-[11px] t-muted">{t.exit_reason || '—'}</td>
-                    <td className="num text-right">{t.qty}</td>
-                    <td className="num text-right t-muted">{t.charges != null ? inr(t.charges) : '—'}</td>
-                    <td className="text-[10px] t-muted max-w-[200px] truncate" title={t.info || ''}>{t.info || '—'}</td>
-                    <td className={`num text-right font-extrabold ${pnlClass(t.net)}`}>{signed(t.net)}</td>
+      {horizonForDesk && (
+        <Panel
+          title={`${desk === 'CORE' ? '10Y Core Ensemble' : desk === 'POSITIONAL' ? 'Positional Swing' : 'Intraday MIS'} Closed History (${closedTrades.length})`}
+          right={<span className="text-xs t-muted num">Win {closedWinsAll}/{closedTrades.length} · Net <b className={pnlClass(closedNetAll)}>{signed(closedNetAll)}</b></span>}
+        >
+          {closedTrades.length === 0 ? (
+            <Empty>No closed {desk === 'CORE' ? '10Y Core' : desk === 'POSITIONAL' ? 'Positional Swing' : 'Intraday MIS'} trades recorded in the last 90 days yet.</Empty>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="table-crystal text-xs">
+                <thead>
+                  <tr>
+                    <th>Horizon</th><th>Stock</th><th>Side</th><th>Entered</th><th className="text-right">Entry ₹</th>
+                    <th>Exited</th><th className="text-right">Exit ₹</th><th>Reason</th>
+                    <th className="text-right">Qty</th><th className="text-right">Charges</th>
+                    <th>Basis / Rule</th><th className="text-right">Net ₹</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
+                </thead>
+                <tbody>
+                  {closedTrades.map((t) => (
+                    <tr key={t.id}>
+                      <td><Pill tone={t.horizon === 'POSITIONAL' ? 'accent' : t.horizon === 'CORE_ENS' ? 'muted' : 'green'}>{t.horizon || 'INTRADAY'}</Pill></td>
+                      <td className="font-bold t-text">{String(t.symbol).replace('NSE:', '')}</td>
+                      <td><Pill tone={t.side > 0 ? 'green' : 'red'}>{t.side > 0 ? 'LONG' : 'SHORT'}</Pill></td>
+                      <td className="text-[11px] t-muted num whitespace-nowrap">{String(t.entry_at || t.day || '—').slice(0, 16)}</td>
+                      <td className="num text-right">{num(t.entry, 2)}</td>
+                      <td className="text-[11px] t-muted num whitespace-nowrap">{String(t.exit_at || '—').slice(0, 16)}</td>
+                      <td className="num text-right">{t.exit != null ? num(t.exit, 2) : '—'}</td>
+                      <td className="text-[11px] t-muted">{t.exit_reason || '—'}</td>
+                      <td className="num text-right">{t.qty}</td>
+                      <td className="num text-right t-muted">{t.charges != null ? inr(t.charges) : '—'}</td>
+                      <td className="text-[10px] t-muted max-w-[200px] truncate" title={t.info || ''}>{t.info || '—'}</td>
+                      <td className={`num text-right font-extrabold ${pnlClass(t.net)}`}>{signed(t.net)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      )}
 
       {desk === 'CORE' && (
         <CoreEnsembleTab
@@ -2014,41 +2031,6 @@ export default function MoversPositions() {
         </div>
       )}
 
-      <Panel title="Paper trades history (Intraday + Positional)" right={<span className="text-xs t-muted">{trades.length} logged</span>}>
-        {!trades.length ? (
-          <Empty>No closed/open paper trades recorded yet — Intraday arms at 09:20 IST and Positional enters at 09:23 IST when NIFTY &gt; EMA50 and VIX ≤ 21.</Empty>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="table-crystal text-xs">
-              <thead>
-                <tr>
-                  <th>Day</th><th>Horizon</th><th>Stock</th><th>Side</th><th className="text-right">Qty</th>
-                  <th className="text-right">Entry ₹</th><th className="text-right">Stop</th><th className="text-right">Target</th>
-                  <th className="text-right">Exit ₹</th><th>Why</th><th className="text-right">Charges</th><th className="text-right">Net</th>
-                </tr>
-              </thead>
-              <tbody>
-                {trades.map((t) => (
-                  <tr key={t.id}>
-                    <td>{String(t.day).slice(0, 10)} {String(t.entry_at).slice(11, 16)}</td>
-                    <td><Pill tone={t.horizon === 'POSITIONAL' ? 'accent' : 'muted'}>{t.horizon || 'INTRADAY'}</Pill></td>
-                    <td className="font-bold t-text">{String(t.symbol).replace('NSE:', '')}</td>
-                    <td><Pill tone={t.side > 0 ? 'green' : 'red'}>{t.side > 0 ? 'LONG' : 'SHORT'}</Pill></td>
-                    <td className="num text-right">{t.qty}</td>
-                    <td className="num text-right">{num(t.entry, 2)}</td>
-                    <td className="num text-right">{num(t.initial_stop, 2)}</td>
-                    <td className="num text-right">{num(t.target, 2)}</td>
-                    <td className="num text-right">{t.exit != null ? num(t.exit, 2) : 'OPEN'}</td>
-                    <td>{t.exit_reason || t.status}</td>
-                    <td className="num text-right t-muted">{t.charges != null ? inr(t.charges) : '—'}</td>
-                    <td className={`num text-right font-bold ${pnlClass(t.net)}`}>{t.net != null ? signed(t.net) : '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
     </div>
   );
 }

@@ -476,30 +476,40 @@ public class CalendarArbService {
         fixedRiskOpps.sort((a, b) -> Double.compare(numVal(b.get("rrRatio")), numVal(a.get("rrRatio"))));
         carryOpps.sort(byQuality);
 
-        // Tag BEST ROI badge on top locked setup
-        if (!lockedOpps.isEmpty() && numVal(lockedOpps.get(0).get("netAfterCharges")) > 0) {
-            @SuppressWarnings("unchecked")
-            List<String> bs = new ArrayList<>((List<String>) lockedOpps.get(0).get("badges"));
-            bs.add(0, "BEST ROI");
-            lockedOpps.get(0).put("badges", bs);
-        }
+        // Tag BEST ROI badge on top fillable locked setup
+        lockedOpps.stream()
+                .filter(o -> numVal(o.get("netAfterCharges")) > 0 && fillableAtLeastOneLot(o))
+                .findFirst()
+                .ifPresent(top -> {
+                    @SuppressWarnings("unchecked")
+                    List<String> bs = new ArrayList<>((List<String>) top.get("badges"));
+                    bs.add(0, "BEST ROI");
+                    top.put("badges", bs);
+                });
 
         List<Map<String, Object>> over1kTax = lockedOpps.stream().filter(o -> numVal(o.get("netAfterTax")) >= 1000.0).toList();
+        List<Map<String, Object>> smallLocks = lockedOpps.stream()
+                .filter(o -> numVal(o.get("netAfterCharges")) >= 0.0 && numVal(o.get("netAfterTax")) < 1000.0)
+                .limit(12).toList();
+        List<Map<String, Object>> positiveBands = bandOpps.stream()
+                .filter(o -> numVal(o.get("netAfterCharges")) >= 0.0)
+                .limit(6).toList();
         List<Map<String, Object>> cashParks = lockedOpps.stream()
-                .filter(o -> numVal(o.get("annNetPct")) >= 8.0 && numVal(o.get("netAfterCharges")) > 0)
+                .filter(o -> numVal(o.get("annNetPct")) >= 8.0 && numVal(o.get("netAfterCharges")) > 0 && fillableAtLeastOneLot(o))
                 .limit(6).toList();
 
         List<Map<String, Object>> display = new ArrayList<>();
         for (Map<String, Object> o : lockedOpps) {
-            if (numVal(o.get("netAfterCharges")) >= 0 || display.size() < 12) display.add(o);
+            if (numVal(o.get("netAfterCharges")) >= -500.0) display.add(o);
             if (display.size() >= 28) break;
         }
+        // Only genuine near-misses (strictly within ₹500 of breakeven, never -₹9k/-₹50k debit guts!)
         List<Map<String, Object>> nearMisses = new ArrayList<>();
         for (String t : new String[]{"BAND_LOCK", "CREDIT_BUTTERFLY", "LOCKED_CONV_REV", "VERTICAL_WIDTH"}) {
             if ("BAND_LOCK".equals(t)) {
-                bandOpps.stream().findFirst().ifPresent(nearMisses::add);
+                bandOpps.stream().filter(o -> numVal(o.get("netAfterCharges")) >= -500.0).findFirst().ifPresent(nearMisses::add);
             } else {
-                lockedOpps.stream().filter(o -> t.equals(o.get("type"))).findFirst().ifPresent(nearMisses::add);
+                lockedOpps.stream().filter(o -> t.equals(o.get("type")) && numVal(o.get("netAfterCharges")) >= -500.0).findFirst().ifPresent(nearMisses::add);
             }
         }
         display.addAll(carryOpps);
@@ -511,8 +521,9 @@ public class CalendarArbService {
         out.put("countOver1kAfterTax", over1kTax.size());
         out.put("quarantinedStockCalendars", 20);
         out.put("opportunities", display);
+        out.put("smallLocks", smallLocks);
         out.put("nearMisses", nearMisses);
-        out.put("bandLocks", bandOpps.stream().limit(6).toList());
+        out.put("bandLocks", positiveBands);
         out.put("extendedSetups", extendedOpps.stream().limit(9).toList());
         out.put("fixedRiskSetups", fixedRiskOpps.stream().limit(9).toList());
         out.put("cashParks", cashParks);

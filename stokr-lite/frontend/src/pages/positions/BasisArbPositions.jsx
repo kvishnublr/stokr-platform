@@ -283,21 +283,51 @@ function OppBadges({ badges = [] }) {
   );
 }
 
-function BlueprintDrawer({ o, lots, taxPct, setTaxPct, onCopy, copied, onClose }) {
-  return (
-    <div className="rounded-3xl p-4 md:p-5 space-y-3" style={{ background: 'var(--panel-2)', border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)' }}>
+function BlueprintDrawer({ o, lots, taxPct, setTaxPct, onCopy, copied, onClose, modal = false }) {
+  const inner = (
+    <div
+      className={`rounded-3xl p-4 md:p-5 space-y-3 ${modal ? 'w-full max-w-5xl max-h-[88vh] overflow-y-auto shadow-2xl' : ''}`}
+      style={{ background: 'var(--panel-2)', border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)' }}
+      onClick={(e) => e.stopPropagation()}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-base font-black t-text">{o.symbol} · {o.strategy}</span>
-          <Pill tone={o.locked ? 'green' : 'accent'}>{o.riskNote}</Pill>
+          {o.exchange && <span className="text-[10px] font-bold t-muted">{o.exchange}</span>}
+          <Pill tone={o.locked ? 'green' : 'accent'}>{o.riskNote || o.expiries}</Pill>
         </div>
-        <button type="button" onClick={onClose} className="text-xs t-muted font-bold cursor-pointer">Close ✕</button>
+        <button type="button" onClick={onClose} className="text-xs px-2.5 py-1 rounded-lg font-bold cursor-pointer" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', color: 'var(--text)' }}>Close ✕</button>
       </div>
-      <div className="grid lg:grid-cols-3 gap-3.5">
-        <LegsBox legs={o.legs} qty={o.lotSize} lots={lots} onCopy={() => onCopy(o)} copied={copied} />
-        <PayoffChart payoff={o.payoff} lots={lots} xLabel={o.xLabel} locked={o.locked} shape={o.shape} />
-        <TaxBreakdownCard tb={o.taxBreakdown} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} estMargin={Number(o.estMargin || 0) * lots} days={o.days} title={`Taxes & Return (${lots}L)`} />
+      <div className={`grid gap-3.5 ${o.payoff?.length ? 'lg:grid-cols-3' : 'lg:grid-cols-2'}`}>
+        <LegsBox legs={o.legs} qty={o.lotSize || 1} lots={o.payoff?.length ? lots : 1} onCopy={onCopy ? () => onCopy(o) : null} copied={copied} />
+        {o.payoff?.length > 0 && <PayoffChart payoff={o.payoff} lots={lots} xLabel={o.xLabel} locked={o.locked} shape={o.shape} />}
+        {o.taxBreakdown ? (
+          <TaxBreakdownCard tb={o.taxBreakdown} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} estMargin={Number(o.estMargin || 0) * lots} days={o.days} title={`Taxes & Return (${lots}L)`} />
+        ) : (
+          <div className="rounded-2xl p-4 text-xs space-y-2 num" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)' }}>
+            <div className="font-extrabold t-text">Captured Prime Window Summary</div>
+            <div className="flex justify-between"><span className="t-muted">First Seen</span><b className="t-text">{o.firstSeen}</b></div>
+            <div className="flex justify-between"><span className="t-muted">Last Seen</span><b className="t-text">{o.lastSeen}</b></div>
+            <div className="flex justify-between"><span className="t-muted">Times Caught</span><b className="t-text">{o.seenCount}×</b></div>
+            <div className="flex justify-between"><span className="t-muted">Est. Margin (1L)</span><b className="t-text">{inr(o.estMargin)}</b></div>
+            <div className="flex justify-between"><span className="t-muted">Margin ROI</span><b className="t-green">{num(o.roiPct, 2)}%</b></div>
+            <div className="flex justify-between pt-2 border-t text-sm" style={{ borderColor: 'var(--panel-border)' }}>
+              <span className="font-black t-text">Peak Net (After 20% Tax)</span>
+              <b className="t-green">{signed(o.bestNetAfterTax)}</b>
+            </div>
+          </div>
+        )}
       </div>
+    </div>
+  );
+  if (!modal) return inner;
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: 'rgba(2,6,23,0.72)', backdropFilter: 'blur(6px)' }}
+      onClick={onClose}
+    >
+      {inner}
     </div>
   );
 }
@@ -307,8 +337,7 @@ export default function BasisArbPositions() {
   const admin = role() === 'ADMIN';
   const [subTab, setSubTab] = useState('live');
   const [expandedPosId, setExpandedPosId] = useState(null);
-  const [expandedOppId, setExpandedOppId] = useState(null);
-  const [expandedExtId, setExpandedExtId] = useState(null);
+  const [modalOpp, setModalOpp] = useState(null);
   const [scanFilter, setScanFilter] = useState('OVER1K');
   const [viewMode, setViewMode] = useState('cards');
   const [lots, setLots] = useState(1);
@@ -386,6 +415,12 @@ export default function BasisArbPositions() {
     }
   }
 
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') setModalOpp(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   if (q.isLoading) return <Empty>Polling live NFO + BFO depth for True No-Arbitrage violations…</Empty>;
 
   const d = q.data || {};
@@ -395,6 +430,7 @@ export default function BasisArbPositions() {
   const idx = d.indexBasis || [];
   const scan = d.calendarScan || {};
   const rawOpps = scan.opportunities || [];
+  const smallLocks = scan.smallLocks || [];
   const nearMisses = scan.nearMisses || [];
   const extendedSetups = scan.extendedSetups || [];
   const fixedRiskSetups = scan.fixedRiskSetups || [];
@@ -431,13 +467,15 @@ export default function BasisArbPositions() {
   const bestRoiText = bestLocked ? `${num(bestLocked.roiPct, 2)}%` : '—';
   const bestRoiSub = bestLocked ? `${num(bestLocked.annNetPct, 1)}%/yr · ${bestLocked.symbol}` : 'No ≥₹1k lock right now';
 
+  const nearMissOnly = rawOpps.filter((o) => o.locked && Number(o.netAfterCharges || 0) < 0 && Number(o.netAfterCharges || 0) >= -500);
   const filteredOpps = scanFilter === 'OVER1K' ? lockedOver1k
-    : scanFilter === 'BAND' ? bandOver1k
-      : scanFilter === 'BUTTERFLY' ? butterflyOver1k
-        : scanFilter === 'CONV' ? convOver1k
-          : scanFilter === 'WIDTH' ? widthOver1k
-            : scanFilter === 'CARRY' ? idxCarryOver1k
-              : lockedAll;
+    : scanFilter === 'SMALL' ? smallLocks
+      : scanFilter === 'BAND' ? bandOver1k
+        : scanFilter === 'BUTTERFLY' ? butterflyOver1k
+          : scanFilter === 'CONV' ? convOver1k
+            : scanFilter === 'WIDTH' ? widthOver1k
+              : scanFilter === 'CARRY' ? idxCarryOver1k
+                : nearMissOnly;
 
   // Hourly heatmap stats
   const totalFills = hourly.reduce((a, r) => a + Number(r.fills || 0), 0);
@@ -616,12 +654,13 @@ export default function BasisArbPositions() {
           <div className="flex flex-wrap items-center gap-1.5 mb-3.5 text-xs">
             {[
               ['OVER1K', `≥ ₹1k After ${taxPct}% Tax (${lockedOver1k.length})`],
+              ['SMALL', `Small Locks < ₹1k (${smallLocks.length})`],
               ['BAND', `Band Lock 0-Margin (${bandOver1k.length})`],
               ['BUTTERFLY', `Credit Butterfly (${butterflyOver1k.length})`],
               ['CONV', `Conv / Rev (${convOver1k.length})`],
               ['WIDTH', `Width Arb (${widthOver1k.length})`],
               ['CARRY', `Index Carry ≥ ₹1k (${idxCarryOver1k.length})`],
-              ['NEAR_MISS', `Near Misses (${lockedAll.length})`],
+              ['NEAR_MISS', `Near Misses ≥ −₹500 (${nearMissOnly.length})`],
             ].map(([k, lbl]) => (
               <button key={k} type="button" onClick={() => setScanFilter(k)} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${scanFilter === k ? 'btn-primary' : 'btn-ghost'}`}>{lbl}</button>
             ))}
@@ -684,7 +723,7 @@ export default function BasisArbPositions() {
                   {nearMisses.map((nm) => {
                     const tm = TYPE_META[nm.type] || TYPE_META.LOCKED_CONV_REV;
                     return (
-                      <div key={nm.id} className="rounded-xl p-3.5 text-xs num space-y-1.5" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', borderTop: `2px solid ${tm.color}` }}>
+                      <div key={nm.id} onClick={() => setModalOpp(nm)} className="rounded-xl p-3.5 text-xs num space-y-1.5 cursor-pointer stokr-card-lift" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', borderTop: `2px solid ${tm.color}` }}>
                         <div className="flex justify-between items-center gap-2">
                           <span className="font-black t-text">{nm.symbol}</span>
                           <ShapeSparkline shape={nm.shape} color={tm.color} />
@@ -709,7 +748,7 @@ export default function BasisArbPositions() {
             <div className="space-y-3">
               <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-3.5">
                 {filteredOpps.map((o) => {
-                  const isExp = expandedOppId === o.id;
+                  const isExp = modalOpp?.id === o.id;
                   const tm = TYPE_META[o.type] || TYPE_META.LOCKED_CONV_REV;
                   const netC = Math.round(Number(o.netAfterCharges || 0) * lots);
                   const netT = Math.round(netC > 0 ? netC * (1 - taxPct / 100) : netC);
@@ -719,7 +758,7 @@ export default function BasisArbPositions() {
                   return (
                     <div
                       key={o.id}
-                      onClick={() => setExpandedOppId(isExp ? null : o.id)}
+                      onClick={() => setModalOpp(o)}
                       className="rounded-2xl p-4 space-y-2.5 cursor-pointer stokr-card-lift"
                       style={{
                         background: 'var(--panel-2)',
@@ -769,8 +808,8 @@ export default function BasisArbPositions() {
                       </div>
 
                       <div className="flex items-center justify-between gap-2 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--panel-border)' }} onClick={(e) => e.stopPropagation()}>
-                        <button type="button" onClick={() => setExpandedOppId(isExp ? null : o.id)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>
-                          {isExp ? 'Hide Blueprint ▲' : 'Payoff & Taxes ▼'}
+                        <button type="button" onClick={() => setModalOpp(o)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>
+                          View Payoff &amp; Taxes →
                         </button>
                         <div className="flex gap-1.5">
                           <button type="button" onClick={() => handleCopy(o)} className="px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', color: 'var(--text)' }}>{copiedId === o.id ? '✓ Copied' : 'Copy'}</button>
@@ -783,10 +822,6 @@ export default function BasisArbPositions() {
                   );
                 })}
               </div>
-              {expandedOppId && (() => {
-                const o = filteredOpps.find((x) => x.id === expandedOppId);
-                return o ? <BlueprintDrawer o={o} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} onCopy={handleCopy} copied={copiedId === o.id} onClose={() => setExpandedOppId(null)} /> : null;
-              })()}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -794,15 +829,14 @@ export default function BasisArbPositions() {
                 <thead><tr><th>Index</th><th>Type</th><th>Strategy / Expiry</th><th className="text-right">Margin</th><th className="text-right">ROI%</th><th className="text-right">Fees</th><th className="text-right">After Fees</th><th className="text-right">After {taxPct}%</th></tr></thead>
                 <tbody>
                   {filteredOpps.map((o) => {
-                    const isExp = expandedOppId === o.id;
                     const tm = TYPE_META[o.type] || TYPE_META.LOCKED_CONV_REV;
                     const netC = Math.round(Number(o.netAfterCharges || 0) * lots);
                     const netT = Math.round(netC > 0 ? netC * (1 - taxPct / 100) : netC);
                     const marginL = Math.round(Number(o.estMargin || 0) * lots);
                     return (
                       <Fragment key={o.id}>
-                        <tr onClick={() => setExpandedOppId(isExp ? null : o.id)} className="cursor-pointer">
-                          <td className="font-black t-text">{isExp ? '▾ ' : '▸ '}{o.symbol} <span className="text-[9px] t-muted">{o.exchange}</span></td>
+                        <tr onClick={() => setModalOpp(o)} className="cursor-pointer">
+                          <td className="font-black t-text">▸ {o.symbol} <span className="text-[9px] t-muted">{o.exchange}</span></td>
                           <td><span className="text-[10px] font-bold px-2 py-0.5 rounded-full" style={{ background: `color-mix(in srgb, ${tm.color} 16%, transparent)`, color: tm.color }}>{tm.label}</span></td>
                           <td><div className="font-bold">{o.strategy}</div><div className="text-[10px] t-muted num">{o.expiries}</div></td>
                           <td className="num text-right t-text font-semibold">{inr(marginL)}</td>
@@ -811,11 +845,6 @@ export default function BasisArbPositions() {
                           <td className={`num text-right font-bold ${pnlClass(netC)}`}>{signed(netC)}</td>
                           <td className={`num text-right font-black ${pnlClass(netT)}`}>{signed(netT)}</td>
                         </tr>
-                        {isExp && (
-                          <tr><td colSpan={8} style={{ background: 'var(--panel-2)', padding: 12 }}>
-                            <BlueprintDrawer o={o} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} onCopy={handleCopy} copied={copiedId === o.id} onClose={() => setExpandedOppId(null)} />
-                          </td></tr>
-                        )}
                       </Fragment>
                     );
                   })}
@@ -904,7 +933,7 @@ export default function BasisArbPositions() {
                     {primeLog.map((r, i) => {
                       const tm = TYPE_META[r.type] || TYPE_META.LOCKED_CONV_REV;
                       return (
-                        <tr key={`${r.oppId}-${i}`}>
+                        <tr key={`${r.oppId}-${i}`} onClick={() => setModalOpp({ ...r, id: r.oppId, locked: true, riskNote: `Caught ${r.seenCount}× during Prime Window` })} className="cursor-pointer">
                           <td className="num t-muted whitespace-nowrap">{r.firstSeen}</td>
                           <td className="num t-muted whitespace-nowrap">{r.lastSeen}</td>
                           <td className="num text-center font-black t-text">{r.seenCount}×</td>
@@ -1172,19 +1201,18 @@ export default function BasisArbPositions() {
           {/* 0-Margin BAND_LOCK (Holy Grail: 0 Downside + Unlimited Upside!) */}
           <Panel
             title="0-Margin Band Locks (BUY Kc CE + BUY Kp PE · ≥ ₹0 Floor + Unlimited Upside)"
-            right={<Pill tone="green">Zero Short Margin · No Exit Order</Pill>}
+            right={<Pill tone="green">Zero Short Margin · Only ≥ ₹0 Shown</Pill>}
           >
             {bandLocks.length === 0 ? (
-              <Empty>Waiting for live bid/ask depth (09:15 IST) to scan zero-margin Band Locks.</Empty>
+              <Empty>No positive (≥ ₹0 floor) Band Lock mispricings right now. Normal long guts strangles cost more than their strike width, so negative setups are intentionally hidden — any freak ≥ ₹0 lock appears automatically here and in Prime Window Log.</Empty>
             ) : (
               <div className="space-y-3">
                 <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-3.5">
                   {bandLocks.map((o) => {
-                    const isExp = expandedExtId === o.id;
                     const floorT = Math.round(calcNetTax(o));
                     const debitL = Math.round(Number(o.estMargin || 0) * lots);
                     return (
-                      <div key={o.id} onClick={() => setExpandedExtId(isExp ? null : o.id)} className="rounded-2xl p-4 space-y-2.5 cursor-pointer stokr-card-lift" style={{ background: 'var(--panel-2)', border: `1px solid ${o.locked ? 'rgba(20,184,166,0.6)' : 'var(--panel-border)'}`, borderTop: '3px solid #14b8a6' }}>
+                      <div key={o.id} onClick={() => setModalOpp(o)} className="rounded-2xl p-4 space-y-2.5 cursor-pointer stokr-card-lift" style={{ background: 'var(--panel-2)', border: '1px solid rgba(20,184,166,0.6)', borderTop: '3px solid #14b8a6' }}>
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
@@ -1206,7 +1234,7 @@ export default function BasisArbPositions() {
                           <ShapeSparkline shape="BAND" color="#14b8a6" />
                         </div>
                         <div className="flex items-center justify-between gap-2 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--panel-border)' }} onClick={(e) => e.stopPropagation()}>
-                          <button type="button" onClick={() => setExpandedExtId(isExp ? null : o.id)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>{isExp ? 'Hide Blueprint ▲' : 'Payoff & Taxes ▼'}</button>
+                          <button type="button" onClick={() => setModalOpp(o)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>View Payoff &amp; Taxes →</button>
                           <div className="flex gap-1.5">
                             <button type="button" onClick={() => handleCopy(o)} className="px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', color: 'var(--text)' }}>{copiedId === o.id ? '✓ Copied' : 'Copy'}</button>
                             {admin && o.locked && (
@@ -1218,9 +1246,6 @@ export default function BasisArbPositions() {
                     );
                   })}
                 </div>
-                {expandedExtId && bandLocks.find((x) => x.id === expandedExtId) && (
-                  <BlueprintDrawer o={bandLocks.find((x) => x.id === expandedExtId)} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} onCopy={handleCopy} copied={copiedId === expandedExtId} onClose={() => setExpandedExtId(null)} />
-                )}
               </div>
             )}
           </Panel>
@@ -1236,11 +1261,10 @@ export default function BasisArbPositions() {
               <div className="space-y-3">
                 <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-3.5">
                   {fixedRiskSetups.map((o) => {
-                    const isExp = expandedExtId === o.id;
                     const riskL = Math.round(Number(o.maxLossRs || 0) * lots);
                     const peakL = Math.round(Number(o.peakProfitRs || 0) * lots);
                     return (
-                      <div key={o.id} onClick={() => setExpandedExtId(isExp ? null : o.id)} className="rounded-2xl p-4 space-y-2.5 cursor-pointer stokr-card-lift" style={{ background: 'var(--panel-2)', border: `1px solid ${isExp ? '#a855f7' : 'var(--panel-border)'}`, borderTop: '3px solid #a855f7' }}>
+                      <div key={o.id} onClick={() => setModalOpp(o)} className="rounded-2xl p-4 space-y-2.5 cursor-pointer stokr-card-lift" style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)', borderTop: '3px solid #a855f7' }}>
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
@@ -1261,7 +1285,7 @@ export default function BasisArbPositions() {
                           <ShapeSparkline shape="TENT" color="#a855f7" />
                         </div>
                         <div className="flex items-center justify-between gap-2 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--panel-border)' }} onClick={(e) => e.stopPropagation()}>
-                          <button type="button" onClick={() => setExpandedExtId(isExp ? null : o.id)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>{isExp ? 'Hide Blueprint ▲' : 'Payoff & Taxes ▼'}</button>
+                          <button type="button" onClick={() => setModalOpp(o)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>View Payoff &amp; Taxes →</button>
                           <div className="flex gap-1.5">
                             <button type="button" onClick={() => handleCopy(o)} className="px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', color: 'var(--text)' }}>{copiedId === o.id ? '✓ Copied' : 'Copy'}</button>
                             {admin && (
@@ -1273,9 +1297,6 @@ export default function BasisArbPositions() {
                     );
                   })}
                 </div>
-                {expandedExtId && fixedRiskSetups.find((x) => x.id === expandedExtId) && (
-                  <BlueprintDrawer o={fixedRiskSetups.find((x) => x.id === expandedExtId)} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} onCopy={handleCopy} copied={copiedId === expandedExtId} onClose={() => setExpandedExtId(null)} />
-                )}
               </div>
             )}
           </Panel>
@@ -1291,7 +1312,6 @@ export default function BasisArbPositions() {
               <div className="space-y-3">
                 <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-3.5">
                   {extendedSetups.map((o) => {
-                    const isExp = expandedExtId === o.id;
                     const creditT = Math.round(calcNetTax(o));
                     const peakL = Math.round(Number(o.peakProfitRs || 0) * lots);
                     const downL = Math.round(Number(o.maxDownsideRs || 0) * lots);
@@ -1299,9 +1319,9 @@ export default function BasisArbPositions() {
                     return (
                       <div
                         key={o.id}
-                        onClick={() => setExpandedExtId(isExp ? null : o.id)}
+                        onClick={() => setModalOpp(o)}
                         className="rounded-2xl p-4 space-y-2.5 cursor-pointer stokr-card-lift"
-                        style={{ background: 'var(--panel-2)', border: `1px solid ${isExp ? '#06b6d4' : 'var(--panel-border)'}`, borderTop: '3px solid #06b6d4' }}
+                        style={{ background: 'var(--panel-2)', border: '1px solid var(--panel-border)', borderTop: '3px solid #06b6d4' }}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
@@ -1332,8 +1352,8 @@ export default function BasisArbPositions() {
                         </div>
 
                         <div className="flex items-center justify-between gap-2 pt-2 border-t text-[11px]" style={{ borderColor: 'var(--panel-border)' }} onClick={(e) => e.stopPropagation()}>
-                          <button type="button" onClick={() => setExpandedExtId(isExp ? null : o.id)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>
-                            {isExp ? 'Hide Blueprint ▲' : 'Payoff & Taxes ▼'}
+                          <button type="button" onClick={() => setModalOpp(o)} className="font-bold cursor-pointer" style={{ color: 'var(--accent)' }}>
+                            View Payoff &amp; Taxes →
                           </button>
                           <div className="flex gap-1.5">
                             <button type="button" onClick={() => handleCopy(o)} className="px-2.5 py-1 rounded-lg text-[10px] font-bold cursor-pointer" style={{ background: 'var(--panel)', border: '1px solid var(--panel-border)', color: 'var(--text)' }}>{copiedId === o.id ? '✓ Copied' : 'Copy'}</button>
@@ -1346,9 +1366,6 @@ export default function BasisArbPositions() {
                     );
                   })}
                 </div>
-                {expandedExtId && extendedSetups.find((x) => x.id === expandedExtId) && (
-                  <BlueprintDrawer o={extendedSetups.find((x) => x.id === expandedExtId)} lots={lots} taxPct={taxPct} setTaxPct={setTaxPct} onCopy={handleCopy} copied={copiedId === expandedExtId} onClose={() => setExpandedExtId(null)} />
-                )}
               </div>
             )}
           </Panel>
@@ -1436,6 +1453,19 @@ export default function BasisArbPositions() {
       <div className="text-[10px] t-muted text-center">
         Proven edge kept: <b>CONVERSION</b> ({signed(convStat?.seq_net || 0)} seq-fill sim) · Excluded automatically: dividend-risk stock calendars, BOX (−₹29.6k), and low-carry stock basis (&lt;5.2%/yr).
       </div>
+
+      {modalOpp && (
+        <BlueprintDrawer
+          o={modalOpp}
+          lots={lots}
+          taxPct={taxPct}
+          setTaxPct={setTaxPct}
+          onCopy={modalOpp.payoff?.length ? handleCopy : null}
+          copied={copiedId === modalOpp.id}
+          onClose={() => setModalOpp(null)}
+          modal
+        />
+      )}
     </div>
   );
 }
