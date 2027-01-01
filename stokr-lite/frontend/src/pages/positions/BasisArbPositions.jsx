@@ -559,13 +559,57 @@ export default function BasisArbPositions() {
             <span className="text-[10px] t-muted ml-auto">Ranked by Capital Velocity (Post-Tax ROI / Margin)</span>
           </div>
 
-          {scanFilter !== 'NEAR_MISS' && filteredOpps.length === 0 && (
+          {filteredOpps.length === 0 && (
             <div className="rounded-2xl p-6 text-center space-y-3" style={{ background: 'var(--panel-2)', border: '1px dashed var(--panel-border)' }}>
-              <div className="text-base font-black t-text">✓ Markets Efficient Right Now — Zero Violations ≥ ₹1,000</div>
-              <div className="text-xs t-muted max-w-xl mx-auto">
-                Every live strike on {(scan.indicesScanned || []).join(', ') || 'NFO/BFO'} is currently priced inside Zerodha 2026 fees after <b>{taxPct}% tax</b>.
-                Check <b>Prime Window Log</b> to see transient spikes captured during <b>09:15–09:59</b> &amp; <b>14:00–15:29 IST</b>.
-              </div>
+              {scan.error ? (
+                <>
+                  <div className="text-base font-black t-red">Live Quote Feed Error</div>
+                  <div className="text-xs t-muted max-w-xl mx-auto">{String(scan.error)}</div>
+                </>
+              ) : (scan.scannedPairs || 0) === 0 ? (
+                <>
+                  <div className="text-base font-black t-text">
+                    {ms.open ? 'Waiting for Live Bid/Ask Depth…' : `Market Closed · Order Book Resets Before ${ms.nextWindow || '09:15 IST'}`}
+                  </div>
+                  <div className="text-xs t-muted max-w-xl mx-auto">
+                    Kite intentionally clears live <b>bid/ask</b> quotes before market open (no fake or stale mid-prices are ever shown).
+                    {ms.open ? ' Click Scan Live to re-poll active option chains.' : ' Live checks start automatically at 09:15 IST — meanwhile inspect your open trade and hourly edge heatmap below.'}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('open')}
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer"
+                      style={{ background: 'rgba(16,185,129,0.16)', color: 'var(--green)', border: '1px solid rgba(16,185,129,0.4)' }}
+                    >
+                      💼 View Open Trades ({openMPos.length + calOpen.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('prime')}
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer"
+                      style={{ background: 'rgba(14,165,233,0.16)', color: '#38bdf8', border: '1px solid rgba(14,165,233,0.4)' }}
+                    >
+                      🔥 View Hourly Edge Heatmap ({totalFills} fills)
+                    </button>
+                  </div>
+                </>
+              ) : scanFilter === 'NEAR_MISS' ? (
+                <>
+                  <div className="text-base font-black t-text">No Near-Miss Quotes Captured Yet</div>
+                  <div className="text-xs t-muted max-w-xl mx-auto">
+                    {scan.scannedPairs} live checks ran on {(scan.indicesScanned || []).join(', ') || 'NFO/BFO'}, but no spread met the liquidity filter (bid &gt; 0, ask &gt; bid, spread ≤ 12%).
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="text-base font-black t-text">✓ Markets Efficient Right Now — Zero Violations ≥ ₹1,000</div>
+                  <div className="text-xs t-muted max-w-xl mx-auto">
+                    Every live strike on {(scan.indicesScanned || []).join(', ') || 'NFO/BFO'} is currently priced inside Zerodha 2026 fees after <b>{taxPct}% tax</b>.
+                    Check <b>Prime Window Log</b> to see transient spikes captured during <b>09:15–09:59</b> &amp; <b>14:00–15:29 IST</b>.
+                  </div>
+                </>
+              )}
               {nearMisses.length > 0 && (
                 <div className="grid md:grid-cols-3 gap-2.5 pt-2 text-left">
                   {nearMisses.map((nm) => {
